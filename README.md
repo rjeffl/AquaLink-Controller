@@ -1,2 +1,2 @@
-# Water-System-Controller
+# AquaLink
 Esp32 based controller dubbed AquaLink which monitors and controls home well-based water system
