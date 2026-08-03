@@ -5,6 +5,9 @@
 **Date:** 2026-08-02
 **Status:** Draft for review — open decisions tracked in §13
 
+<!-- Original 0.1 draft compiled by Claude from my notes.
+This version contain my notes embedded via HTML comments -->
+
 ---
 
 ## 1. Overview
@@ -83,6 +86,12 @@ Well pump ──► pressure tank ──► [P1] ──► Viqua D4+ filters ─
 | Automation | Indigo — controls, scripts, triggers |
 | UPS | Liebert PST5, 350 VA; intended to bridge outages < ~1 min only |
 
+<!-- Add filter types to 2.2 list. This info should also be useful in computing filter life. These filters typically do not have a total flow lifespan is life is highly dependent on sediment load.
+Filter1 - Sediment Pentek DGD-2501-20
+Filter2 - Carbon Pentek EPM-20BB 
+
+Add mechanical pressure switch type - Square D Pumptrol 9013FSG2M4. Low pressure cutoff of 10psi. -->
+
 ### 2.3 Behavior to preserve
 
 **R-LEGACY-1.** The UV interlock must remain a *hardware* series interlock. The Viqua dry contact
@@ -95,6 +104,7 @@ closes when 12 V is removed). No change.
 
 **R-LEGACY-3.** The "relay commanded on but no 12 V sensed at the valve" condition must continue
 to be detected and reported as a UV controller fault.
+<!-- This condition sense may become moot if alternate method of Viqua dry contact sense is used. -->
 
 ---
 
@@ -149,6 +159,8 @@ UPS battery/runtime detail is read by Home Assistant from the Liebert PST5 over 
 **not** required for the controller's local safety logic — the controller derives "on battery"
 locally from its own mains-present input (§5.7).
 
+<!-- No, UPS battery status is not required for controller operation. However, we may need to provide a way to relay USB data from UPS to HA. -->
+
 ### 4.2 Control authority model
 
 Three-layer model, in priority order:
@@ -182,6 +194,8 @@ Alternatives considered and open for discussion in D2: a plain ESP32-S3 dev boar
 DIN relay/opto modules (cheaper, more GPIO, more assembly), or a Kincony / Olimex ESP32 relay
 board (more I/O, less polished, weaker software story). StamPLC's advantages are enclosure, DIN
 mount, wide-input supply, isolation, and an on-device UI for local diagnostics.
+
+<!-- Agree with StamPLC advantages. Robust controller form factor with terminal blocks highly desirable. -->
 
 ### 4.4 Firmware approach
 
@@ -295,6 +309,8 @@ record to a service log on the microSD card and in an MQTT retained topic.
 
 **FR-UV2.** Enforce a configurable **lamp warm-up window** after power-on (default 120 s) during
 which the valve shall not be commanded open, independent of the Viqua's own dry-contact behavior.
+
+<!-- Could possibly use secondary viqua dry contact sensing to determine end of warm up period -->
 
 **FR-UV3.** Enforce a **minimum on-time** and **minimum off-time** for UV power (defaults 15 min
 and 5 min) to prevent lamp-life-shortening cycling from automation churn.
@@ -410,15 +426,20 @@ for longer than a configurable duration (default: > 0.5 GPM for 30 min).
 (e.g. 01:00–05:00) with no corresponding flow event, or when small flow events recur at regular
 intervals with no household activity.
 
+<!-- Add external leak detection (outside of the home) based on pressure. If pressure falls during quiet window of no flow, could indicate either a outdoor pipe leak or pump backflow/foot valve leak. -->
+
 **FR-D3. Away mode.** Accept an `away` command from HA. In away mode, tighten leak thresholds
 (default: any flow event > 5 gallons or > 5 minutes triggers an alert) and optionally auto-close
 the valve after a configurable delay (D6).
+<!-- System is shut down, valve closed, uv off, well pump breaker off for away periods of greater than 24 hours. Little trust in automated response during away periods due to past experiences. This is a good time to monitor for pressure drop between well and valve. -->
 
 **FR-D4. System health summary.** Publish a single roll-up state (`ok`, `attention`, `fault`) with
 a human-readable reason string, so HA can drive one badge/notification rather than twenty.
 
 **FR-D5.** All alerts shall be latched with timestamps, individually acknowledgeable, and
 rate-limited to prevent notification storms.
+
+<!-- Low pressure restart warning. If line pressure drops below 10psi, pressure switch will cut off and require manual restart to restore pump operation. -->
 
 ---
 
@@ -455,6 +476,8 @@ rate-limited to prevent notification storms.
 - Ground: sensor supply ground, ADC ground, and controller ground must be common; document the
   single-point ground in the build notes.
 
+  <!-- Can M5 PLC IO module be used? Whatever module used here needs to have screw terminal blocks for termination of sensor probe lines. -->
+
 ### 6.3 Flow meter
 
 Requirements: 1" NPT (confirm line size — D10), NSF-61 / potable-rated wetted materials, pulse
@@ -466,6 +489,12 @@ matters more than the meter's spec sheet accuracy for real-world results.
 Pulse conditioning: pull-up to 3.3 V, series resistor, and clamping into GPIO.EXT. Confirm the
 selected meter's output type (open-collector vs. push-pull, and its supply voltage) before
 finalizing.
+
+<!-- 3/4" pex is the pipe run where a flow sensor will be installed. Flow sensor chosen needs to not reduce existing flow rate - max flow is likely determined by filters, but don't need to add more flow restriction in flow sensor.
+
+Rather than mechanical flow detection, could non-intrusive ultrasonic be used? There would be some loss of resolution, but minor.
+
+Compare "build your own" flow measurement approach with using off the shelf products such as droplet. -->
 
 ### 6.4 Pump current sensing
 
@@ -480,6 +509,8 @@ See D7. Both candidate paths:
 Preference is (b) for the diagnostic value, contingent on confirming pump voltage/phase and
 selecting a UL/ETL-listed device suitable for the installation.
 
+<!-- 240v split phase. Pump motor 1hp or less. -->
+
 ### 6.5 Enclosure and installation
 
 - DIN rail in an enclosure adjacent to the existing Viqua/valve wiring.
@@ -489,6 +520,8 @@ selecting a UL/ETL-listed device suitable for the installation.
   reporting on); the mains-present sense supply must **not** be on the UPS.
 - Controller supply: 12 V from the existing 12 V DC supply if it has headroom (StamPLC accepts
   6–36 V), otherwise a dedicated supply. Confirm the 12 V supply's rating against valve inrush.
+
+  <!-- Require screw terminal blocks for all external connections to controller module. -->
 
 ---
 
@@ -622,6 +655,8 @@ valve, UV; (2) filter condition; (3) pump/tank stats; (4) network/MQTT status an
 **FR-UI3.** A confirm-guarded local action menu for: valve force-closed, UV on/off, filter
 replaced, lamp replaced, acknowledge alerts. Local actions must work with the network down.
 
+<!-- I like this. Definitely want to be able to shut down or enable water system from panel buttons/ui. -->
+
 ---
 
 ## 10. Configuration, calibration, commissioning
@@ -638,6 +673,7 @@ K-factor.
 
 **FR-C4. Pressure calibration.** Two-point offset/span entry per channel against a reference
 gauge; plus the automatic differential auto-zero of FR-P7.
+<!-- How linear are the ADS1115 channels? Previous implmentation with Mimo2+ required 6 calibration points to interpolate the non-linearity of the ADC. -->
 
 **FR-C5. Baseline capture.** A commissioning action that captures `K_clean`, nominal pump running
 current, and baseline tank drawdown in one guided sequence.
@@ -680,13 +716,34 @@ testing and the easiest to test without hardware.
 a representative range of household draws — realistically several weeks — before the model's
 thresholds are trusted for alerting.
 
+<!-- Filter life in practice has typically been about 6mo. -->
+
 **FR-MG2.** A documented rollback: the original wiring (Zen17 + Z-Wave switch + Viqua dry contact)
 can be restored with hand tools and no firmware, and the restoration procedure shall be written
 down before Phase 3 begins.
 
+<!-- May want to consider modifying phasing a bit. Filter sediment load sensing via delta P is a longer term goal. Could introduce basic functionality similar to what exists today and cut over earlier. Add in advanced features at later phase after sufficient data has been accumulated to refine algorithms/constants.
+
+Existing functional operation is mainly constrained to things controlled/monitored by zwave switch (uv power)zen17 (valve state, pump on/off). Existing system monitors pressure with mimo2+ and displays only. -->
+
 ---
 
 ## 13. Open decisions
+
+<!-- Answers to decision notes
+
+D1 - AquaLink is fine for now. There may be a future project at the well, so reserve WellLink for the future.
+D2 - Though not married to StamPLC, packaging with breakout terminals is very valuable to me. Using lower cost modules which require build-your-own connections and breakout can end up costing as much or more, and still be kludgy. Also like that it already has isolation and relays built in. Much cleaner. Will to consider other modules with these types of features which may be better suited.
+D3 - ok for now. Only other alternative is ESPhome which sounds incomplete anyway.
+D4 - Good point - the Viqua dry contact interface has NO COM NC pins. Full definition of relay state can be found in the Viqua D4+ Owners Manual (publication 520351-R_RevD) section 4.6. Currently using NO and COM pins in series failsafe valve circuit. Could use NC for indicator. Do no see any ratings on these relay contact, but am assuming no problem with 12v dc and the 5w load of the valve.
+D5 - can you explain
+D7 - 240v split phase pump 3/4-1hp. 20A double pole breaker.
+D8 - PST5 has a USB Type B connection. HA server not close enough for direct USB connection.
+D9 - intend to repurpose Zwave switch and zen17. The goal is that aqualink will replace them.
+D10 - 3/4 pex. Straight vertical 13" span after valve and before a 90. I can do the plumbing if an in line flow meter must be installed.
+D11 - Could support OTA here, but could also require update via usb. 
+
+ -->
 
 | # | Decision | Notes |
 |---|---|---|
