@@ -1,0 +1,1323 @@
+# AquaLink — Water System Controller PRD
+
+**Version:** 0.4
+**Date:** 2026-12-04
+**Supersedes:** v0.3 (2026-11-14)
+**Status:** Draft for review
+**Review record:** [`AquaLink-PRD-v0.2-review.md`](./AquaLink-PRD-v0.2-review.md)
+**Hardware selection:** [`Hardware-selection-v0.4.md`](./Hardware-selection-v0.4.md),
+[`Arduino-Opta-Lite-evaluation.md`](./Arduino-Opta-Lite-evaluation.md)
+
+> **Changes from v0.3.**
+> - **Platform reconfirmed: StamPLC + StamPLC AC** (D2). The Opta RS485 with the Waveshare is
+>   the named fallback if RISK-7, RISK-8 or RISK-9 fails on the bench.
+> - **One power source.** The valve runs from the AC module's 12 V on a fused branch (D21),
+>   and P1/P2 run from the StamPLC's Grove 5 V through a filter (D22). The separate 12 V
+>   valve supply and the dedicated 5 V transducer supply are retired. A 12 V budget is
+>   added (§6.5).
+> - **Pump current: Dwyer CCT40-203, 0–10 V, self-powered, 20 A range** (D23). The
+>   4–20 mA path is dropped: its loop needs about 24 V across the Waveshare's 499 Ω shunt,
+>   which a 12 V-only system doesn't have. A new plausibility check covers the missing live
+>   zero (FR-WP11).
+> - **The 0–10 V range stays for the MIPANs** (D24). The resolution analysis is in §6.2.
+> - **The valve-branch sense on DI 5 answers v0.3's open question 3** (FR-V8).
+> - New bench steps (§6.2 steps 5 and 6) and risks (RISK-10 to RISK-12).
+
+---
+
+## 1. Overview
+
+### 1.1 Summary
+
+AquaLink is an ESP32-based controller that consolidates monitoring and control of the household
+well water system: well pump activity, cartridge filtration, UV disinfection, and the downstream
+shutoff valve. It replaces a Z-Wave switch, a Zooz Zen17, a Mimo2+, and the Indigo scripts that
+tie them together with one purpose-built device that runs its safety logic locally and publishes
+state to Home Assistant over MQTT.
+
+**WellLink** is now defined in the LoRa-RAN project: LRAN node `0x02`, a well-level monitor
+about 100 m from the house. AquaLink and WellLink are separate projects. Where both are
+deployed, HA correlates their data (§3.3).
+
+### 1.2 Goals
+
+| # | Goal |
+|---|------|
+| G1 | Consolidate water-system I/O onto one controller, retiring the Zen17, Z-Wave switch, and Mimo2+ |
+| G2 | Run all safety-critical logic locally; degrade gracefully without HA, MQTT, or Wi-Fi |
+| G3 | Sample pressure fast enough to characterize pump cycles, drawdown, and filter ΔP |
+| G4 | Derive a defensible filter-fouling metric based on time and flow-normalized ΔP |
+| G5 | Monitor real pump current, with enough time resolution to see start-transient behavior |
+| G6 | Detect pump, tank, and leak faults that are currently invisible |
+| G7 | **Remove this subsystem's dependency on Indigo**, which is being retired |
+| G8 | Preserve and strengthen the fail-safe behavior of the UV interlock |
+
+### 1.3 Non-goals (v1)
+
+- Replacing the mechanical pressure switch or switching the well pump.
+- Water quality sensing.
+- Automated response to leak conditions beyond alerting (see §5.9).
+- Battery-backed operation beyond the existing UPS.
+- Flow measurement in firmware (see §4.2).
+
+---
+
+## 2. Existing system (as-is)
+
+### 2.1 Water path
+
+```
+                  ┌── yard hydrant (unfiltered, no metering)
+                  │
+Well pump ────────┤
+ (3-wire sub,     │
+  control box     └── pressure tank tee ──┬── drain valve
+  at well)             WX-202, 20 gal     │
+                       precharge 38 psi   │
+                                          ▼
+                                        [P1]
+                                          │
+                                   Pentek DGD-2501-20  (sediment)
+                                          │
+                                   3" SS nipple  (no tap available)
+                                          │
+                                   Pentek EPM-20BB   (carbon block)
+                                          │
+                                        [P2]
+                                          │
+                                    Viqua D4+ UV
+                                          │
+                                   Motorized valve (MSV00039)
+                                          │
+                                  13" vertical 3/4" PEX ── [Droplet]
+                                          │
+                                        House
+```
+
+Pump control is by a Square D Pumptrol 9013FSG2M4 pressure switch set 40/60, with a 10 psi
+low-pressure cutoff that latches out and requires manual reset.
+
+### 2.2 Components
+
+| Component | Detail |
+|---|---|
+| Well pump | **3-wire submersible** (confirmed 2026-11-14), 3/4–1 hp, 240 V split phase, 20 A 2-pole breaker, control/start box at well. Backflow is held by the pump's **check valve** |
+| Pressure switch | Square D Pumptrol 9013FSG2M4, set 40/60, 10 psi low-pressure cutoff (manual reset) |
+| Pressure tank | Amtrol WellXTrol WX-202, 20 gal nominal, 38 psi precharge |
+| Yard hydrant | Unfiltered branch between pump and tank |
+| Drain valve | At the pressure tank tee |
+| Filter 1 | Pentek DGD-2501-20, dual-gradient sediment, 20" BB |
+| Filter 2 | Pentek EPM-20BB, carbon block, 20" BB |
+| Inter-filter | 3" stainless nipple — no pressure tap possible |
+| UV | Viqua D4+, dry contact with NO / COM / NC (manual 520351-R RevD §4.6). **The relay is unenergized when the unit is unpowered, warming up, or reporting low UV or any other fault**, so NC is closed and NO is open in every not-ready state (confirmed 2026-11-14) |
+| P1 | Honeywell MIPAN2XX100PSAAX, pre-filter, 0.5–4.5 V ratiometric, 0–100 psi |
+| P2 | Honeywell MIPAN2XX100PSAAX, post-filter / pre-UV, same |
+| Transducer supply | Dedicated 5 V supply. **Retired in v0.4**: the transducers move to the StamPLC's 5 V (§6.5) |
+| Valve | U.S. Solid MSV00039, 12 V open / 0 V closed, ~5 W |
+| Valve supply | Existing 12 V supply. **Retired in v0.4**: the valve moves to a fused branch of the controller 12 V, still through the Viqua contact (§6.5) |
+| Flow | **Droplet (installed).** Clamp-on ultrasonic on the 13" vertical PEX span. MQTT device `droplet-49B0`. Pipe detection and a 1-gal flow calibration were run around 2026-11-10 |
+| UPS | Liebert PST5, 350 VA, on a generator-backed circuit |
+| Generator | Whole-home standby; starts, warms, and transfers critical circuits in 15–30 s |
+| Observed filter life | ~6 months in practice |
+| Observed pump output | ≤ ~5 gpm; tank buffers short high-demand draws. Droplet has recorded peaks of 5.45 gpm on tank draw |
+
+### 2.3 What gets retired
+
+The Z-Wave switch and Zooz Zen17 are repurposed elsewhere. The Mimo2+ ADC sampling of P1/P2 is
+retired. The Indigo scripts for this subsystem are disabled at Phase 1 cutover and go away
+with Indigo. The pump current switch is kept on a spare DI for commissioning
+cross-validation, then freed.
+
+### 2.4 Behavior to preserve
+
+**R-LEGACY-1.** The UV interlock remains a *hardware* series interlock. The Viqua dry contact
+stays physically in series with the valve's 12 V feed, so the valve cannot be held open by
+firmware when the UV is not ready. Firmware may close the valve; it may never override the lamp
+interlock.
+
+**R-LEGACY-2.** Loss of controller power results in a closed valve (inherent — the valve closes
+when 12 V is removed).
+
+**R-LEGACY-3.** "Relay 2 energized (valve open commanded) but no 12 V sensed at the valve"
+remains a detected and reported fault. With independent UV sensing (§5.4) this condition
+becomes unambiguous: it now means a *valve circuit* fault specifically, rather than an
+unresolved mix of UV and wiring causes.
+
+---
+
+## 3. Scope
+
+### 3.1 In scope — AquaLink firmware
+
+Viqua AC power control; valve 12 V control and valve-power sense; independent Viqua dry-contact
+sense with plausibility checking; high-rate dual pressure acquisition and derived pressure
+metrics; pump current monitoring and cycle analytics; pressure-decay leak detection;
+low-pressure-cutoff warning; mains-present sense and UPS ride-through behavior; local control
+logic with autonomous fail-safe; local display, buttons, and physical fault clear; MQTT with HA
+Discovery; direct subscription to Droplet's MQTT topics.
+
+### 3.2 In scope — Home Assistant (mc-home-assistant)
+
+Flow and volume accumulation from Droplet; filter fouling model and service-life tracking;
+consumption trending; flow-based leak detection; tank drawdown trending; **home/away master
+state**; yard hydrant toggle; notifications; dashboards; long-term history. The HA side lives
+in the `mc-home-assistant` repository as a package (§8.3).
+
+### 3.3 Deferred / future
+
+Fast pump-current path for transient detail (§6.4, Phase 3 option); pump energy and
+power-factor logging (§6.4 option B); leak-sensor inputs on spare DIs; UPS battery telemetry
+via NUT; second-stage or point-of-use filter monitoring; **correlation with WellLink well
+level** in HA, for dry-run, low-pressure and drawdown analysis; HVAC and other roadmap
+projects.
+
+---
+
+## 4. Architecture
+
+### 4.1 Topology
+
+```
+  ┌──────────────── AquaLink (StamPLC / ESP32-S3) ──────────────────┐
+  │                                                                 │
+  │  StamPLC AC module                                              │
+  │    AC in ◄──────────────── UPS outlet                           │
+  │    12 V out ─────────────► StamPLC VIN, Waveshare (PWR-485)     │
+  │                    └─────► Fuse ─► valve branch (Viqua COM)     │
+  │    AC relay (NO) ────────► Viqua AC power                       │
+  │                                                                 │
+  │  Relay 2 ──────────────────► Valve 12 V (in series w/ Viqua NO)  │
+  │  DI 1    ◄────────────────── 12 V present at valve              │
+  │  DI 2    ◄────────────────── Viqua NC ("UV not ready")          │
+  │  DI 3    ◄────────────────── Mains present (non-UPS outlet)     │
+  │  DI 4    ◄────────────────── Legacy pump current switch (temp)  │
+  │  DI 5    ◄────────────────── Valve branch present (after fuse)  │
+  │                                                                 │
+  │  Grove 5 V ─► RC filter ───► P1, P2 supply; AI3 rail ref        │
+  │                                                                 │
+  │  PWR-485 ◄──► Waveshare Analog Input 8CH (B)                    │
+  │                 AI1  P1               (0–10 V, differential)    │
+  │                 AI2  P2               (0–10 V, differential)    │
+  │                 AI3  5 V rail ref     (0–10 V)                  │
+  │                 AI4  Pump current     (0–10 V, CCT40-203)       │
+  │                                                                 │
+  │  Display / 3 buttons ─────► local status + physical fault clear │
+  └──────────────────────────┬──────────────────────────────────────┘
+                             │ Wi-Fi / MQTT
+                             ▼
+     Droplet ──────► Mosquitto broker (mc-home-assistant)
+  (droplet-49B0)             │
+                             ▼
+                   ┌─── Home Assistant ────┐
+                   │  Home/away (master)   │
+                   │  Volume meters        │
+                   │  Filter model         │
+                   │  Consumption trends   │
+                   │  Drawdown trending    │
+                   │  Notifications        │
+                   └───────────────────────┘
+```
+
+### 4.2 Division of responsibility
+
+The split follows a single rule: **anything protective lives in firmware and needs no network;
+anything analytical lives in HA and may.**
+
+| Domain | Owner | Consequence of loss |
+|---|---|---|
+| UV interlock, valve fail-safe, latched faults | Firmware | None — hardware interlock persists |
+| Pressure acquisition and decay detection | Firmware | None |
+| Pump current, cycle detection, dry-run alarms | Firmware | None |
+| Mains sense and UPS shed | Firmware | None |
+| Flow rate and volume | Droplet → MQTT | Analytics pause; unmetered-draw state goes unknown; no safety impact |
+| Filter fouling model and service life | HA | Trend gap; no safety impact |
+| Consumption trending, drawdown history | HA | Trend gap |
+| Home/away state | HA → MQTT | Firmware falls back to "home" (conservative) |
+
+The Droplet dependency is acceptable because it sits entirely on the analytical side. If
+Droplet, HA, or the network fails, the water system keeps operating safely, and only the
+reporting degrades.
+
+### 4.3 Control authority model
+
+1. **Hardware interlock** — Viqua contact in series with valve power. Not overridable.
+2. **Local firmware logic** — protective actions, safe defaults, latched faults. Network-independent.
+3. **Home Assistant** — presentation, analytics, long-horizon automation, notifications. Advisory
+   only. Loss of HA must not change the physical state of the system.
+
+### 4.4 Platform
+
+**M5Stack StamPLC** (K141; **ESP32-S3FN8, 8 MB flash, no PSRAM**): 8 opto-isolated DI at
+5–36 V, 4 relays rated 5 A at 250 VAC / 28 VDC, PWR-485 and PWR-CAN, 2× Grove, GPIO.EXT,
+1.14" 135×240 display, 3 user buttons, buzzer, microSD, RTC, onboard LM75 and INA226,
+6–36 V DC input, DIN rail mount.
+
+**M5Stack StamPLC AC** (A160): 100–240 VAC in, isolated 12 V / 1 A (12 W) out to the
+StamPLC. It also has one NO relay rated 10 A at 240 VAC (HF3FF/005-1HTF), driven by a
+PI4IOE5V6408 expander at I²C 0x44, pin P2 (`REL_EN`). It connects through the StamPLC-Bus
+header and mounts on DIN rail.
+
+Known constraints that shape the design:
+
+- **No native analog inputs.** The DI channels are opto-isolated digital only, so analog
+  acquisition goes to the Waveshare (§6.2).
+- **DI and relays sit behind I²C expanders** (AW9523B, and the AC module's PI4IOE5V6408).
+  Inputs are polled, not interrupt-driven. That's acceptable for slow states.
+- **A CPU reset does not reset the AW9523B.** A watchdog or panic reset leaves the relays
+  where they were until firmware writes the latch (GateLink R-3.5j). FR-A7 covers this.
+  Assume the AC module's expander behaves the same until the bench shows otherwise.
+- **The inputs have thin margin at 12 V.** The EL3H4 gets about 1.76 mA of LED current at
+  12 V, and a worst-case part can read below logic high (§6.6).
+- **The INA226 reads VIN only.** Its shunt is on the host's 5 V output, not the controller's
+  supply (GateLink measurement M12).
+- **No PSRAM.** High-rate capture buffers live in internal SRAM or stream to SD.
+
+### 4.5 Firmware approach
+
+Custom C++ (Arduino on ESP-IDF via PlatformIO), acting as its own MQTT client with HA
+Discovery. ESPHome was considered and set aside: the stateful interlock and fault-latching
+logic is awkward in YAML, and StamPLC would need custom components regardless.
+
+**Baseline: GateLink's StamPLC board layer**, copied from `LoRa-RAN/firmware/gatelink`
+(`board_stamplc.*`, MIT, same author) and free to diverge from there. AquaLink isn't part of
+the LRAN fleet and takes no dependency on that repository (D18). The copy brings:
+
+- Relays and inputs over the AW9523B, the buttons, buzzer, INA226, LM75, RTC, LCD, and
+  microSD behind a SPI lock.
+- The early relay-off write at boot.
+- The rule that one task owns the internal I²C bus.
+- The host-test seam: Arduino-free modules build under `env:native`.
+
+The toolchain is pinned to versions GateLink has run on this board: `espressif32@6.13.0`,
+`m5stack/M5StamPLC@1.2.0`, `m5stack/M5Unified@0.2.20`, `m5stack/M5GFX@0.2.27`. Required
+build flag: `ARDUINO_USB_CDC_ON_BOOT=1`, because the StamPLC has no USB-UART bridge.
+
+New for AquaLink: a driver for the AC module's relay expander, a Modbus RTU master, and
+Droplet subscription.
+
+---
+
+## 5. Functional requirements — firmware
+
+### 5.1 Pressure acquisition
+
+**FR-P1.** Acquire every Waveshare channel in a single FC04 read of `3x0000–0007`, polled at
+the module's refresh rate (nominal 25 Hz) or an integer fraction of it. Only a sample whose
+value has changed counts as new, and it is timestamped when it arrives. Pressure statistics
+need at least 10 Hz of fresh samples.
+
+**FR-P2.** The MIPAN2XX transducers are ratiometric to their 5 V supply. AI3 monitors that
+rail, and every conversion uses the measured rail rather than an assumed 5.000 V. P1, P2 and
+the rail go through the same ADC, which is referenced to the module MCU's 3.3 V, so the ratio
+cancels ADC reference drift as well as supply drift.
+
+**FR-P3.** Convert using `psi = 100 × (Vout/Vsupply − 0.10) / 0.80`, with per-channel offset and
+span calibration constants in NVS.
+
+**FR-P4.** Flag sensor faults on `Vout/Vsupply < 0.05` (open or short to ground) or `> 0.95`
+(short to supply) sustained beyond 1 s; mark that channel invalid. Mark both channels invalid
+when the rail reading is outside 4.5–5.5 V, or when the Modbus read fails for longer than 1 s.
+
+**FR-P5.** Maintain rolling per-channel statistics over a configurable window (default 10 s):
+instantaneous, mean, min, max, and slope in psi/s.
+
+**FR-P6.** Compute **ΔP = P1 − P2** per sample plus its rolling mean.
+
+**FR-P7. Zero-flow auto-zero.** When pressures have been stable for a configurable dwell
+(default 60 s), true ΔP across the housings is ≈ 0, provided there's no draw in progress.
+"No draw" means the pump isn't running, and Droplet is fresh and below its zero-flow deadband
+(FR-FL4). Record the measured ΔP as a *differential offset* and subtract it from then on. Keep
+a rolling median of the last N auto-zero events (default 20) rather than trusting a single
+sample. Publish the current offset, because drift in it is itself a sensor-aging diagnostic.
+If Droplet is stale, require pressure stability alone over a longer dwell (default 180 s).
+
+> Each transducer is ±1–2 % FS, or ±1–2 psi, which is the same order as the ΔP being trended.
+> Offset cancellation is what makes the filter model viable at all.
+
+**FR-P8.** Publish at reduced rate: 1 Hz while a draw is in progress, otherwise on-change with a
+0.5 psi deadband and a 60 s heartbeat.
+
+**FR-P9. Low-pressure cutoff warning.** The 9013FSG2M4 latches out below 10 psi and requires
+manual reset at the switch. Publish a **warning** when P1 falls below a configurable threshold
+(default 15 psi) and a **latched alarm** when P1 falls below 12 psi, on the reasoning that
+advance notice is worth far more than after-the-fact notification. Detect the tripped state as
+P1 below cutoff with no pump current for longer than a debounce (default 60 s).
+
+**FR-P10. System curve capture.** Log paired (draw magnitude, pressure sag) observations so the
+relationship between household usage and pressure loss at specific fixtures can be characterized
+over time. Reporting is in HA (§5.10); firmware only supplies timestamped pressure at rate.
+
+### 5.2 Flow
+
+**FR-FL1.** Droplet supplies flow and volume. It publishes directly to the Mosquitto broker
+(measured 2026-11-14):
+
+| Topic | Payload | Cadence | Retained |
+|---|---|---|---|
+| `droplet-49B0/state` | `{"server","signal","volume","flow"}` | About 5 s while water flows, 30 s when idle | No |
+| `droplet-49B0/leak` | `{"high_leak","low_leak"}` as `ON`/`OFF` | About 60 s | No |
+| `droplet-49B0/health` | `online` | About 1 s | No |
+
+`flow` is an instantaneous point sample in L/min. `volume` is the mL delivered since the
+previous `state` message. AquaLink firmware does not measure flow. The device ID `49B0` is
+configuration, not code.
+
+**FR-FL2.** The firmware subscribes to `state` and `health` directly. It uses them for
+annotation, for the auto-zero gate (FR-P7), and for the unmetered-draw state (FR-D1). No
+protective behavior depends on them.
+
+**FR-FL3. Derived flow.** Treat flow over an interval as `volume ÷ the time since the
+previous message`, not as the `flow` field. One measured sample reported `flow` 4.91 L/min,
+and the next reported 0.00, while 958 mL had been delivered across those 15 s.
+
+**FR-FL4. Zero-flow deadband.** Idle messages carry noise of about ±15 mL (1σ) per 30 s, and
+some deltas are negative (measured 2026-11-03 to 11-14). Treat derived flow below a
+configurable deadband as zero. The default is 0.05 gpm, to be set from a night of idle data.
+
+**FR-FL5. Staleness.** Droplet data is *fresh* while `health` has arrived within 5 s and a
+`state` message within 45 s. Otherwise flow is `unknown`, and the logic that depends on it
+falls back as each requirement states. Nothing is retained, so flow is also unknown after a
+reconnect until the first message arrives.
+
+**FR-FL6.** Cumulative totals are accumulated in HA (§5.10), not in firmware NVS.
+
+**FR-FL7.** Droplet sits downstream of the valve on the 13" vertical PEX span, with no live
+branches between the filters and that point. Metered flow therefore equals filter flow exactly.
+The yard hydrant, being upstream of the tank, is unmetered by design (§5.8).
+
+### 5.3 Filter condition
+
+Filter analytics run in Home Assistant (§5.10). Firmware supplies the pressure side.
+
+**FR-FC1.** Firmware publishes ΔP, the differential offset, and per-channel validity at the
+rates in FR-P8. Firmware also publishes the **mean ΔP over each Droplet message interval**,
+keyed to that message's timestamp, so HA can pair ΔP with derived flow (FR-FL3) over the
+same window.
+
+**FR-FC2.** Firmware publishes a qualifying-sample flag. It's true when derived flow over
+the interval is above a minimum (default 1 gpm), pressures are stable, and Droplet is
+fresh. A true flag means the sample is usable for curve fitting.
+
+### 5.4 UV system control
+
+**FR-UV1.** Control Viqua AC power with the **StamPLC AC module's relay**. That keeps mains off
+the StamPLC's own relay terminals.
+
+**FR-UV2. Interlock wiring order.** The 12 V feed goes **first** to the Viqua COM; NO feeds the
+AquaLink valve relay, which feeds the valve; NC feeds DI 2.
+
+```
+Valve 12 V ──► Viqua COM ──┬── NO ──► AquaLink Relay 2 ──► Valve
+                           └── NC ──► DI 2  ("UV not ready")
+```
+
+This preserves the series interlock exactly — both contacts must still be closed for the valve to
+open — while keeping the NC sense live regardless of the AquaLink relay's state. The reverse order
+would leave NC dead whenever AquaLink had commanded the valve shut, falsely reporting "UV ready."
+NC drives only a DI optocoupler at a few mA, so Viqua contact ratings are not a concern on that
+leg.
+
+The Viqua relay de-energizes when the unit is unpowered, warming up, or reporting a fault, so
+**DI 2 is active in every not-ready state** (§2.2).
+
+**FR-UV3. Warm-up.** After commanding UV power on, the valve shall not open until the Viqua
+reports ready via DI 2, subject to a maximum warm-up timeout (default 300 s). Reaching the timeout
+without a ready indication is a fault per FR-UV6.
+
+**FR-UV4.** Enforce minimum UV on-time and off-time (defaults 15 min and 5 min) to prevent
+lamp-life-shortening cycling from automation churn.
+
+**FR-UV5.** Track UV lamp hours and days since replacement; warn at 11 months, alarm at 12 months
+or the manufacturer interval. Provide a "lamp replaced" reset.
+
+**FR-UV6. Latched UV fault.** This is the central safety behavior of the system.
+
+*Fault condition:* UV power is commanded **on**, the warm-up window has elapsed, and DI 2
+indicates not-ready.
+
+*Response:* de-energize Relay 2 immediately, latch the fault, raise an alert, and **hold the valve
+closed until a human clears it**.
+
+*Exclusions:* no fault is raised when UV power is commanded off (a not-ready indication is
+expected), nor during the warm-up window (state is `warming`, not `fault`).
+
+*Clearing:* the latch clears **only by physical button press on the AquaLink panel**. It is not
+clearable over MQTT, from HA, or from the phone app.
+
+> Rationale, recorded deliberately: a Viqua error outside a power transition means a lamp or
+> controller problem that requires reading the Viqua's own LCD to diagnose. Requiring physical
+> presence guarantees someone has stood in front of the unit. **The accepted consequence is that a
+> transient lamp-low event at 2 AM leaves the house without water until someone walks to the
+> panel.** This is a deliberate trade of availability for potable-water safety, and it is a change
+> from the current system, which would silently self-recover.
+
+**FR-UV7.** Latched-fault state must survive reboot. On boot with a stored latch, the valve stays
+closed and the fault remains displayed.
+
+**FR-UV8. UV sense plausibility.** With UV power off, the Viqua relay is unenergized, so NC
+is closed and DI 2 must read not-ready. **If DI 2 reads ready while UV power has been off for
+longer than a settling time (default 5 s), raise a latched UV-sense fault.** The likely
+causes are an open NC wire, a failed opto input, or a lost common. The response is the same
+as FR-UV6: the valve is held closed, and only the panel can clear the fault. The check runs at
+every UV-off interval, including boot (before UV power-on) and away shutdown, so a broken
+sense path can't sit undetected behind a "ready" reading.
+
+> The series interlock still protects the house when DI 2 fails. FR-UV8 exists so that
+> FR-UV6's fault detection can't fail silently.
+
+### 5.5 Valve control
+
+**FR-V1.** Control the valve's 12 V feed via Relay 2, downstream of the Viqua NO contact.
+
+**FR-V2.** Sense 12 V presence at the valve on DI 1.
+
+**FR-V3.** Model valve state as `open`, `closed`, `opening`, `closing`, `fault`, using the 12 V
+sense plus a configurable travel time (default 15 s).
+
+**FR-V4.** Default on boot is **closed**, pending UV-ready and interlock validation. Never restore
+an open valve without revalidating.
+
+**FR-V5.** Commanded modes: `auto`, `force_closed`, `open_request`. There is no force-open —
+opening always requires the interlock.
+
+**FR-V6.** Rate-limit valve transitions (minimum dwell, default 30 s).
+
+**FR-V7. Valve circuit fault.** It's a valve circuit fault when Relay 2 is **energized (valve
+open commanded)**, DI 2 shows UV ready, and DI 1 has shown no 12 V for longer than a debounce
+(default 5 s). The fault latches, is distinct from the UV fault, and can be cleared from the
+panel.
+
+**FR-V8. Valve-branch loss.** The valve and the Viqua COM are fed from the controller's
+12 V through the valve-branch fuse (§6.5). While the controller runs, the branch can be lost
+only to a blown fuse. DI 5 senses the branch downstream of the fuse and ahead of the Viqua
+COM.
+
+- **DI 5 dead:** raise a latched valve-branch fault. Suppress FR-V7 and FR-UV8, whose
+  symptoms it explains: DI 1 and DI 2 are both dead, so DI 2 reads "ready".
+- **DI 5 live:** FR-V7 and FR-UV8 apply unchanged. An open NC wire is no longer ambiguous
+  with supply loss.
+
+Either way the valve has no power and is closed, so the outcome is fail-safe.
+
+### 5.6 Well pump monitoring
+
+Priority is **pump and control-box condition over energy accounting.** The 3-wire submersible's
+control box contains a start capacitor and start relay, and those are the wear items. Their
+degradation appears as a stretched or repeated start-current transient lasting a few hundred
+milliseconds — invisible to a 1 Hz energy meter. Time resolution therefore outranks measurement
+richness.
+
+**FR-WP1.** Monitor pump current with a self-powered CT transducer with a 0–10 V output
+(Dwyer CCT40-203, §6.4) on Waveshare AI4, sampled with the other channels (FR-P1). **The transducer's response
+time shall be 250 ms or faster** (§6.4).
+
+**FR-WP2.** Derive pump on/off from a current threshold with hysteresis and debounce, replacing
+the legacy current switch. Retain the switch on DI 4 through commissioning for cross-validation.
+
+**FR-WP3. Start transient capture.** On each pump start, capture the current envelope at full
+rate for a configurable window (default 2 s) and record: peak current, time to fall below a
+configurable multiple of running current, and whether more than one surge occurred. Learn the
+normal profile over the first N healthy starts. On the Phase 2 path, the resolution is one
+sample per 40 ms smoothed by the transducer's lag. That's enough to detect a start that
+doubles in length, but not to measure the surge's shape. The Phase 3 fast path (§6.4) gives
+8.3 ms per point. On the Phase 2 path the 20 A range clips the surge, so peak current is
+recorded as clipped and used only as a relative value.
+
+**FR-WP4. Control box degradation alert.** Alert when start-transient duration exceeds the learned
+baseline by a configurable margin (default 2×), when repeated surges appear within a single start,
+or when the trend in start duration rises monotonically over a configurable number of cycles.
+
+**FR-WP5.** Per pump cycle, record start time, run duration, mean and peak running current,
+pressure at start and end, pressure rise rate, and the start-transient metrics.
+
+**FR-WP6.** Maintain cycles today, cycles per hour rolling, total run hours, total starts, mean
+cycle duration, and duty cycle.
+
+**FR-WP7. Short-cycle detection.** Alert when cycles per hour during sustained draw exceeds a
+threshold (default 10/hr) or mean cycle duration falls below a threshold (default 30 s) — the
+signature of a waterlogged tank or failed bladder.
+
+**FR-WP8. Dry-run / loss-of-prime.** Alert when running current falls significantly below the
+learned band (default < 60 %), or when a run exceeds a maximum expected duration (default 15 min)
+without P1 reaching cutout.
+
+**FR-WP9. Overload / locked rotor.** Alert on current above a configurable multiple of learned
+running current (default 1.4×) sustained beyond the start window.
+
+**FR-WP10.** All pump conditions are **alarm-only**. AquaLink does not switch the pump.
+
+**FR-WP11. CT plausibility.** The 0–10 V transducer has no live zero, so a broken wire or a
+dead transducer reads the same as a stopped pump. Only the pump raises pressure, so if P1
+rises by more than a configurable amount (default 15 psi within 5 min) while AI4 stays below
+the on threshold, mark AI4 invalid and raise a CT fault. While AI4 is invalid, suspend
+FR-P9's tripped-state detection and the pump analytics (FR-WP2 to FR-WP9).
+
+### 5.7 Power and environment
+
+**FR-PW1.** Sense mains presence on DI 3, fed by a small DC adapter on a **non-UPS** outlet of
+the generator-backed circuit. The AC module draws from the UPS, so it can't see a utility
+loss itself.
+
+**FR-PW2.** Because the generator transfers within 15–30 s, mains absence beyond a configurable
+window (default 45 s) means **the generator failed to pick up**, not merely that utility power is
+out. Alert with that specific meaning.
+
+**FR-PW3.** Discrimination between a utility outage and a generator failure is **out of scope for
+AquaLink** — there is no non-backed outlet nearby, and HA already has visibility of other modules
+around the house. HA correlates.
+
+**FR-PW4. UPS shed.** The PST5 is a 350 VA unit intended for sub-minute bridging. On mains absence
+beyond a configurable shed delay (default 45 s, tuned to sit just past expected generator
+transfer), command the valve closed and cut UV power so the system reaches a known state before
+the UPS is exhausted. Record the reason so recovery is clean.
+
+**FR-PW5.** On mains restore, run a defined recovery: verify sensors, power UV, await ready, then
+return the valve to `auto`. A latched fault from §5.4 blocks recovery.
+
+**FR-PW6. Passive UPS health.** Time every ride-through — how long the UPS carried the load before
+mains returned or shed fired — and publish the trend. A declining ride-through is battery aging,
+which gives the advance warning that walking in on a sounding UPS alarm does not. This requires no
+additional hardware.
+
+**FR-PW7.** Publish enclosure temperature (LM75) and **controller supply voltage** (INA226
+bus voltage, which reads VIN). The INA226 doesn't measure controller current on this board.
+Alert below a freeze-risk threshold (default 40 °F).
+
+### 5.8 Leak and anomaly detection
+
+The yard hydrant tees in **upstream of the pressure tank**, so it draws water that never reaches
+the filters, the valve, or Droplet. There is also a drain valve at the tank tee. The consequence
+is that **pump run with zero metered flow is a legitimate operating state**, and the naive rule
+"pump running and no flow means a leak" is wrong.
+
+**FR-D1. Unmetered draw state.** Publish an `unmetered_draw` state when pump current is
+present, Droplet is fresh, and derived flow has stayed below the deadband (FR-FL4) for a
+debounce (default 15 s, longer than Droplet's 5 s cadence). This is a *state*, not an alarm.
+Its possible causes are yard hydrant use, the drain valve left open, a leak between the pump
+and the filters, or a leaking pump check valve. While Droplet is stale, the state is
+`unknown`, not `true`.
+
+**FR-D2. Hydrant suppression.** Subscribe to a `hydrant_in_use` toggle published by HA (exposed as
+a button in the phone app). While set, `unmetered_draw` is expected and does not escalate. The
+toggle shall auto-expire after a configurable period (default 4 hours) so it cannot be left on
+indefinitely.
+
+**FR-D3. Unmetered draw escalation.** Escalate `unmetered_draw` to an alert when it persists
+beyond a configurable duration without the hydrant toggle set (default 20 min), or when it occurs
+at all during a quiet window or while away.
+
+**FR-D4. Passive pressure decay.** While home, monitor decay passively. The conditions are:
+valve open, derived flow below the deadband, no pump running, and pressure falling faster than
+a configurable rate. Together they indicate a leak upstream of Droplet, which includes buried
+yard lines and backflow through the pump check valve. **No active test is run while the house
+is occupied**; the controller never closes the valve at night to test.
+
+**FR-D5. Away decay test.** During away shutdown (§5.9) the system is static — valve closed, UV
+off, pump breaker off — which makes decay measurement clean and unambiguous. Record the decay
+curve and alert on decay exceeding a baseline established during commissioning.
+
+**FR-D6. System health summary.** Publish one roll-up state (`ok`, `attention`, `fault`) with a
+human-readable reason, so HA drives one notification rather than twenty.
+
+**FR-D7.** All alerts are latched with timestamps, individually acknowledgeable, and rate-limited.
+Latched *safety* faults (§5.4, §5.5) require the physical panel button; informational alerts may
+be acknowledged from HA.
+
+### 5.9 Home / away
+
+**FR-HA1.** **Home Assistant is the master of home/away state.** HA publishes it to MQTT for
+AquaLink and other consumers. Indigo plays no part and is being retired.
+
+**FR-HA2.** If home/away state is stale or unavailable, firmware assumes **home** — the
+conservative default, since it enables only passive monitoring.
+
+**FR-HA3. Away shutdown is guided, not automatic.** For away periods over 24 hours the established
+practice is a full manual shutdown. AquaLink supports this with a guided sequence: close the
+valve, cut UV power, then prompt for the well pump breaker, confirming each step. It does not
+perform this autonomously on an away signal.
+
+**FR-HA4. Away return is guided.** On return, a reverse sequence confirms the breaker is on,
+powers UV, awaits ready, and returns the valve to `auto`, presenting the decay-test result
+gathered during the away period.
+
+### 5.10 Home Assistant analytics
+
+These live in `mc-home-assistant` as `packages/mc_aqualink_package.yaml`, next to the existing
+`packages/mc_droplet_package.yaml`.
+
+**FR-HA5. Volume accumulation.** **Built already:** the Droplet package has hourly, daily
+and longer `utility_meter` helpers, a lifetime accumulator, and flow statistics.
+**Still to add:** gallons since filter change and gallons since lamp change, reset by the
+service actions.
+
+**FR-HA6. Filter fouling model.** Filter ΔP follows approximately `ΔP = K · Q^n`. HA collects
+(flow, ΔP) pairs during qualifying flow per FR-FC2, where flow is derived per FR-FL3 and ΔP
+is the interval mean per FR-FC1. HA maintains an estimate of **K** and reports **ΔP
+normalized to a reference flow** (default 3 gpm, chosen to sit within commonly observed draws
+given the pump's ~5 gpm ceiling).
+
+**FR-HA7.** `n` is measured once at commissioning with clean cartridges by stepping through
+several flow rates, then held fixed while only `K` is tracked. Fitting both continuously is
+noisier and needs a wider flow spread than this system produces. Because the two cartridges are in
+series with no tap between them, ΔP is aggregate; in practice the sediment filter dominates the
+rise.
+
+**FR-HA8. Filter service life.** Two limits, no gallons threshold — the cartridges have no
+meaningful flow-rated capacity and life is driven by sediment load:
+- **Time:** days since replacement against a configurable interval, default 180 days per observed
+  practice.
+- **Pressure:** normalized ΔP against a replacement threshold.
+
+Consumption volume is recorded and trended for context, not as a limit.
+
+**FR-HA9. Tank drawdown.** Volume delivered to the house between pump cut-out and the next cut-in
+is the tank drawdown. Compute it from Droplet volume across that interval, valid only when
+`unmetered_draw` was not asserted. Baseline at commissioning and trend it — a steady decline
+indicates precharge loss or a failing bladder, caught well before short cycling appears.
+
+**FR-HA10. Flow-based leak detection.** Continuous-flow alerting (default above 0.5 gpm for
+30 min), and quiet-window micro-leak detection above the zero-flow noise floor (FR-FL4).
+Droplet's own `high_leak` and `low_leak` alerts are kept as an independent second opinion,
+not replaced. Overnight data from 2026-11-10 to 11-11 shows isolated draws of about
+0.7–1.6 gal every one to two hours, which is the pattern a leaking toilet flapper refilling
+the tank produces. This is the first case for the quiet-window detector to classify.
+
+**FR-HA11. Consumption and pressure-sag trending.** Trend household consumption over time, and
+correlate draw against pressure sag to characterize the system curve at specific fixtures.
+
+---
+
+## 6. Hardware design
+
+### 6.1 I/O allocation
+
+| Channel | Assignment | Notes |
+|---|---|---|
+| AC module relay | Viqua AC power | 120 VAC, NO, 10 A rated |
+| Relay 1 | Spare | Freed by the AC module |
+| Relay 2 | Valve 12 V | Downstream of Viqua NO |
+| Relay 3 | Spare | Reserved |
+| Relay 4 | Spare | Reserved |
+| DI 1 | 12 V present at valve | Driven by the valve branch |
+| DI 2 | Viqua NC — "UV not ready" | Driven by the valve branch through COM; always live per FR-UV2 |
+| DI 3 | Mains present | Separate adapter, non-UPS outlet |
+| DI 4 | Legacy pump current switch | Commissioning cross-check, then spare |
+| DI 5 | Valve branch present | Downstream of the branch fuse, ahead of Viqua COM (FR-V8) |
+| DI 6–8 | Spare | Leak sensors, float switch |
+| PWR-485 | Waveshare Analog Input 8CH (B) | See §6.2. Its power pins also feed the valve branch (§6.5) |
+| Grove port | 5 V for P1 and P2 | Power pins only, through the RC filter (§6.5) |
+| GPIO.EXT | Reserved | Phase 3 fast pump-current path (§6.4). Compatibility with the AC module on the bus header is to be confirmed |
+| Button (panel) | Physical fault clear | Required by FR-UV6 and FR-UV8 |
+
+### 6.2 Analog front end
+
+**Selected: Waveshare Modbus RTU Analog Input 8CH, variant (B)** (D14). Waveshare's page
+lists it as SKU 25767, but retailers don't always agree, so check the SKU when ordering. Buy
+a spare.
+
+| Spec | Value |
+|---|---|
+| Channels | 8, single-ended or differential, range set per channel |
+| ADC | 12-bit, the module MCU's SAR ADC referenced to 3.3 V |
+| Accuracy | ≤ 0.3 % |
+| Refresh | 25 Hz published. Whether that's per channel or shared is still to be determined (RISK-1) |
+| Ranges, (B) | 0–10 V, 2–10 V, 0–20 mA, 4–20 mA (499 Ω shunt), raw code. A jumper per channel inside the case selects voltage or current |
+| Isolation | RS485 power and signal isolated. No kV rating. Analog channels share a ground |
+| Supply | 7–36 VDC, about 0.4 W |
+| Interface | Modbus RTU; 4800–256000 baud; default 9600 8N1, address 1 |
+| Register map | `3x0000–0007` data (FC04, mV or µA); `4x1000–1007` range code; `4x2000` baud/parity; `4x4000` address; `4x8000` firmware version |
+
+**Why (B) and not the standard variant.** The standard variant's voltage ranges are 0–5 V and
+1–5 V, with an effective full scale of about 5.08 V. That clips the 5 V rail reference on
+AI3. (B) reads to about 10.7 V. Resolution on pressure is 2.44 mV per count, about
+0.061 psi, which is still far below the transducers' ±1–2 psi error. The module's 0.3 %
+gain and offset error, about 0.75 psi on this range, is removed by two-point calibration
+(FR-C3) and the ΔP auto-zero (FR-P7).
+
+**Resolution on the 0–10 V range (D24).** The MIPAN's 4 V span covers about 1640 counts,
+roughly 1.3 bits fewer than a range fitted to it. That's still 0.061 psi per count:
+
+- 8× finer than the 0.5 psi publish deadband (FR-P8), and 16–30× finer than the
+  transducers' own error.
+- Quantization noise is 0.018 psi (1σ), and the FR-P5 rolling means average it further.
+- One count on the rail reference is 0.05 % of the ratio, about 0.03 psi at 60 psi.
+
+What limits ΔP is transducer offset drift (handled by FR-P7) and the module's noise floor
+(bench step 2), not the step size.
+
+Channel assignment:
+
+| Ch | Signal | Mode | Wiring |
+|---|---|---|---|
+| AI1 | P1 | 0–10 V | Differential. AIN− to the transducer return at the filtered 5 V common |
+| AI2 | P2 | 0–10 V | Differential, same |
+| AI3 | 5 V transducer rail | 0–10 V | Differential across the filtered rail, at the node the transducers see |
+| AI4 | Pump current, CCT40-203 | 0–10 V | No jumper. Loading checked in bench step 5 |
+| AI5 | Reserved | — | Phase 3 option (§6.4) |
+| AI6–8 | Spare | — | — |
+
+**Commissioning configuration:** write the range codes to `4x1000–1003`, set 115200 baud
+with no parity in `4x2000`, and set the address. The wiki's two tables disagree on the
+even/odd parity codes, so use no parity. Read `4x8000` and log the firmware version.
+
+**Bench verification (RISK-1):**
+
+1. **Refresh behavior.** Poll at 100 Hz with a slow ramp on one channel and a fixed level on
+   the others, and count value changes per channel per second.
+2. **Noise floor** at a fixed input, over 10 minutes.
+3. **Linearity.** Run a five-point check across 0.5–4.5 V against a reference meter
+   (FR-C3).
+4. **Loading.** Confirm the MIPAN outputs are unchanged when connected. The input impedance
+   isn't published.
+5. **CT loading on AI4.** With a known current through the CCT40-203, read its output
+   open-circuit, then landed on AI4. Dwyer requires a load of at least 100 kΩ (1 MΩ
+   preferred), and the Waveshare's input impedance isn't published. A difference of more
+   than about 1 % means AI4 needs an op-amp follower buffer (RISK-10).
+6. **Transducer rail noise.** Repeat step 2 with P1 and P2 on the filtered Grove 5 V, then
+   on a 12 V → 5 V linear regulator. Keep Grove if the two are comparable; otherwise use the
+   regulator (§6.5, RISK-11).
+
+### 6.3 RS485 bus
+
+The PWR-485 bus carries the Waveshare and, if added later, an energy meter. Distinct slave
+addresses, **115200 baud** (changed from the module's 9600 default at commissioning),
+termination at the physical ends. One FC04 read of 8 registers is about 29 bytes, or roughly
+2.5 ms plus turnaround. At 25 Hz that uses about 10 % of the bus, which leaves room for an
+energy meter at 1–2 Hz.
+
+### 6.4 Pump current sensing
+
+Pump current is sensed in phases (D15):
+
+**Phase 2 — CT transducer into the Waveshare (selected: Dwyer CCT40-203, D23).** The
+transducer goes around one hot leg of the pump feed and lands on AI4 at 0–10 V. It's
+self-powered from the measured conductor and average-responding, with jumper ranges of 10,
+20 and 50 A and 1 % accuracy.
+
+**Selection criterion: response time of 250 ms or faster**, because many RMS and
+average-responding transducers take 100–600 ms and would smear the start envelope.
+Distributors list the CCT40-203 at 250 ms to 90 %, which just meets the criterion. Confirm
+it on Dwyer's own datasheet before purchase. This path delivers on/off, running current,
+dry run, overload, short cycling, and coarse start-duration trending.
+
+- **Range: 20 A.** A 3/4–1 hp 240 V submersible draws roughly 5–8 A running, which sits at
+  25–40 % of scale with ±0.2 A accuracy. The 1.4× overload threshold (FR-WP9) stays in
+  range. The start surge, several times running current, clips; its duration is still
+  measured, and at a 250 ms response the peak is smeared anyway. The 50 A range would fit
+  the surge but loosens running-current accuracy to about ±8 %.
+- **Why not the 4–20 mA version.** The Waveshare's current mode uses a fixed 499 Ω shunt,
+  which drops 10 V at 20 mA. A loop-powered transducer needs another 8–12 V on top, so the
+  loop needs about 24 V, which the 12 V-only power plan doesn't have. It also costs more.
+  Its advantage is a live zero, and FR-WP11 covers that in firmware.
+- **Loading.** Dwyer requires a load of at least 100 kΩ. The Waveshare's 0–10 V input
+  impedance isn't published, so bench step 5 (§6.2) checks it.
+- **Core type.** Distributor listings describe the CCT40 as solid-core, which means
+  threading the conductor through it. If the pump feed can't be disconnected for that, use
+  Dwyer's split-core equivalent with the same output and range. Verify before ordering.
+- **Not true RMS.** That's fine for a motor's sinusoidal current. Dwyer's CCT60/70 series
+  is the true-RMS alternative if the waveform proves distorted.
+
+**Phase 3 option — fast path for transient detail.** A raw CT, such as a 30 A / 1 V type
+with a built-in burden, feeds a small conditioning board with a bias divider and an
+anti-alias filter. That board drives an ESP32-S3 ADC pin on GPIO.EXT, sampled at 2 kHz or
+more, and the firmware computes RMS per half-cycle (8.3 ms per point). The ESP32 SAR ADC is
+nonlinear, but transient detection depends on timing and envelope shape, not absolute
+accuracy. Two things are needed first: GPIO.EXT must be compatible with the AC module on the
+bus header, and the conditioning board must fit the screw-terminal rule (§6.5), for example
+on a DIN carrier. GPIO.EXT and AI5 stay reserved for this path.
+
+**Option B — deferred.** A DIN Modbus energy meter (Eastron SDM120CTM, or SDM630MCT-ETL which is
+ETL listed by Intertek and handles single-phase three-wire; IAMMETER WEM3080T is a third path
+purpose-built for US split-phase with its own HA integration). Adds true RMS voltage, real power,
+power factor, and kWh. Polled at 1–2 Hz it cannot see start transients, so it complements rather
+than replaces the paths above. Can be added to the same RS485 bus at any time.
+
+### 6.5 Power, enclosure and installation
+
+**Power domains.** Everything runs from the AC module except mains sense, which must stay
+off the UPS (FR-PW1).
+
+| Domain | Source | Loads |
+|---|---|---|
+| Controller 12 V | StamPLC AC module, 12 V / 1 A (12 W), fed from a **UPS outlet** | StamPLC, Waveshare (from PWR-485), DI wetting current, valve branch |
+| Valve branch | Controller 12 V through a fuse, tapped at the PWR-485 power pins | Viqua COM → NO → Relay 2 → valve; DI 1, DI 2 and DI 5 sense it |
+| Transducer 5 V | StamPLC Grove 5 V, through an RC filter | P1, P2; AI3 measures it |
+| Mains sense | Small DC adapter on a **non-UPS** outlet | DI 3 only |
+
+**12 V budget.**
+
+| Load | Estimate | Basis |
+|---|---|---|
+| StamPLC, working | 0.6 W | M5Stack: 47.8 mA at 12 V |
+| Wi-Fi TX peaks and backlight | +1.0 W | Allowance |
+| Relay 2 coil (valve), normally on | 0.4 W | Typical 5 V relay coil |
+| AC module relay coil (Viqua), normally on | 0.4 W | HF3FF standard coil, 360 mW |
+| Waveshare 8CH (B) | 0.4 W | Datasheet |
+| P1 + P2 through the onboard 5 V | 0.1 W | About 5 mA each, with conversion loss |
+| DI wetting current, 4 live inputs | 0.1 W | About 2 mA each |
+| CCT40-203 | 0 W | Self-powered |
+| Valve | 5.0 W | U.S. Solid, about 0.42 A |
+| **Total, steady worst case** | **≈ 8 W** | **About 67 % of 12 W** |
+
+That leaves about 4 W, which covers a 12 → 24 V wetting boost if FR-DI2 calls for one. The
+valve's inrush and travel current aren't in the table (Q4).
+
+**12 V rules.**
+
+- **Nothing else connects to the controller 12 V node.** M5Stack warns against any other
+  power source when the AC module powers the system. The mains-sense adapter drives DI 3
+  only, and its 0 V ties to EXCON_COM, not VIN.
+- **Fuse the valve branch:** slow-blow, about 0.75 A, with the final value set from the
+  measured valve inrush (Q4). A short in the field wiring then opens the branch instead of
+  resetting the controller, and DI 5 reports it (FR-V8).
+- **The valve's inrush shares the controller's rail** (RISK-12). Measure it at
+  commissioning, and watch VIN on the INA226 for dips during valve travel.
+
+**5 V rules.**
+
+- **The Grove 5 V is behind a current-limit switch** dedicated to the Grove ports. That
+  protects against a short, but it doesn't filter. The rail carries the onboard converter's
+  ripple from the ESP32, display and Wi-Fi loads, and FR-P2's ratio doesn't fully cancel it,
+  because the Waveshare samples AI1–AI3 in sequence, not at the same instant.
+- **Filter it:** about 10 Ω in series, then 100 µF and 100 nF. At 10 mA the drop is about
+  0.1 V, which FR-P2 measures out. AI3 measures after the filter.
+- **Break it out on screw terminals** through a Grove-to-screw-terminal adapter inside the
+  enclosure, using the power pins only.
+- **Fallback: a 12 V → 5 V linear regulator** on a DIN carrier, which dissipates about
+  70 mW at 10 mA. Use it if bench step 6 (§6.2) shows the filtered Grove rail is noisier.
+- **Grounding.** The transducer common is now the controller's 0 V, which bridges the
+  Waveshare's analog isolation. That's acceptable with one isolated source and everything at
+  SELV. Keep the differential wiring. If the MIPAN case is tied to its ground pin, the
+  plumbing bonds 0 V to earth at that one point, so add no second earth path.
+
+**Enclosure.**
+
+- DIN rail in an enclosure adjacent to the existing Viqua and valve wiring.
+- **All external connections land on screw terminals.** No soldered pigtails crossing the panel.
+- Mains conductors physically segregated from sensor wiring; shielding where runs parallel
+  power. The Viqua's mains feed goes through the AC module, not the StamPLC's relay terminals.
+- AquaLink must survive the outage it reports on, so the AC module is fed from the UPS.
+
+### 6.6 Digital inputs
+
+The StamPLC inputs are EL3H4 optocouplers behind 6.2 kΩ, with 6.2 kΩ shunted across each
+input, and **all eight share one common (EXCON_COM)**. GateLink's analysis
+(`LoRa-RAN/docs/gatelink/StamPLC-el3h4-input-analysis.md`) found that 12 V drive is
+marginal for a worst-case part. All four live AquaLink inputs are driven at about 12 V, and
+DI 2 is the safety sense.
+
+**FR-DI1. Shared common.** All inputs must use the same wiring method. AquaLink uses
+**sourcing** wiring: COM goes to 0 V, and each signal drives its input high. DI 1, DI 2
+and DI 5 are driven by the valve branch of the controller 12 V, and DI 3 by the mains-sense
+adapter. **The mains-sense adapter's 0 V ties to the controller's 0 V at EXCON_COM.**
+
+**FR-DI2. Margin test at commissioning.** For each input used, drive it from an adjustable
+supply and record the voltage at which it drops out. If dropout is below about 6 V (more
+than twice the margin at 12 V), direct drive is acceptable. Otherwise, buffer that input
+with a MOSFET or an interposing relay switching a 24 V wetting rail. That approach also
+changes FR-DI1's wiring method, so the decision covers all inputs together
+(`StamPLC-input-conditioning.md`).
+
+**FR-DI3.** Debounce every input in firmware. The input's RC filter (1 µs) is not a contact
+debounce.
+
+---
+
+## 7. Software design
+
+### 7.1 Structure
+
+```
+src/
+  main.cpp              — setup (early relay-off first), task creation
+  config/               — compile-time defaults, NVS-backed runtime config
+  board/                — StamPLC board layer, copied from GateLink (relays, DI, display,
+                          buttons, RTC, INA226, LM75, SD); AC module relay expander
+  comms/
+    modbus.cpp          — RS485 master, Waveshare driver, polling scheduler, staleness
+    mqtt.cpp            — connection, LWT, publish throttling
+    discovery.cpp       — HA MQTT Discovery payloads
+    commands.cpp        — inbound command handling and validation
+    droplet.cpp         — Droplet subscription, derived flow, deadband, freshness
+  sensors/
+    pressure.cpp        — scaling, ratiometric correction, filtering, auto-zero
+    pump.cpp            — current, cycle detection, start-transient capture
+    power.cpp           — mains sense, ride-through timing
+  logic/
+    interlock.cpp       — UV/valve state machine, latched faults, UV sense plausibility
+    diagnostics.cpp     — pump, tank, decay, unmetered-draw rules
+    scheduler.cpp       — dwell, min on/off, timeouts
+  ui/
+    display.cpp         — status pages
+    buttons.cpp         — local actions, physical fault clear
+  storage/
+    nvs_store.cpp       — config, calibration, latched fault state
+    sdlog.cpp           — event log, high-rate capture
+```
+
+### 7.2 Tasking
+
+| Task | Rate | Responsibility |
+|---|---|---|
+| `io` | 25 Hz | Modbus polling, DI read, relay writes. **The only task that touches the internal I²C bus.** Timing-critical; never blocks on the network |
+| `logic` | 2 Hz | State machines, interlocks, diagnostics, alert evaluation |
+| `comms` | event / 1 Hz | MQTT publish and subscribe, Droplet ingest, Wi-Fi supervision |
+| `ui` | 10 Hz | Display and buttons (relays and backlight go through `io`) |
+| `store` | 1/min | Throttled NVS commits, SD logging |
+
+**Hard rule:** the `logic` task never blocks on network I/O. Comms failures are observed as state
+flags.
+
+### 7.3 Autonomy
+
+**FR-A1.** All protective behavior executes with Wi-Fi and MQTT down.
+**FR-A2.** On MQTT loss, continue locally, buffer events to SD, publish a summary on reconnect —
+not a full replay of high-rate data.
+**FR-A3.** MQTT LWT marks the device offline; every entity uses availability topics.
+**FR-A4.** Hardware watchdog enabled; a firmware fault reboots to safe defaults — valve closed,
+latched faults preserved.
+**FR-A5.** Inbound commands are validated and range-checked; malformed commands are rejected and
+logged, never partially applied.
+**FR-A6.** No inbound command may clear a latched safety fault (§5.4, §5.5).
+**FR-A7. Relays off first.** The first thing `setup()` does is write every relay off: the
+AW9523B output latch, and the AC module expander's `REL_EN`. Nothing else runs before it. An
+expander isn't reset by a CPU reset, so this write is what makes FR-A4's "valve closed" true.
+Log the write's result for a console that attaches later.
+
+### 7.4 Time
+
+RX8130CE RTC across reboots, NTP when available. Service-life and cycle analytics track monotonic
+elapsed time independently of wall clock so an NTP step cannot corrupt totals.
+
+---
+
+## 8. MQTT and Home Assistant integration
+
+### 8.1 Topics
+
+Base: `aqualink/<device_id>/`
+
+| Topic | Direction | Content |
+|---|---|---|
+| `status` | pub, LWT, retained | `online` / `offline` |
+| `state/pressure` | pub | P1, P2, ΔP, offset, validity, qualifying flag, per-interval ΔP mean |
+| `state/pump` | pub | on/off, current, cycle stats, start-transient metrics |
+| `state/uv` | pub | power state, ready, lamp hours, latched fault, sense fault |
+| `state/valve` | pub | state, mode, 12 V sense |
+| `state/power` | pub | mains present, ride-through history, enclosure temp, supply voltage |
+| `state/anomaly` | pub | unmetered draw, decay rate, low-pressure warning, Droplet freshness |
+| `state/health` | pub, retained | roll-up, active alerts, reasons |
+| `cmd/uv` | sub | `on` / `off` / `auto` |
+| `cmd/valve` | sub | `auto` / `closed` / `open_request` |
+| `cmd/hydrant` | sub | `on` / `off` — expires per FR-D2 |
+| `cmd/away` | sub | Home/away state published by HA (FR-HA1) |
+| `cmd/service` | sub | `lamp_replaced`, `filter_replaced`, `ack_info_alerts`, `reset_baseline` |
+| `cmd/config` | sub | Validated runtime configuration |
+| `config/...` | pub, retained | HA Discovery payloads |
+
+**External subscriptions:** `droplet-49B0/state` and `droplet-49B0/health` (FR-FL1). These
+replace v0.2's `sub/flow`, which HA would have had to republish.
+
+Payloads are JSON; Discovery uses a single device entry so all entities group under one HA device.
+
+### 8.2 Entity conventions
+
+**FR-M1.** Use native HA device classes and units — `pressure`/psi, `current`/A,
+`temperature`/°F, `water`/gal with `state_class: total_increasing` — so statistics and the water
+dashboard work without templating.
+
+**FR-M2.** Binary sensors for pump running, mains present, UV ready, valve open, unmetered draw,
+and each latched fault. Switches for UV power. Buttons for hydrant toggle and service actions.
+Numbers for user-adjustable thresholds.
+
+**FR-M3.** Latched safety faults appear in HA as **read-only** — visible, alertable, not
+clearable. The clear is physical only.
+
+**FR-M4.** High-rate pressure is not streamed to HA. HA receives the FR-P8 stream; full-rate data
+stays on the device and on SD.
+
+### 8.3 Where the analytics run — D13
+
+The filter model needs a least-squares fit, which Jinja templates can't do. **Proposed:** HA
+logs paired (derived flow, interval ΔP) samples during qualifying flow, and the fit runs as a
+scheduled pyscript job. Everything on the HA side lives in `mc-home-assistant`: the package
+`packages/mc_aqualink_package.yaml` and the pyscript job. Changes to the share follow that
+repository's sync-and-commit rule. This keeps the model iterable without touching firmware,
+which matters because the model's constants will be refined over the first year of data.
+
+---
+
+## 9. Local UI
+
+**FR-UI1.** Display pages via the three buttons: summary (pressures, pump, valve, UV);
+pump and tank stats; alerts and latched faults; network and device info.
+
+**FR-UI2.** Any active fault forces the display to the alert page. Buzzer configurable, default
+off.
+
+**FR-UI3. Physical fault clear.** A dedicated, confirm-guarded button action clears latched safety
+faults. This is the only path — required by FR-UV6.
+
+**FR-UI4. Panel shutdown and enable.** The water system can be shut down and re-enabled entirely
+from the panel, with the network down. Confirm-guarded.
+
+---
+
+## 10. Configuration, calibration, commissioning
+
+**FR-C1.** All thresholds, intervals, and calibration constants in NVS with compile-time defaults;
+settable over MQTT and viewable on the display.
+
+**FR-C2.** Config schema versioned, with defined migration or reset-with-warning on mismatch.
+
+**FR-C3. Pressure calibration.** Two-point offset and span per channel against a reference
+gauge. The Waveshare uses a SAR ADC, so the bench linearity check (§6.2, item 3) confirms
+whether two points are enough. Structure the calibration table to support multiple points
+anyway.
+
+**FR-C4. Commissioning sequence.** A guided sequence that records:
+- Clean-filter `K` and the exponent `n`, by stepping flow rates.
+- Nominal pump running current and start-transient profile.
+- Baseline tank drawdown.
+- Baseline away-state pressure decay.
+- Input dropout voltages (FR-DI2).
+- A Droplet container test (FR-C6).
+
+**FR-C5.** Firmware update via USB for v1. OTA is available as an option (D11) and may be enabled
+later given the device is indoors and networked.
+
+**FR-C6. Droplet accuracy.** Draw a measured volume, 5 gal or more, from one downstream
+fixture with nothing else running, and compare it with the sum of the MQTT `volume` deltas.
+Repeat at a low and a high flow rate. This also settles whether the Droplet app's
+calibration applies to the MQTT stream (RISK-5). Set the FR-FL4 deadband from the idle noise
+recorded overnight.
+
+---
+
+## 11. Development and diagnostics
+
+**FR-DX1.** Simulation mode injecting synthetic pressure, pump and Droplet signals, so control
+logic and fault latching can be exercised without water.
+**FR-DX2.** Raw diagnostic output — Modbus register values, computed volts, ratiometric ratio,
+sample freshness — over serial and a gated MQTT topic.
+**FR-DX3.** High-rate capture to SD on command, bounded window (default 5 min), for offline
+analysis of pump cycles, start transients, and water hammer.
+**FR-DX4.** Host-side unit tests via PlatformIO native for the pure-logic modules: the
+interlock state machine (including FR-UV8 and FR-V8), cycle analytics, diagnostic rules, and
+Droplet derivation. The `env:native` seam follows GateLink's pattern.
+**FR-DX5.** Structured logging with runtime-adjustable verbosity.
+
+---
+
+## 12. Phasing
+
+### Phase 0 — Setup
+- PRD agreed.
+- Hardware ordered: StamPLC, StamPLC AC, Waveshare (B) plus a spare, CCT40-203, terminal
+  blocks, branch fuse, enclosure.
+- Waveshare bench verification (§6.2, RISK-1), including CT loading and rail noise (steps 5
+  and 6).
+- Valve inrush on the shared 12 V, and a branch-fuse trip without a controller reset (Q4,
+  RISK-12).
+- Input dropout tests on the actual StamPLC (FR-DI2).
+- Repo scaffolded with the GateLink board layer copied in.
+- **Done:** Droplet installed and integrated into HA over MQTT; HA production server and
+  MCP access in place.
+
+### Phase 1 — Parity cutover
+Delivers what exists today, on new hardware:
+- Viqua AC power control through the AC module relay
+- Valve control with the reversed-order series interlock
+- 12 V valve sense and valve circuit fault
+- Independent Viqua NC sense, the latched UV fault (§5.4), and UV sense plausibility
+  (FR-UV8). These are new, and they're why Phase 1 is already better than today
+- Pump on/off from the legacy current switch on DI 4
+- Both pressures in HA at rate
+- Low-pressure cutoff warning
+- Local panel display, shutdown/enable, physical fault clear
+- MQTT and HA Discovery; home/away from HA
+
+**Exit:** Zen17, Z-Wave switch, and Mimo2+ removed. Indigo scripts for this subsystem disabled.
+
+### Phase 2 — New sensing, observation only
+- CCT40-203 on AI4 at 0–10 V, with start-transient capture and the CT plausibility check
+  (FR-WP11)
+- Mains sense and ride-through timing
+- Droplet subscription, unmetered-draw state, and hydrant toggle
+- Droplet container test (FR-C6)
+- Analytics running in **log-only mode** — computed and trended, no alerting
+
+**Exit:** at least one full filter cycle (~6 months) of paired flow and ΔP data, a range of
+household draws, and several pump start profiles.
+
+### Phase 3 — Analytics enabled
+- Filter fouling model with thresholds tuned to accumulated data
+- Tank drawdown trending
+- Leak detection alerting enabled
+- Control box degradation alerting
+- Optional: fast pump-current path (§6.4), energy meter (Option B), UPS telemetry via NUT, OTA,
+  WellLink correlation
+
+**FR-MG1.** A documented rollback exists: the original wiring (Zen17, Z-Wave switch, Viqua
+contact in series) can be restored with hand tools and no firmware. It's written down before
+Phase 1 cutover. Once Indigo is retired, rollback restores the wiring only, and alerting is
+lost until AquaLink is back.
+
+---
+
+## 13. Proposed bill of materials
+
+Prices are indicative only. Items marked **verify** have open selection criteria.
+
+### 13.1 Controller and I/O
+
+| Item | Purpose | Notes |
+|---|---|---|
+| M5Stack StamPLC (K141) | Main controller | 8 DI, 4 relays, RS485, display, DIN, 6–36 V |
+| M5Stack StamPLC AC (A160) | Controller supply and Viqua AC relay | 100–240 VAC in, 12 V / 1 A out, 1× NO 10 A / 240 VAC |
+| Waveshare Modbus RTU Analog Input 8CH **(B)** ×2 | P1, P2, rail ref, pump current; one spare | About $25 each. **Verify the SKU is the (B) / 0–10 V version** |
+| DIN terminal blocks, assorted | All field terminations | Sized per §6.5 |
+| DIN rail + enclosure | Panel | Adjacent to existing Viqua/valve wiring |
+| RS485 termination resistors | Bus integrity | 120 Ω at physical ends |
+| Valve-branch fuse holder and fuses | Valve branch (§6.5) | DIN, slow-blow, about 0.75 A; final value after Q4 |
+| Grove-to-screw-terminal adapter, RC filter parts | Transducer 5 V (§6.5) | 10 Ω, 100 µF, 100 nF |
+| *(Fallback)* 12 V → 5 V linear regulator, DIN carrier | Transducer 5 V | Only if bench step 6 calls for it |
+| *(If needed)* Op-amp follower, DIN carrier | AI4 buffer | Only if bench step 5 calls for it |
+| Input buffer parts, if needed | FR-DI2 outcome | BSS138/2N7002, 1 kΩ, 100 kΩ per channel, plus a small 24 V supply |
+
+### 13.2 Pump monitoring
+
+| Item | Purpose | Notes |
+|---|---|---|
+| Dwyer CCT40-203 | Pump current, Phase 2 | 0–10 V, self-powered, 10/20/50 A (set to 20 A). **Verify** 250 ms response on Dwyer's datasheet, and solid- vs split-core for the install |
+| *(Phase 3 option)* Raw CT, 30 A / 1 V, and a conditioning carrier | Fast transient path | Needs GPIO.EXT alongside the AC module |
+| *(Deferred)* Eastron SDM120CTM or SDM630MCT-ETL | Energy, power factor, kWh | Option B, §6.4. SDM630MCT-ETL is ETL listed and handles 1p3w |
+| *(Deferred alt.)* IAMMETER WEM3080T | US split-phase energy meter | Modbus RTU plus its own HA integration |
+
+### 13.3 Flow
+
+| Item | Purpose | Notes |
+|---|---|---|
+| Droplet (Hydrific / LIXIL) | Whole-house flow and volume | **Installed.** MQTT device `droplet-49B0` |
+
+### 13.4 Power and sensing
+
+| Item | Purpose | Notes |
+|---|---|---|
+| Small 12 V DC adapter | Mains-present sense on DI 3 | Must be on a **non-UPS** outlet of the generator-backed circuit |
+| microSD card | Event log, high-rate capture | FAT32 (no exFAT support); industrial-grade preferred |
+
+### 13.5 Retained from existing system
+
+Honeywell MIPAN2XX100PSAAX ×2; U.S. Solid
+MSV00039 valve; Viqua D4+; Liebert PST5 UPS; Square D 9013FSG2M4; Amtrol WX-202; Droplet.
+
+### 13.6 Removed
+
+Zooz Zen17 and Z-Wave switch (repurposed elsewhere); Mimo2+ ADC role; pump current switch
+(retained on DI 4 through commissioning, then freed); 24 V supply for the analog module (the
+Waveshare runs on 12 V); the dedicated 5 V transducer supply and the separate 12 V valve
+supply (D21, D22).
+
+---
+
+## 14. Decisions
+
+| # | Decision | Status |
+|---|---|---|
+| D1 | Project name | **Closed** — AquaLink. WellLink is an LRAN node (§1.1) |
+| D2 | Platform | **Closed** — StamPLC, reconfirmed 2026-12-04. Opta RS485 + Waveshare is the fallback if RISK-7, RISK-8 or RISK-9 fails on the bench |
+| D3 | Firmware approach | **Closed** — custom C++ / MQTT |
+| D4 | Viqua contact sensing | **Closed** — NC to DI 2, reversed wiring order per FR-UV2; NC closed in every not-ready state, confirmed 2026-11-14 |
+| D5 | Filter exponent `n` | **Closed** — measured once at commissioning, then fixed; only `K` tracked |
+| D6 | Automatic protective action | **Closed** — alert-only, except UPS shed and the latched UV/valve faults |
+| D7 | Pump sensing | **Closed** — CT + transducer; energy meter deferred. Path per D15 |
+| D8 | UPS telemetry | **Closed for v1** — passive ride-through timing; NUT on added hardware deferred |
+| D9 | Zen17 / Z-Wave switch | **Closed** — removed and repurposed |
+| D10 | Flow measurement | **Closed** — Droplet, clamp-on, installed |
+| D11 | OTA | Open — supported optionally, USB acceptable |
+| D12 | Data retention | **Proposed** — SD holds event log plus on-demand high-rate captures; HA recorder (31 days) for entity history; external time-series store only if trending demands it |
+| D13 | Where the filter fit runs | **Proposed** — scheduled pyscript job in `mc-home-assistant` |
+| D14 | Analog module | **Selected** — Waveshare 8CH (B), pending bench verification (RISK-1) |
+| D15 | Pump current path | **Closed 2026-11-14** — phased: CT transducer on AI4 in Phase 2 (part per D23); raw-CT fast path optional in Phase 3 |
+| D16 | Viqua AC switching | **Closed 2026-11-14** — StamPLC AC module relay |
+| D17 | Valve power | **Superseded by D21** — was: existing 12 V supply, kept separate |
+| D18 | Firmware baseline | **Closed 2026-11-14** — copy GateLink's board layer; no dependency on LoRa-RAN |
+| D19 | Home/away master | **Closed 2026-11-14** — HA; Indigo retired |
+| D20 | Droplet access | **Closed 2026-11-14** — firmware subscribes to Droplet's MQTT topics directly |
+| D21 | Valve power | **Closed 2026-12-04** — fused branch of the AC module's 12 V; valve-branch sense on DI 5 |
+| D22 | Transducer power | **Closed 2026-12-04** — StamPLC Grove 5 V, RC-filtered; linear regulator from 12 V if bench step 6 calls for it |
+| D23 | Pump current transducer | **Closed 2026-12-04** — Dwyer CCT40-203, 0–10 V, self-powered, 20 A range; not 4–20 mA |
+| D24 | MIPAN input range | **Closed 2026-12-04** — Waveshare (B) 0–10 V; resolution isn't limiting (§6.2) |
+
+---
+
+## 15. Risks
+
+| # | Risk | Mitigation |
+|---|---|---|
+| RISK-1 | The Waveshare's 25 Hz is shared across channels, or returns stale samples | Bench verification (§6.2); freshness detection (FR-P1); 10 Hz is still met at 25 Hz shared ÷ 2 |
+| RISK-2 | The current transducer is too slow for start-transient capture | CCT40-203 listed at 250 ms to 90 %; confirm on Dwyer's datasheet; Phase 3 fast path |
+| RISK-3 | The latched UV fault causes a water outage during unattended periods | Accepted deliberately (§5.4); mitigated with prompt notification |
+| RISK-4 | Droplet's MQTT interface changes, or the product is discontinued | Analytics-only exposure; topic and device ID are configuration; an inline meter is the fallback |
+| RISK-5 | Droplet accuracy and drift. Calibration was run around 2026-11-10, and **it's unknown whether it applies to the MQTT stream** | Container test (FR-C6); zero-flow deadband (FR-FL4). Idle noise was unchanged before and after 11-10 (§15.1) |
+| RISK-6 | Filter model constants wrong for first ~6 months | Phase 2 runs analytics in log-only mode; no alerting until tuned |
+| RISK-7 | 12 V opto inputs misread on a low-CTR part | Dropout test (FR-DI2); buffering if needed; FR-UV8 catches a stuck "ready" |
+| RISK-8 | Relays hold through a CPU reset | FR-A7; bench-test with a forced watchdog reset while the valve is open |
+| RISK-9 | The AC module occupies the bus header GPIO.EXT needs | Confirm stack compatibility before committing to the Phase 3 fast path |
+| RISK-10 | The Waveshare's 0–10 V input loads the CCT40-203's output below its 100 kΩ minimum | Bench step 5; op-amp follower on AI4 |
+| RISK-11 | Ripple on the Grove 5 V degrades pressure readings | RC filter; AI3 after the filter; bench step 6; linear regulator fallback |
+| RISK-12 | Valve inrush on the shared 12 V browns out the controller | Measure at commissioning (Q4); slow-blow branch fuse; watch VIN on the INA226 |
+
+### 15.1 Droplet drift, 2026-11-03 to 11-14
+
+From HA recorder history: 39,463 `volume` messages. "Idle" means 30 s messages where both
+sides of the interval read zero flow.
+
+| Period | Idle noise (1σ per 30 s) | Idle bias, as gal/day | Notes |
+|---|---|---|---|
+| 11-03 to 11-09 | 11–19 mL | −0.8 to +2.8 | Three days above +2 gal/day |
+| 11-10 to 11-14 | 14–23 mL | −1.4 to +1.0 | No day above ±1.4 |
+
+- **Noise is unchanged.** The per-message scatter is the same before and after calibration.
+- **Bias may be smaller,** but the difference is within the day-to-day spread of the earlier
+  week, so this doesn't confirm an improvement.
+- **11-08 had no draws at all, and the day's net volume was −0.1 gal.** That's the cleanest
+  measure of drift: over a full day, noise largely cancels.
+- **The data can't show whether the calibration reached MQTT.** The ratio of interval volume
+  to sampled flow drifts from about 1.0 to 0.7 across the period, but with no step at 11-10,
+  and point-sampled flow makes that ratio a poor proxy. FR-C6 settles it.
+
+---
+
+## 16. Third-party components and licenses
+
+To be completed as dependencies are fixed.
+
+| Component | Purpose | License |
+|---|---|---|
+| GateLink board layer (copied) | StamPLC abstraction | MIT — same author |
+| M5StamPLC 1.2.0 | Board support | TBD — confirm |
+| M5Unified 0.2.20 / M5GFX 0.2.27 | Display, buttons | MIT — confirm |
+| ModbusMaster or eModbus | RS485 master | TBD |
+| PubSubClient or AsyncMqttClient | MQTT | MIT — confirm |
+| ArduinoJson | Payloads | MIT |
+| ESP-IDF / Arduino-ESP32 (espressif32 6.13.0) | Framework | Apache 2.0 / LGPL |
+
+---
+
+## 17. Open questions for v0.5
+
+1. Waveshare refresh behavior and staleness, from the bench (RISK-1).
+2. The CCT40-203's response time on Dwyer's own datasheet, and whether the install needs a
+   split-core equivalent (D23).
+3. The Waveshare's 0–10 V input impedance, against the CCT40-203's 100 kΩ minimum (RISK-10).
+4. Measured valve inrush and travel current on the shared 12 V, and the branch-fuse value
+   (RISK-12).
+5. StamPLC AC module stack compatibility with GPIO.EXT (RISK-9).
+6. Whether the AC module's expander, like the AW9523B, holds its output through a CPU reset.
+7. Whether Droplet's app calibration applies to MQTT (FR-C6).
+8. Baseline drawdown for the WX-202 at 40/60, measured and compared against Amtrol's
+   published figure.
+9. Whether the Viqua D4+ exposes anything beyond the dry contact worth reading.
+10. Whether the MIPAN case is tied to its ground pin (§6.5 grounding).
