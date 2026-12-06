@@ -1,8 +1,8 @@
 # AquaLink: final hardware selection
 
 **Date:** 2026-12-04
-**Builds on:** [PRD v0.3](./AquaLink-PRD-v0.3.md), [Arduino Opta evaluation](./Arduino-Opta-Lite-evaluation.md)
-**Folded into:** [PRD v0.4](./AquaLink-PRD-v0.4.md) as D2 (reconfirmed) and D21–D24
+**Builds on:** [PRD v0.3](./archive/AquaLink-PRD-v0.3.md), [Arduino Opta evaluation](./Arduino-Opta-Lite-evaluation.md)
+**Folded into:** [PRD v0.4](./AquaLink-PRD.md) as D2 (reconfirmed) and D21–D24
 
 ## Decisions
 
