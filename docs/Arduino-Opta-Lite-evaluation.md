@@ -1,7 +1,7 @@
 # Arduino Opta: suitability for AquaLink
 
 **Date:** 2026-11-16 (revision 2)
-**Evaluated against:** [PRD v0.3](./AquaLink-PRD-v0.3.md), the StamPLC + StamPLC AC + Waveshare 8CH (B) design
+**Evaluated against:** [PRD v0.3](./archive/AquaLink-PRD-v0.3.md), the StamPLC + StamPLC AC + Waveshare 8CH (B) design
 **Parts:** Arduino Opta Lite (AFX00003, about $151), Opta RS485 (AFX00001), Opta WiFi
 (AFX00002, about $199). Finder / Arduino Pro.
 

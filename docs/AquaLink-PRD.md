@@ -1,27 +1,30 @@
 # AquaLink — Water System Controller PRD
 
-**Version:** 0.4
-**Date:** 2026-12-04
-**Supersedes:** v0.3 (2026-11-14)
+**Version:** 0.5
+**Date:** 2026-12-06
+**Supersedes:** v0.4 (2026-12-04). Earlier versions are in [`archive/`](./archive/) and git history
 **Status:** Draft for review
-**Review record:** [`AquaLink-PRD-v0.2-review.md`](./AquaLink-PRD-v0.2-review.md)
+**Review record:** [`archive/AquaLink-PRD-v0.2-review.md`](./archive/AquaLink-PRD-v0.2-review.md)
 **Hardware selection:** [`Hardware-selection-v0.4.md`](./Hardware-selection-v0.4.md),
 [`Arduino-Opta-Lite-evaluation.md`](./Arduino-Opta-Lite-evaluation.md)
+**Panel schematic:** KiCad project `AquaLink` (kept outside this repo; reference designators
+below are not used in this document)
 
-> **Changes from v0.3.**
-> - **Platform reconfirmed: StamPLC + StamPLC AC** (D2). The Opta RS485 with the Waveshare is
->   the named fallback if RISK-7, RISK-8 or RISK-9 fails on the bench.
-> - **One power source.** The valve runs from the AC module's 12 V on a fused branch (D21),
->   and P1/P2 run from the StamPLC's Grove 5 V through a filter (D22). The separate 12 V
->   valve supply and the dedicated 5 V transducer supply are retired. A 12 V budget is
->   added (§6.5).
-> - **Pump current: Dwyer CCT40-203, 0–10 V, self-powered, 20 A range** (D23). The
->   4–20 mA path is dropped: its loop needs about 24 V across the Waveshare's 499 Ω shunt,
->   which a 12 V-only system doesn't have. A new plausibility check covers the missing live
->   zero (FR-WP11).
-> - **The 0–10 V range stays for the MIPANs** (D24). The resolution analysis is in §6.2.
-> - **The valve-branch sense on DI 5 answers v0.3's open question 3** (FR-V8).
-> - New bench steps (§6.2 steps 5 and 6) and risks (RISK-10 to RISK-12).
+> **Changes from v0.4.** Reconciled with the panel schematic.
+> - **The valve relay is Relay 1**, on its NO contact (D26). Relay 2 is now the spare.
+>   R-LEGACY-3, FR-UV2, FR-UV6, FR-V1, FR-V7 and §6 are renumbered to match.
+> - **The 12 V tap is the StamPLC's 3-pin DC power terminal**, not the PWR-485 power pins
+>   (D25). PWR-485 carries RS485 signals only. The Waveshare feed is unfused by decision
+>   (§6.5, RISK-13).
+> - **Valve-branch fuse set at 750 mA slow-blow** (D21). The legacy pump current switch on
+>   DI 4 now runs from the fused branch.
+> - **Mains sense comes from the generator-backed receptacle beside the UPS** (D27,
+>   FR-PW1), with a 5 V USB or 12 V adapter. FR-DI2 gains a 5 V dropout criterion.
+> - **No RC filter on the Grove 5 V by default** (D22 revised). Bench step 6 uses the
+>   Waveshare itself to decide whether one is needed.
+> - New risks RISK-13 and RISK-14.
+>
+> v0.4's change list is in git history (commit 88df13a).
 
 ---
 
@@ -138,7 +141,7 @@ interlock.
 **R-LEGACY-2.** Loss of controller power results in a closed valve (inherent — the valve closes
 when 12 V is removed).
 
-**R-LEGACY-3.** "Relay 2 energized (valve open commanded) but no 12 V sensed at the valve"
+**R-LEGACY-3.** "Relay 1 energized (valve open commanded) but no 12 V sensed at the valve"
 remains a detected and reported fault. With independent UV sensing (§5.4) this condition
 becomes unambiguous: it now means a *valve circuit* fault specifically, rather than an
 unresolved mix of UV and wiring causes.
@@ -182,20 +185,20 @@ projects.
   │                                                                 │
   │  StamPLC AC module                                              │
   │    AC in ◄──────────────── UPS outlet                           │
-  │    12 V out ─────────────► StamPLC VIN, Waveshare (PWR-485)     │
-  │                    └─────► Fuse ─► valve branch (Viqua COM)     │
+  │    12 V out ─► DC power terminal (+, −, C) ─► Waveshare power   │
+  │                     └─► 750 mA fuse ─► valve branch (Viqua COM) │
   │    AC relay (NO) ────────► Viqua AC power                       │
   │                                                                 │
-  │  Relay 2 ──────────────────► Valve 12 V (in series w/ Viqua NO)  │
+  │  Relay 1 (NO) ─────────────► Valve 12 V (in series w/ Viqua NO) │
   │  DI 1    ◄────────────────── 12 V present at valve              │
   │  DI 2    ◄────────────────── Viqua NC ("UV not ready")          │
-  │  DI 3    ◄────────────────── Mains present (non-UPS outlet)     │
+  │  DI 3    ◄────────────────── Mains present (generator, non-UPS) │
   │  DI 4    ◄────────────────── Legacy pump current switch (temp)  │
   │  DI 5    ◄────────────────── Valve branch present (after fuse)  │
   │                                                                 │
-  │  Grove 5 V ─► RC filter ───► P1, P2 supply; AI3 rail ref        │
+  │  Grove 5 V ─────────────────► P1, P2 supply; AI3 rail ref       │
   │                                                                 │
-  │  PWR-485 ◄──► Waveshare Analog Input 8CH (B)                    │
+  │  PWR-485 A/B ◄──► Waveshare Analog Input 8CH (B)                │
   │                 AI1  P1               (0–10 V, differential)    │
   │                 AI2  P2               (0–10 V, differential)    │
   │                 AI3  5 V rail ref     (0–10 V)                  │
@@ -255,7 +258,8 @@ reporting degrades.
 **M5Stack StamPLC AC** (A160): 100–240 VAC in, isolated 12 V / 1 A (12 W) out to the
 StamPLC. It also has one NO relay rated 10 A at 240 VAC (HF3FF/005-1HTF), driven by a
 PI4IOE5V6408 expander at I²C 0x44, pin P2 (`REL_EN`). It connects through the StamPLC-Bus
-header and mounts on DIN rail.
+header and mounts on DIN rail. The two assemble as one unit with the bus connector inside, so
+the panel design treats them as a single module.
 
 Known constraints that shape the design:
 
@@ -407,7 +411,7 @@ the StamPLC's own relay terminals.
 AquaLink valve relay, which feeds the valve; NC feeds DI 2.
 
 ```
-Valve 12 V ──► Viqua COM ──┬── NO ──► AquaLink Relay 2 ──► Valve
+Valve 12 V ──► Viqua COM ──┬── NO ──► AquaLink Relay 1 ──► Valve
                            └── NC ──► DI 2  ("UV not ready")
 ```
 
@@ -435,7 +439,7 @@ or the manufacturer interval. Provide a "lamp replaced" reset.
 *Fault condition:* UV power is commanded **on**, the warm-up window has elapsed, and DI 2
 indicates not-ready.
 
-*Response:* de-energize Relay 2 immediately, latch the fault, raise an alert, and **hold the valve
+*Response:* de-energize Relay 1 immediately, latch the fault, raise an alert, and **hold the valve
 closed until a human clears it**.
 
 *Exclusions:* no fault is raised when UV power is commanded off (a not-ready indication is
@@ -467,7 +471,8 @@ sense path can't sit undetected behind a "ready" reading.
 
 ### 5.5 Valve control
 
-**FR-V1.** Control the valve's 12 V feed via Relay 2, downstream of the Viqua NO contact.
+**FR-V1.** Control the valve's 12 V feed via Relay 1's **NO** contact, downstream of the Viqua
+NO contact. A de-energized relay must mean a closed valve (FR-V4, FR-UV6).
 
 **FR-V2.** Sense 12 V presence at the valve on DI 1.
 
@@ -482,7 +487,7 @@ opening always requires the interlock.
 
 **FR-V6.** Rate-limit valve transitions (minimum dwell, default 30 s).
 
-**FR-V7. Valve circuit fault.** It's a valve circuit fault when Relay 2 is **energized (valve
+**FR-V7. Valve circuit fault.** It's a valve circuit fault when Relay 1 is **energized (valve
 open commanded)**, DI 2 shows UV ready, and DI 1 has shown no 12 V for longer than a debounce
 (default 5 s). The fault latches, is distinct from the UV fault, and can be cleared from the
 panel.
@@ -554,9 +559,15 @@ FR-P9's tripped-state detection and the pump analytics (FR-WP2 to FR-WP9).
 
 ### 5.7 Power and environment
 
-**FR-PW1.** Sense mains presence on DI 3, fed by a small DC adapter on a **non-UPS** outlet of
-the generator-backed circuit. The AC module draws from the UPS, so it can't see a utility
-loss itself.
+**FR-PW1.** Sense mains presence on DI 3, fed by a small DC adapter plugged into the second
+receptacle of the generator-backed outlet that feeds the UPS, beside the panel (D27). The AC
+module draws from the UPS, so it can't see a utility loss itself.
+
+- **Why generator-backed.** The sense drops during the 15–30 s transfer and returns when the
+  generator picks up, which is exactly what FR-PW2 alarms on. An outlet that isn't
+  generator-backed would see only utility outages (FR-PW3), and it isn't near the panel.
+- **Adapter.** A 5 V USB adapter or a 12 V adapter. A 5 V adapter must pass FR-DI2's 5 V
+  criterion on DI 3. Its 0 V ties to the DI common (FR-DI1).
 
 **FR-PW2.** Because the generator transfers within 15–30 s, mains absence beyond a configurable
 window (default 45 s) means **the generator failed to pick up**, not merely that utility power is
@@ -694,18 +705,19 @@ correlate draw against pressure sag to characterize the system curve at specific
 | Channel | Assignment | Notes |
 |---|---|---|
 | AC module relay | Viqua AC power | 120 VAC, NO, 10 A rated |
-| Relay 1 | Spare | Freed by the AC module |
-| Relay 2 | Valve 12 V | Downstream of Viqua NO |
+| Relay 1 | Valve 12 V | NO contact, downstream of Viqua NO (FR-V1) |
+| Relay 2 | Spare | Freed by the AC module |
 | Relay 3 | Spare | Reserved |
 | Relay 4 | Spare | Reserved |
 | DI 1 | 12 V present at valve | Driven by the valve branch |
 | DI 2 | Viqua NC — "UV not ready" | Driven by the valve branch through COM; always live per FR-UV2 |
-| DI 3 | Mains present | Separate adapter, non-UPS outlet |
-| DI 4 | Legacy pump current switch | Commissioning cross-check, then spare |
+| DI 3 | Mains present | Adapter on the generator-backed, non-UPS receptacle beside the UPS (FR-PW1) |
+| DI 4 | Legacy pump current switch | Fed from the valve branch. Commissioning cross-check, then spare |
 | DI 5 | Valve branch present | Downstream of the branch fuse, ahead of Viqua COM (FR-V8) |
 | DI 6–8 | Spare | Leak sensors, float switch |
-| PWR-485 | Waveshare Analog Input 8CH (B) | See §6.2. Its power pins also feed the valve branch (§6.5) |
-| Grove port | 5 V for P1 and P2 | Power pins only, through the RC filter (§6.5) |
+| DC power terminal (+, −, C) | 12 V tap and DI common | Feeds the Waveshare and the valve branch; C is the DI common (§6.5, D25) |
+| PWR-485 | Waveshare Analog Input 8CH (B) | RS485 A/B only; power pins unused. See §6.2, §6.3 |
+| Grove port A | 5 V for P1 and P2 | Power pin only, unfiltered (§6.5, D22) |
 | GPIO.EXT | Reserved | Phase 3 fast pump-current path (§6.4). Compatibility with the AC module on the bus header is to be confirmed |
 | Button (panel) | Physical fault clear | Required by FR-UV6 and FR-UV8 |
 
@@ -749,9 +761,9 @@ Channel assignment:
 
 | Ch | Signal | Mode | Wiring |
 |---|---|---|---|
-| AI1 | P1 | 0–10 V | Differential. AIN− to the transducer return at the filtered 5 V common |
+| AI1 | P1 | 0–10 V | Differential. AIN− to the transducer return at the 5 V common |
 | AI2 | P2 | 0–10 V | Differential, same |
-| AI3 | 5 V transducer rail | 0–10 V | Differential across the filtered rail, at the node the transducers see |
+| AI3 | 5 V transducer rail | 0–10 V | Differential across the transducer rail, at the node the transducers see |
 | AI4 | Pump current, CCT40-203 | 0–10 V | No jumper. Loading checked in bench step 5 |
 | AI5 | Reserved | — | Phase 3 option (§6.4) |
 | AI6–8 | Spare | — | — |
@@ -773,9 +785,11 @@ even/odd parity codes, so use no parity. Read `4x8000` and log the firmware vers
    open-circuit, then landed on AI4. Dwyer requires a load of at least 100 kΩ (1 MΩ
    preferred), and the Waveshare's input impedance isn't published. A difference of more
    than about 1 % means AI4 needs an op-amp follower buffer (RISK-10).
-6. **Transducer rail noise.** Repeat step 2 with P1 and P2 on the filtered Grove 5 V, then
-   on a 12 V → 5 V linear regulator. Keep Grove if the two are comparable; otherwise use the
-   regulator (§6.5, RISK-11).
+6. **Transducer rail noise.** No scope is needed: the Waveshare is the instrument. Repeat
+   step 2 with P1 and P2 on the unfiltered Grove 5 V, and record the spread of AI3 and of the
+   FR-P2 ratios. If the ratio noise approaches the 0.5 psi publish deadband (FR-P8), add the
+   RC filter and repeat; if it's still too noisy, use the 12 V → 5 V linear regulator
+   (§6.5, RISK-11).
 
 ### 6.3 RS485 bus
 
@@ -784,6 +798,10 @@ addresses, **115200 baud** (changed from the module's 9600 default at commission
 termination at the physical ends. One FC04 read of 8 registers is about 29 bytes, or roughly
 2.5 ms plus turnaround. At 25 Hz that uses about 10 % of the bus, which leaves room for an
 energy meter at 1–2 Hz.
+
+**Connector.** PWR-485 carries A/B only (D25). It needs a 3.96 mm female screw-terminal
+adapter, which is on order. Until it arrives, A/B land on single-pin crimped connectors with
+strain relief (RISK-14).
 
 ### 6.4 Pump current sensing
 
@@ -839,10 +857,18 @@ off the UPS (FR-PW1).
 
 | Domain | Source | Loads |
 |---|---|---|
-| Controller 12 V | StamPLC AC module, 12 V / 1 A (12 W), fed from a **UPS outlet** | StamPLC, Waveshare (from PWR-485), DI wetting current, valve branch |
-| Valve branch | Controller 12 V through a fuse, tapped at the PWR-485 power pins | Viqua COM → NO → Relay 2 → valve; DI 1, DI 2 and DI 5 sense it |
-| Transducer 5 V | StamPLC Grove 5 V, through an RC filter | P1, P2; AI3 measures it |
-| Mains sense | Small DC adapter on a **non-UPS** outlet | DI 3 only |
+| Controller 12 V | StamPLC AC module, 12 V / 1 A (12 W), fed from a **UPS outlet** | StamPLC, Waveshare (from the DC power terminal), DI wetting current, valve branch |
+| Valve branch | Controller 12 V through a 750 mA fuse, tapped at the DC power terminal | Viqua COM → NO → Relay 1 → valve; legacy pump switch (DI 4); DI 1, DI 2 and DI 5 sense it |
+| Transducer 5 V | StamPLC Grove 5 V, unfiltered (D22) | P1, P2; AI3 measures it |
+| Mains sense | 5 V USB or 12 V adapter on the generator-backed, **non-UPS** receptacle beside the UPS | DI 3 only |
+
+**12 V tap point (D25).** The 12 V comes off the StamPLC's 3-pin DC power terminal (+, −, C).
+Its screw terminals give a more positive connection than PWR-485, which needs a 3.96 mm
+adapter. Internally it's the same 12 V bus, but without the 2 A fuse on the PWR-485 12 V pin,
+so **the Waveshare feed is unfused**. That's accepted (RISK-13): the panel is in a watertight
+enclosure, internal wiring is strapped down, and power connections are checked for shorts
+before the first live power-up. The valve branch keeps its fuse because its wiring leaves the
+enclosure.
 
 **12 V budget.**
 
@@ -850,7 +876,7 @@ off the UPS (FR-PW1).
 |---|---|---|
 | StamPLC, working | 0.6 W | M5Stack: 47.8 mA at 12 V |
 | Wi-Fi TX peaks and backlight | +1.0 W | Allowance |
-| Relay 2 coil (valve), normally on | 0.4 W | Typical 5 V relay coil |
+| Relay 1 coil (valve), normally on | 0.4 W | Typical 5 V relay coil |
 | AC module relay coil (Viqua), normally on | 0.4 W | HF3FF standard coil, 360 mW |
 | Waveshare 8CH (B) | 0.4 W | Datasheet |
 | P1 + P2 through the onboard 5 V | 0.1 W | About 5 mA each, with conversion loss |
@@ -867,24 +893,29 @@ valve's inrush and travel current aren't in the table (Q4).
 - **Nothing else connects to the controller 12 V node.** M5Stack warns against any other
   power source when the AC module powers the system. The mains-sense adapter drives DI 3
   only, and its 0 V ties to EXCON_COM, not VIN.
-- **Fuse the valve branch:** slow-blow, about 0.75 A, with the final value set from the
-  measured valve inrush (Q4). A short in the field wiring then opens the branch instead of
-  resetting the controller, and DI 5 reports it (FR-V8).
+- **Fuse the valve branch:** 750 mA slow-blow; confirm against the measured valve inrush
+  (Q4). A short in the field wiring then opens the branch instead of resetting the
+  controller, and DI 5 reports it (FR-V8). The legacy pump switch on DI 4 is on the same
+  branch, so a blown fuse also drops DI 4.
 - **The valve's inrush shares the controller's rail** (RISK-12). Measure it at
   commissioning, and watch VIN on the INA226 for dips during valve travel.
 
 **5 V rules.**
 
-- **The Grove 5 V is behind a current-limit switch** dedicated to the Grove ports. That
-  protects against a short, but it doesn't filter. The rail carries the onboard converter's
-  ripple from the ESP32, display and Wi-Fi loads, and FR-P2's ratio doesn't fully cancel it,
+- **The Grove 5 V is behind an LPW5209 current-limit switch** dedicated to the Grove ports,
+  with 10 µF at its input, 22 µF at its output and 10 µF at the Grove pin. That's decoupling,
+  not filtering: with no series resistance it doesn't attenuate the onboard converter's ripple
+  from the ESP32, display and Wi-Fi loads. FR-P2's ratio doesn't fully cancel that ripple,
   because the Waveshare samples AI1–AI3 in sequence, not at the same instant.
-- **Filter it:** about 10 Ω in series, then 100 µF and 100 nF. At 10 mA the drop is about
-  0.1 V, which FR-P2 measures out. AI3 measures after the filter.
+- **No filter by default (D22).** The transducers draw about 10 mA, and the FR-P5 rolling means
+  average fast ripple. Bench step 6 (§6.2) decides.
+- **Fallback 1: RC filter**, about 10 Ω in series, then 100 µF and 100 nF. At 10 mA the drop is
+  about 0.1 V, which FR-P2 measures out. AI3 measures at the node the transducers see, so a
+  filter added later sits inside the measurement.
 - **Break it out on screw terminals** through a Grove-to-screw-terminal adapter inside the
   enclosure, using the power pins only.
-- **Fallback: a 12 V → 5 V linear regulator** on a DIN carrier, which dissipates about
-  70 mW at 10 mA. Use it if bench step 6 (§6.2) shows the filtered Grove rail is noisier.
+- **Fallback 2: a 12 V → 5 V linear regulator** on a DIN carrier, which dissipates about
+  70 mW at 10 mA. Use it if the filtered Grove rail is still too noisy in bench step 6.
 - **Grounding.** The transducer common is now the controller's 0 V, which bridges the
   Waveshare's analog isolation. That's acceptable with one isolated source and everything at
   SELV. Keep the differential wiring. If the MIPAN case is tied to its ground pin, the
@@ -907,13 +938,14 @@ marginal for a worst-case part. All four live AquaLink inputs are driven at abou
 DI 2 is the safety sense.
 
 **FR-DI1. Shared common.** All inputs must use the same wiring method. AquaLink uses
-**sourcing** wiring: COM goes to 0 V, and each signal drives its input high. DI 1, DI 2
-and DI 5 are driven by the valve branch of the controller 12 V, and DI 3 by the mains-sense
-adapter. **The mains-sense adapter's 0 V ties to the controller's 0 V at EXCON_COM.**
+**sourcing** wiring: COM (the C pin of the DC power terminal) goes to 0 V, and each signal
+drives its input high. DI 1, DI 2, DI 4 and DI 5 are driven by the valve branch of the
+controller 12 V, and DI 3 by the mains-sense adapter. **The mains-sense adapter's 0 V ties to the controller's 0 V at EXCON_COM.**
 
 **FR-DI2. Margin test at commissioning.** For each input used, drive it from an adjustable
 supply and record the voltage at which it drops out. If dropout is below about 6 V (more
-than twice the margin at 12 V), direct drive is acceptable. Otherwise, buffer that input
+than twice the margin at 12 V), direct drive is acceptable. For an input driven at 5 V,
+such as DI 3 on a USB adapter, the same 2× rule means dropout must be below about 2.5 V. Otherwise, buffer that input
 with a MOSFET or an interposing relay switching a 24 V wetting rail. That approach also
 changes FR-DI1's wiring method, so the decision covers all inputs together
 (`StamPLC-input-conditioning.md`).
@@ -1179,8 +1211,10 @@ Prices are indicative only. Items marked **verify** have open selection criteria
 | DIN terminal blocks, assorted | All field terminations | Sized per §6.5 |
 | DIN rail + enclosure | Panel | Adjacent to existing Viqua/valve wiring |
 | RS485 termination resistors | Bus integrity | 120 Ω at physical ends |
-| Valve-branch fuse holder and fuses | Valve branch (§6.5) | DIN, slow-blow, about 0.75 A; final value after Q4 |
-| Grove-to-screw-terminal adapter, RC filter parts | Transducer 5 V (§6.5) | 10 Ω, 100 µF, 100 nF |
+| Valve-branch fuse holder and fuses | Valve branch (§6.5) | DIN, 750 mA slow-blow; confirm after Q4 |
+| Grove-to-screw-terminal adapter | Transducer 5 V (§6.5) | Power pins only |
+| PWR-485 3.96 mm female screw-terminal adapter | RS485 A/B (§6.3) | On order; single-pin crimps until it arrives |
+| *(Fallback)* RC filter parts | Transducer 5 V | 10 Ω, 100 µF, 100 nF. Only if bench step 6 calls for it |
 | *(Fallback)* 12 V → 5 V linear regulator, DIN carrier | Transducer 5 V | Only if bench step 6 calls for it |
 | *(If needed)* Op-amp follower, DIN carrier | AI4 buffer | Only if bench step 5 calls for it |
 | Input buffer parts, if needed | FR-DI2 outcome | BSS138/2N7002, 1 kΩ, 100 kΩ per channel, plus a small 24 V supply |
@@ -1204,7 +1238,7 @@ Prices are indicative only. Items marked **verify** have open selection criteria
 
 | Item | Purpose | Notes |
 |---|---|---|
-| Small 12 V DC adapter | Mains-present sense on DI 3 | Must be on a **non-UPS** outlet of the generator-backed circuit |
+| 5 V USB or 12 V DC adapter | Mains-present sense on DI 3 | Generator-backed, **non-UPS** receptacle beside the UPS. 5 V must pass FR-DI2's 2.5 V criterion |
 | microSD card | Event log, high-rate capture | FAT32 (no exFAT support); industrial-grade preferred |
 
 ### 13.5 Retained from existing system
@@ -1245,10 +1279,13 @@ supply (D21, D22).
 | D18 | Firmware baseline | **Closed 2026-11-14** — copy GateLink's board layer; no dependency on LoRa-RAN |
 | D19 | Home/away master | **Closed 2026-11-14** — HA; Indigo retired |
 | D20 | Droplet access | **Closed 2026-11-14** — firmware subscribes to Droplet's MQTT topics directly |
-| D21 | Valve power | **Closed 2026-12-04** — fused branch of the AC module's 12 V; valve-branch sense on DI 5 |
-| D22 | Transducer power | **Closed 2026-12-04** — StamPLC Grove 5 V, RC-filtered; linear regulator from 12 V if bench step 6 calls for it |
+| D21 | Valve power | **Closed 2026-12-04** — fused branch of the AC module's 12 V; valve-branch sense on DI 5. Fuse set at 750 mA slow-blow 2026-12-06 |
+| D22 | Transducer power | **Revised 2026-12-06** — StamPLC Grove 5 V, unfiltered; RC filter, then a linear regulator from 12 V, only if bench step 6 calls for them |
 | D23 | Pump current transducer | **Closed 2026-12-04** — Dwyer CCT40-203, 0–10 V, self-powered, 20 A range; not 4–20 mA |
 | D24 | MIPAN input range | **Closed 2026-12-04** — Waveshare (B) 0–10 V; resolution isn't limiting (§6.2) |
+| D25 | 12 V tap point | **Closed 2026-12-06** — StamPLC 3-pin DC power terminal for the Waveshare and the valve branch; Waveshare feed unfused; PWR-485 carries A/B only |
+| D26 | Valve relay | **Closed 2026-12-06** — Relay 1, NO contact (was Relay 2) |
+| D27 | Mains-sense source | **Closed 2026-12-06** — generator-backed, non-UPS receptacle beside the UPS; 5 V USB or 12 V adapter per FR-DI2 |
 
 ---
 
@@ -1266,8 +1303,10 @@ supply (D21, D22).
 | RISK-8 | Relays hold through a CPU reset | FR-A7; bench-test with a forced watchdog reset while the valve is open |
 | RISK-9 | The AC module occupies the bus header GPIO.EXT needs | Confirm stack compatibility before committing to the Phase 3 fast path |
 | RISK-10 | The Waveshare's 0–10 V input loads the CCT40-203's output below its 100 kΩ minimum | Bench step 5; op-amp follower on AI4 |
-| RISK-11 | Ripple on the Grove 5 V degrades pressure readings | RC filter; AI3 after the filter; bench step 6; linear regulator fallback |
-| RISK-12 | Valve inrush on the shared 12 V browns out the controller | Measure at commissioning (Q4); slow-blow branch fuse; watch VIN on the INA226 |
+| RISK-11 | Ripple on the Grove 5 V degrades pressure readings | FR-P2 ratio and FR-P5 averaging; bench step 6 with the Waveshare; RC filter, then linear regulator, as fallbacks |
+| RISK-12 | Valve inrush on the shared 12 V browns out the controller | Measure at commissioning (Q4); 750 mA slow-blow branch fuse; watch VIN on the INA226 |
+| RISK-13 | A short on the unfused Waveshare feed trips the AC module and resets the controller | Watertight enclosure; internal wiring strapped down; power connections checked for shorts before first live power; the valve closes on power loss (R-LEGACY-2) |
+| RISK-14 | The temporary single-pin RS485 connectors work loose | Crimped pins with strain relief; FR-P1 freshness detection flags it as all channels stale at once; replace with the 3.96 mm adapter |
 
 ### 15.1 Droplet drift, 2026-11-03 to 11-14
 
@@ -1306,14 +1345,14 @@ To be completed as dependencies are fixed.
 
 ---
 
-## 17. Open questions for v0.5
+## 17. Open questions for v0.6
 
 1. Waveshare refresh behavior and staleness, from the bench (RISK-1).
 2. The CCT40-203's response time on Dwyer's own datasheet, and whether the install needs a
    split-core equivalent (D23).
 3. The Waveshare's 0–10 V input impedance, against the CCT40-203's 100 kΩ minimum (RISK-10).
-4. Measured valve inrush and travel current on the shared 12 V, and the branch-fuse value
-   (RISK-12).
+4. Measured valve inrush and travel current on the shared 12 V, and confirmation of the
+   750 mA branch fuse (RISK-12).
 5. StamPLC AC module stack compatibility with GPIO.EXT (RISK-9).
 6. Whether the AC module's expander, like the AW9523B, holds its output through a CPU reset.
 7. Whether Droplet's app calibration applies to MQTT (FR-C6).
