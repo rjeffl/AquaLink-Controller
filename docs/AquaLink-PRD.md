@@ -1,15 +1,26 @@
 # AquaLink — Water System Controller PRD
 
-**Version:** 0.5
+**Version:** 0.6
 **Date:** 2026-12-06
-**Supersedes:** v0.4 (2026-12-04). Earlier versions are in [`archive/`](./archive/) and git history
+**Supersedes:** v0.5 (2026-12-06). Earlier versions are in [`archive/`](./archive/) and git history
 **Status:** Draft for review
 **Review record:** [`archive/AquaLink-PRD-v0.2-review.md`](./archive/AquaLink-PRD-v0.2-review.md)
 **Hardware selection:** [`Hardware-selection-v0.4.md`](./Hardware-selection-v0.4.md),
 [`Arduino-Opta-Lite-evaluation.md`](./Arduino-Opta-Lite-evaluation.md)
 **Panel schematic:** KiCad project `AquaLink` (kept outside this repo; reference designators
 below are not used in this document)
+**Implementation plan:** [`Implementation-plan.md`](./Implementation-plan.md)
 
+> **Changes from v0.5.** Phasing puts the valve first (D28).
+> - **Phase 1 splits in two.** Phase 1A moves the valve and Viqua control to AquaLink and
+>   retires the Zen17 and Z-Wave switch. Phase 1B moves P1 and P2 and retires the Mimo2+.
+>   The valve is the only safety-critical function; pressure and pump data are information
+>   only (§12).
+> - **Parts are in hand** except the CCT40-203. The installed MIPANs, valve, Viqua and
+>   Droplet stay in place, so §6.2 steps 4 and 6 run in place at Phase 1B unless a spare
+>   MIPAN is bought for the bench, and valve current (Q4) is measured on the existing
+>   installation.
+>
 > **Changes from v0.4.** Reconciled with the panel schematic.
 > - **The valve relay is Relay 1**, on its NO contact (D26). Relay 2 is now the spare.
 >   R-LEGACY-3, FR-UV2, FR-UV6, FR-V1, FR-V7 and §6 are renumbered to match.
@@ -774,6 +785,11 @@ even/odd parity codes, so use no parity. Read `4x8000` and log the firmware vers
 
 **Bench verification (RISK-1):**
 
+The installed MIPANs stay in the water system (D28). Steps 1–3 and 5 run on the bench with
+a voltage source standing in for the transducers. Steps 4 and 6 need a real MIPAN, so they
+run in place during the Phase 1B pressure cutover, unless a spare MIPAN is bought for the
+bench.
+
 1. **Refresh behavior.** Poll at 100 Hz with a slow ramp on one channel and a fixed level on
    the others, and count value changes per channel per second.
 2. **Noise floor** at a fixed input, over 10 minutes.
@@ -1143,33 +1159,47 @@ Droplet derivation. The `env:native` seam follows GateLink's pattern.
 
 ## 12. Phasing
 
+**The valve goes first (D28).** The motorized valve, with the Viqua contact in series, is the
+only fail-safe between a failed UV lamp or controller and the house; the manual gate valves
+in series don't act on their own. Pressure, pump, and flow are information only. The
+existing Z-Wave and Indigo system keeps running and is retired in stages as AquaLink takes
+over each part. Task-level detail is in the [implementation plan](./Implementation-plan.md).
+
 ### Phase 0 — Setup
 - PRD agreed.
-- Hardware ordered: StamPLC, StamPLC AC, Waveshare (B) plus a spare, CCT40-203, terminal
-  blocks, branch fuse, enclosure.
-- Waveshare bench verification (§6.2, RISK-1), including CT loading and rail noise (steps 5
-  and 6).
-- Valve inrush on the shared 12 V, and a branch-fuse trip without a controller reset (Q4,
-  RISK-12).
-- Input dropout tests on the actual StamPLC (FR-DI2).
+- **In hand:** StamPLC, StamPLC AC, Waveshare (B) plus a spare, terminal blocks, branch fuse,
+  enclosure. **Still to arrive:** CCT40-203. **To decide:** a spare MIPAN for bench work.
+- **Installed and staying in place:** both MIPANs (on the Mimo2+ today), the valve (two
+  years in service), the Viqua D4+, and the Droplet (integrated in HA). HA production server
+  and MCP access are in place.
+- Panel schematic reviewed; the bench build is next.
 - Repo scaffolded with the GateLink board layer copied in.
-- **Done:** Droplet installed and integrated into HA over MQTT; HA production server and
-  MCP access in place.
 
-### Phase 1 — Parity cutover
-Delivers what exists today, on new hardware:
+### Phase 1A — Valve and UV cutover (critical path)
 - Viqua AC power control through the AC module relay
 - Valve control with the reversed-order series interlock
-- 12 V valve sense and valve circuit fault
+- 12 V valve sense, valve circuit fault, and valve-branch sense
 - Independent Viqua NC sense, the latched UV fault (§5.4), and UV sense plausibility
-  (FR-UV8). These are new, and they're why Phase 1 is already better than today
-- Pump on/off from the legacy current switch on DI 4
-- Both pressures in HA at rate
-- Low-pressure cutoff warning
+  (FR-UV8). These are new, and they're why Phase 1A is already better than today
 - Local panel display, shutdown/enable, physical fault clear
-- MQTT and HA Discovery; home/away from HA
+- MQTT and HA Discovery for the valve, UV and health; home/away from HA
+- Before cutover: input dropout tests (FR-DI2), relay state through reset (RISK-8), valve
+  current measured on the existing installation (Q4), and a branch-fuse trip on the bench
+  with a dummy load (RISK-12)
 
-**Exit:** Zen17, Z-Wave switch, and Mimo2+ removed. Indigo scripts for this subsystem disabled.
+**Exit:** Zen17 and Z-Wave switch removed, Indigo valve and UV scripts disabled, and at
+least two weeks of stable running. The Mimo2+ keeps reporting pressure through Indigo until
+Phase 1B.
+
+### Phase 1B — Pressure cutover
+- Waveshare bench verification with a voltage source (§6.2 steps 1–3)
+- P1 and P2 moved from the Mimo2+ to the Waveshare and Grove 5 V, in place, with §6.2
+  steps 4 and 6 run there
+- Both pressures in HA at rate; low-pressure cutoff warning
+- Pump on/off from the legacy current switch on DI 4 (moved in Phase 1A if that switch is
+  on the Zen17)
+
+**Exit:** Mimo2+ removed. Indigo has no part in this subsystem.
 
 ### Phase 2 — New sensing, observation only
 - CCT40-203 on AI4 at 0–10 V, with start-transient capture and the CT plausibility check
@@ -1217,6 +1247,7 @@ Prices are indicative only. Items marked **verify** have open selection criteria
 | *(Fallback)* RC filter parts | Transducer 5 V | 10 Ω, 100 µF, 100 nF. Only if bench step 6 calls for it |
 | *(Fallback)* 12 V → 5 V linear regulator, DIN carrier | Transducer 5 V | Only if bench step 6 calls for it |
 | *(If needed)* Op-amp follower, DIN carrier | AI4 buffer | Only if bench step 5 calls for it |
+| *(Optional)* Spare Honeywell MIPAN2XX100PSAAX | Bench transducer; installed spare | Moves §6.2 steps 4 and 6 to the bench (D28) |
 | Input buffer parts, if needed | FR-DI2 outcome | BSS138/2N7002, 1 kΩ, 100 kΩ per channel, plus a small 24 V supply |
 
 ### 13.2 Pump monitoring
@@ -1286,6 +1317,7 @@ supply (D21, D22).
 | D25 | 12 V tap point | **Closed 2026-12-06** — StamPLC 3-pin DC power terminal for the Waveshare and the valve branch; Waveshare feed unfused; PWR-485 carries A/B only |
 | D26 | Valve relay | **Closed 2026-12-06** — Relay 1, NO contact (was Relay 2) |
 | D27 | Mains-sense source | **Closed 2026-12-06** — generator-backed, non-UPS receptacle beside the UPS; 5 V USB or 12 V adapter per FR-DI2 |
+| D28 | Cutover order | **Closed 2026-12-06** — valve and UV first (Phase 1A), pressure second (Phase 1B); installed sensors and valve are tested in place, not on the bench |
 
 ---
 
