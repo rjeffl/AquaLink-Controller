@@ -12,14 +12,14 @@ below are not used in this document)
 **Implementation plan:** [`Implementation-plan.md`](./Implementation-plan.md)
 
 > **Changes from v0.5.** Phasing puts the valve first (D28).
-> - **Phase 1 splits in two.** Phase 1A moves the valve and Viqua control to AquaLink and
->   retires the Zen17 and Z-Wave switch. Phase 1B moves P1 and P2 and retires the Mimo2+.
->   The valve is the only safety-critical function; pressure and pump data are information
->   only (§12).
-> - **Parts are in hand** except the CCT40-203. The installed MIPANs, valve, Viqua and
->   Droplet stay in place, so §6.2 steps 4 and 6 run in place at Phase 1B unless a spare
->   MIPAN is bought for the bench, and valve current (Q4) is measured on the existing
->   installation.
+> - **Phase 1 splits in two.** Phase 1A moves the valve, Viqua control and the Hawkeye H800
+>   pump switch to AquaLink, and removes the Zen17, the Z-Wave switch and the Mimo2+
+>   together to make room for the enclosure. P1 and P2 are rewired then, but pressure
+>   firmware comes up in Phase 1B. The valve is the only safety-critical function; the gap
+>   in low-pressure alerting between 1A and 1B is accepted (§12).
+> - **Parts are in hand** except the CCT40-203 and a spare MIPAN, both on order. The spare
+>   MIPAN lets every §6.2 step run on the bench. The installed MIPANs, valve, Viqua and
+>   Droplet stay in place, and valve current (Q4) is measured on the existing installation.
 >
 > **Changes from v0.4.** Reconciled with the panel schematic.
 > - **The valve relay is Relay 1**, on its NO contact (D26). Relay 2 is now the spare.
@@ -138,9 +138,9 @@ low-pressure cutoff that latches out and requires manual reset.
 ### 2.3 What gets retired
 
 The Z-Wave switch and Zooz Zen17 are repurposed elsewhere. The Mimo2+ ADC sampling of P1/P2 is
-retired. The Indigo scripts for this subsystem are disabled at Phase 1 cutover and go away
-with Indigo. The pump current switch is kept on a spare DI for commissioning
-cross-validation, then freed.
+retired. The Indigo scripts for this subsystem are disabled at the Phase 1A cutover and go
+away with Indigo. The pump current switch (a Hawkeye H800, wired to the Zen17 today) moves to
+a spare DI for commissioning cross-validation, then is freed.
 
 ### 2.4 Behavior to preserve
 
@@ -785,10 +785,9 @@ even/odd parity codes, so use no parity. Read `4x8000` and log the firmware vers
 
 **Bench verification (RISK-1):**
 
-The installed MIPANs stay in the water system (D28). Steps 1–3 and 5 run on the bench with
-a voltage source standing in for the transducers. Steps 4 and 6 need a real MIPAN, so they
-run in place during the Phase 1B pressure cutover, unless a spare MIPAN is bought for the
-bench.
+The installed MIPANs stay in the water system (D28). Every step runs on the bench before
+they're rewired: steps 1–3 with a voltage source, steps 4 and 6 with a spare MIPAN, and step
+5 with the CCT40-203 and a known load.
 
 1. **Refresh behavior.** Poll at 100 Hz with a slow ramp on one channel and a fixed level on
    the others, and count value changes per channel per second.
@@ -1168,8 +1167,9 @@ over each part. Task-level detail is in the [implementation plan](./Implementati
 ### Phase 0 — Setup
 - PRD agreed.
 - **In hand:** StamPLC, StamPLC AC, Waveshare (B) plus a spare, terminal blocks, branch fuse,
-  enclosure. **Still to arrive:** CCT40-203. **To decide:** a spare MIPAN for bench work.
-- **Installed and staying in place:** both MIPANs (on the Mimo2+ today), the valve (two
+  enclosure. **On order:** CCT40-203, and a spare MIPAN for bench work.
+- **Installed and staying in place:** both MIPANs (on the Mimo2+ today), the Hawkeye H800
+  pump current switch (on the Zen17 today), the valve (two
   years in service), the Viqua D4+, and the Droplet (integrated in HA). HA production server
   and MCP access are in place.
 - Panel schematic reviewed; the bench build is next.
@@ -1181,25 +1181,25 @@ over each part. Task-level detail is in the [implementation plan](./Implementati
 - 12 V valve sense, valve circuit fault, and valve-branch sense
 - Independent Viqua NC sense, the latched UV fault (§5.4), and UV sense plausibility
   (FR-UV8). These are new, and they're why Phase 1A is already better than today
+- Pump on/off from the Hawkeye H800 legacy current switch on DI 4
 - Local panel display, shutdown/enable, physical fault clear
-- MQTT and HA Discovery for the valve, UV and health; home/away from HA
+- MQTT and HA Discovery for the valve, UV, pump on/off and health; home/away from HA
+- P1 and P2 rewired to the Waveshare and Grove 5 V, with pressure firmware off
 - Before cutover: input dropout tests (FR-DI2), relay state through reset (RISK-8), valve
-  current measured on the existing installation (Q4), and a branch-fuse trip on the bench
-  with a dummy load (RISK-12)
+  current measured on the existing installation (Q4), a branch-fuse trip on the bench with
+  a dummy load (RISK-12), and the §6.2 bench steps with the spare MIPAN
 
-**Exit:** Zen17 and Z-Wave switch removed, Indigo valve and UV scripts disabled, and at
-least two weeks of stable running. The Mimo2+ keeps reporting pressure through Indigo until
-Phase 1B.
+**Exit:** Zen17, Z-Wave switch and Mimo2+ removed together, which frees the space for the
+enclosure. Every Indigo script for this subsystem disabled. At least two weeks of stable
+running. **There's no low-pressure alert until Phase 1B**; that's accepted, since pressure
+data drives only that alert today.
 
-### Phase 1B — Pressure cutover
-- Waveshare bench verification with a voltage source (§6.2 steps 1–3)
-- P1 and P2 moved from the Mimo2+ to the Waveshare and Grove 5 V, in place, with §6.2
-  steps 4 and 6 run there
-- Both pressures in HA at rate; low-pressure cutoff warning
-- Pump on/off from the legacy current switch on DI 4 (moved in Phase 1A if that switch is
-  on the Zen17)
+### Phase 1B — Pressure bring-up
+- Pressure firmware enabled on the transducers wired in Phase 1A
+- Calibration against a reference gauge in place
+- Both pressures in HA at rate; low-pressure cutoff warning and alarm restored
 
-**Exit:** Mimo2+ removed. Indigo has no part in this subsystem.
+**Exit:** pressures match the reference gauge, and the low-pressure alert is live in HA.
 
 ### Phase 2 — New sensing, observation only
 - CCT40-203 on AI4 at 0–10 V, with start-transient capture and the CT plausibility check
@@ -1247,7 +1247,7 @@ Prices are indicative only. Items marked **verify** have open selection criteria
 | *(Fallback)* RC filter parts | Transducer 5 V | 10 Ω, 100 µF, 100 nF. Only if bench step 6 calls for it |
 | *(Fallback)* 12 V → 5 V linear regulator, DIN carrier | Transducer 5 V | Only if bench step 6 calls for it |
 | *(If needed)* Op-amp follower, DIN carrier | AI4 buffer | Only if bench step 5 calls for it |
-| *(Optional)* Spare Honeywell MIPAN2XX100PSAAX | Bench transducer; installed spare | Moves §6.2 steps 4 and 6 to the bench (D28) |
+| Spare Honeywell MIPAN2XX100PSAAX | Bench transducer, then installed spare | On order. Lets §6.2 steps 4 and 6 run on the bench (D28) |
 | Input buffer parts, if needed | FR-DI2 outcome | BSS138/2N7002, 1 kΩ, 100 kΩ per channel, plus a small 24 V supply |
 
 ### 13.2 Pump monitoring
@@ -1317,7 +1317,7 @@ supply (D21, D22).
 | D25 | 12 V tap point | **Closed 2026-12-06** — StamPLC 3-pin DC power terminal for the Waveshare and the valve branch; Waveshare feed unfused; PWR-485 carries A/B only |
 | D26 | Valve relay | **Closed 2026-12-06** — Relay 1, NO contact (was Relay 2) |
 | D27 | Mains-sense source | **Closed 2026-12-06** — generator-backed, non-UPS receptacle beside the UPS; 5 V USB or 12 V adapter per FR-DI2 |
-| D28 | Cutover order | **Closed 2026-12-06** — valve and UV first (Phase 1A), pressure second (Phase 1B); installed sensors and valve are tested in place, not on the bench |
+| D28 | Cutover order | **Closed 2026-12-06** — valve, UV and pump switch first (Phase 1A), removing the Zen17, Z-Wave switch and Mimo2+ together; pressure firmware second (Phase 1B), with no low-pressure alert in between. Installed sensors and valve stay in place; a spare MIPAN serves the bench |
 
 ---
 

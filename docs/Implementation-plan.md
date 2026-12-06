@@ -21,19 +21,24 @@ I/O devices and a Z-Wave switch, run from Indigo, do this job. They retire in st
 
 | Stage | AquaLink takes over | Retired |
 |---|---|---|
-| Phase 1A | Viqua AC power, valve relay, valve and UV sensing, latched faults, panel clear | Zen17, Z-Wave switch, and the Indigo valve and UV scripts |
-| Phase 1B | P1, P2, low-pressure warning | Mimo2+ and the remaining Indigo scripts for this subsystem |
-| Phase 2 | Pump current, mains sense, Droplet analytics | Legacy pump current switch, after cross-checking |
+| Phase 1A | Viqua AC power, valve relay, valve and UV sensing, latched faults, panel clear, pump on/off from the Hawkeye H800 on DI 4. P1 and P2 are rewired to the Waveshare, with pressure firmware off | Zen17, Z-Wave switch, Mimo2+ and its 5 V supply, and every Indigo script for this subsystem |
+| Phase 1B | P1, P2, low-pressure warning. Firmware and calibration only; no rewiring | — |
+| Phase 2 | Pump current, mains sense, Droplet analytics | Hawkeye H800, after cross-checking against the CT |
+
+The Zen17 and the Mimo2+ come out together at Phase 1A, which frees the space for the new
+enclosure. **Between Phase 1A and 1B there's no low-pressure alert.** That's accepted: the
+pressure data only drives that alert today.
 
 **What's on hand and where it is.**
 
-- Every component is in hand except the Dwyer CCT40-203.
+- Every component is in hand except the Dwyer CCT40-203 and a spare MIPAN, both on order.
+- The legacy pump current switch is a Hawkeye H800 wired to the Zen17. The Mimo2+ carries
+  only the two pressure signals.
 - The panel schematic has been reviewed. The bench build is next.
 - **Installed and staying in place:** both MIPAN transducers (sampled today by the Mimo2+),
   the U.S. Solid valve (2 years in service), the Viqua D4+, and the Droplet (running in HA).
-- **Pressure can only be tested on the live water system** unless a spare MIPAN is bought
-  for the bench (BN-00). Without one, Waveshare bench work uses a voltage source, and the
-  transducer loading and rail noise tests (§6.2 steps 4 and 6) run in place at Phase 1B.
+- **Pressure is verified on the bench with the spare MIPAN** (BN-06), including the loading
+  and rail noise tests (§6.2 steps 4 and 6), before the installed transducers are rewired.
 - **The valve can't be bench-tested.** The bench uses a dummy load. Valve inrush is measured
   on the existing installation, which doesn't disturb it.
 
@@ -65,24 +70,29 @@ I/O devices and a Z-Wave switch, run from Indigo, do this job. They retire in st
 ## 3. Critical path
 
 ```
-Phase 1A — valve and UV (critical)
+Phase 1A — valve and UV (critical); removes Zen17, Z-Wave switch, Mimo2+
   IF-01 ─► FW-01 ─┬─► FW-02, FW-03, FW-04 (pure logic) ─┐
-                  └─► FW-05 (board) ────────────────────┼─► FW-06 integration ─► FW-07, FW-08
+                  ├─► FW-05 (board) ────────────────────┼─► FW-06 integration ─► FW-07, FW-08
+                  └─► FW-10 (Modbus) ─┐                 │                          │
   BN-01 bench build ─► BN-02, BN-03, BN-04 ─────────────┘                          │
-  DP-01 as-is record, inrush, rollback ─────────────────────────────────────────┐  │
-  HA-01 valve/UV dashboard and alerts ──────────────────────────────────────────┤  │
-                                                         BN-05 soak ◄───────────┴──┘
+                      └──────────────┴─► BN-06 (spare MIPAN) ─────────────────┐    │
+  DP-01 as-is record, inrush, rollback ───────────────────────────────────────┤    │
+  HA-01 valve/UV dashboard and alerts ────────────────────────────────────────┤    │
+                                                         BN-05 soak ◄─────────┼────┘
+                                                              ▼               │
+                                               DP-02 cutover ◄────────────────┘
                                                               ▼
-                                               DP-02 cutover ─► DP-03 stabilize
+                                                         DP-03 stabilize
 
-Phase 1B — pressure (retires Mimo2+)
-  FW-09..FW-12, BN-06 (voltage source) ─► DP-04 pressure cutover in place ─► HA-02
+Phase 1B — pressure firmware on transducers wired at 1A
+  FW-09, FW-11, FW-12 ─► DP-04 pressure bring-up in place ─► HA-02
 
 Phase 2 — pump, power, flow (observation)      Phase 3 — alerting from tuned analytics
 ```
 
-Phase 1B firmware (FW-09 to FW-12) has no dependency on Phase 1A hardware and can be written
-in parallel. Nothing in it may delay Phase 1A.
+FW-10 and BN-06 sit on the Phase 1A path, because the installed transducers are rewired at
+DP-02 and should be proven on the bench first. The rest of the Phase 1B firmware (FW-09,
+FW-11, FW-12) can be written in parallel and must not delay Phase 1A.
 
 ### What can run in parallel
 
@@ -99,13 +109,13 @@ in parallel. Nothing in it may delay Phase 1A.
 ### [ ] BN-00 Remaining parts
 
 - **Depends on:** nothing
-- **Covers:** Q2, D23
+- **Covers:** Q2, D23, FR-C3
 - **Work:** Check the CCT40-203's response time on Dwyer's own datasheet, and decide
   solid-core or split-core from how the pump feed can be routed, before it ships or on
-  arrival. **Decide whether to buy a spare MIPAN** (MIPAN2XX100PSAAX). It moves §6.2 steps 4
-  and 6 to the bench ahead of Phase 1B, and gives a ready replacement for an installed
-  transducer. Confirm a reference pressure gauge is available for FR-C3.
-- **Done when:** the CCT40 variant is confirmed and the spare-MIPAN decision is recorded.
+  arrival. Track the spare MIPAN order. Confirm a reference pressure gauge is available, and
+  optionally a hand pump or air line with a gauge, so the spare MIPAN can be checked under
+  pressure on the bench.
+- **Done when:** the CCT40 variant is confirmed and the spare MIPAN is in hand.
 
 ### [ ] IF-01 MQTT and module interface contract
 
@@ -135,9 +145,10 @@ in parallel. Nothing in it may delay Phase 1A.
 
 ## 5. Phase 1A — Valve and UV cutover (critical path)
 
-Goal: AquaLink drives the valve and the Viqua with the full interlock, and the Zen17, the
-Z-Wave switch, and their Indigo scripts are gone. The Mimo2+ keeps reporting pressure
-through Indigo until Phase 1B.
+Goal: AquaLink drives the valve and the Viqua with the full interlock, and reports pump
+on/off from the Hawkeye H800. The Zen17, the Z-Wave switch, the Mimo2+, and their Indigo
+scripts are gone. P1 and P2 are wired to the Waveshare, but pressure firmware stays off
+until Phase 1B.
 
 ### Firmware
 
@@ -189,8 +200,8 @@ through Indigo until Phase 1B.
 - **Depends on:** FW-02 to FW-05
 - **Covers:** §7.2, FR-A1, FR-DX1
 - **Work:** `main.cpp` and the five tasks with their queues, with the interlock, alerts and
-  board wired together. Modbus is absent in this build. If the legacy pump current switch is
-  on the Zen17 (DP-01 finds out), land it on DI 4 here, since the Zen17 leaves at cutover.
+  board wired together. Modbus is absent in this build. Pump on/off comes from the Hawkeye
+  H800 on DI 4 (FR-WP2), since the Zen17 it's wired to today leaves at cutover.
   Simulation mode injects DI states so the interlock can be exercised on a bare board.
 - **Done when:** on a bare StamPLC in simulation mode, a scripted UV fault latches, holds
   across a reboot, and clears only from the button.
@@ -281,9 +292,11 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
 - **Work:** Create `packages/mc_aqualink_package.yaml`. Publish home/away to `cmd/away`
   (retained) from HA's existing presence source. Dashboard for valve, UV and health.
   Notifications driven by the roll-up, with a distinct, prompt alert for a latched UV fault,
-  since it means no water until someone visits the panel. List the Indigo alerts tied to the
-  Zen17 and Z-Wave switch and confirm each has a replacement.
-- **Done when:** every Indigo valve and UV alert has an HA equivalent, checked off in the PR.
+  since it means no water until someone visits the panel. Pump on/off from DI 4. List every
+  Indigo alert for this subsystem and confirm each has a replacement, except the
+  low-pressure alert, which returns in HA-02.
+- **Done when:** every Indigo alert other than low pressure has an HA equivalent, checked off
+  in the PR.
 
 ### Site
 
@@ -292,29 +305,37 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
 - **Depends on:** nothing
 - **Covers:** FR-MG1, Q4
 - **Work:** Photograph and diagram the current wiring of the Zen17, Z-Wave switch, Mimo2+,
-  Viqua, valve, and their 12 V and 5 V supplies. Record which device carries the legacy pump
-  current switch. List the Indigo scripts for this subsystem and which device each uses.
-  **Measure the valve's inrush and travel current on its existing 12 V supply** with a clamp
-  meter or an inline meter during a normal open. Write `docs/commissioning/rollback.md` for
-  both stages: restore the Zen17 and Z-Wave switch (Phase 1A), and restore the Mimo2+
-  (Phase 1B), with hand tools and no firmware.
+  Viqua, valve, Hawkeye H800, and their 12 V and 5 V supplies. Record the H800's output type
+  and wiring so it lands correctly on DI 4 with sourcing wiring (FR-DI1). List the Indigo
+  scripts and alerts for this subsystem. **Measure the valve's inrush and travel current on
+  its existing 12 V supply** with a clamp meter or an inline meter during a normal open. Plan
+  where the new enclosure mounts in the space the Zen17 and Mimo2+ free. Write
+  `docs/commissioning/rollback.md`: restoring the Zen17, Z-Wave switch, and Mimo2+ with hand
+  tools and no firmware.
 - **Done when:** the valve current is recorded for BN-04, and the rollback has been read
   through at the panel against the real wiring.
 
 #### [ ] DP-02 Phase 1A cutover
 
-- **Depends on:** BN-05, DP-01, HA-01
-- **Covers:** PRD §12 Phase 1A
+- **Depends on:** BN-05, BN-06, DP-01, HA-01
+- **Covers:** PRD §12 Phase 1A, Q10
 - **Work:** A written step list first, with the manual gate valves as the isolation for any
-  window when the motorized valve is unpowered. Mount the panel. Move the Viqua's AC feed to
-  the AC module relay. Rewire the valve's 12 V to the fused branch in the reversed order
-  (FR-UV2) and retire the old 12 V valve supply. Land DI 1, DI 2, DI 5 (and DI 4 if the pump
-  switch was on the Zen17). Verify each Phase 1A function live, including one real UV fault
-  latch and panel clear (cut Viqua power after warm-up). Disable the Indigo valve and UV
-  scripts. Remove the Zen17 and the Z-Wave switch. The Mimo2+ stays, still on its own 5 V
-  supply.
+  window when the motorized valve is unpowered.
+  1. Remove the Zen17, the Z-Wave switch, the Mimo2+, and the Mimo2+'s 5 V supply. Mount the
+     panel in the freed space.
+  2. Move the Viqua's AC feed to the AC module relay.
+  3. Rewire the valve's 12 V to the fused branch in the reversed order (FR-UV2), and retire
+     the old 12 V valve supply. Land DI 1, DI 2 and DI 5.
+  4. Land the Hawkeye H800 on DI 4, fed from the valve branch.
+  5. Check whether the MIPAN cases are tied to their ground pins (Q10), then land P1 and P2
+     on the Waveshare and the Grove 5 V breakout, wired as BN-06 proved on the bench.
+     Pressure firmware stays off.
+  6. Verify each Phase 1A function live, including one real UV fault latch and panel clear
+     (cut Viqua power after warm-up), and pump on/off against an actual pump run.
+  7. Disable every Indigo script for this subsystem.
 - **Done when:** the valve opens only with the UV ready, every fault in BN-05 that can be
-  safely repeated in place behaves the same, and HA shows the system healthy.
+  safely repeated in place behaves the same, pump on/off tracks the pump, and HA shows the
+  system healthy.
 
 #### [ ] DP-03 Phase 1A stabilization
 
@@ -329,8 +350,10 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
 
 ## 6. Phase 1B — Pressure cutover (retires the Mimo2+)
 
-Goal: P1 and P2 move from the Mimo2+ to the Waveshare and the Grove 5 V, in place, and
-Indigo has no part left in this subsystem.
+Goal: pressure firmware comes up on the transducers wired at Phase 1A, and the
+low-pressure alert returns. This is firmware, calibration and HA work; nothing is rewired
+unless BN-06 called for a 5 V filter or regulator. FW-10 and BN-06 are listed here with the
+pressure work, but both must finish before DP-02.
 
 #### [ ] FW-09 Pressure pipeline
 
@@ -375,41 +398,38 @@ Indigo has no part left in this subsystem.
 - **Done when:** on the bench with BN-06's voltage source, pressure entities appear in HA,
   and the Phase 1A interlock behavior is unchanged (re-run BN-05's fault list briefly).
 
-#### [ ] BN-06 Waveshare bench verification with a voltage source
+#### [ ] BN-06 Waveshare and transducer bench verification
 
-- **Depends on:** BN-01, FW-10
-- **Covers:** §6.2 bench steps 1–3, RISK-1, Q1
-- **Work:** Run the commissioning configuration. With a precision voltage source (or a
-  divider from a stable 5 V) standing in for the MIPANs and the rail: measure refresh
-  behavior per channel, a 10-minute noise floor, and five-point linearity across 0.5–4.5 V.
-  If a spare MIPAN was bought, run steps 4 and 6 here too.
-- **Done when:** the FR-P1 poll rate is fixed from measured data and the FR-C3 table depth
-  is decided.
+- **Depends on:** BN-01, FW-10, spare MIPAN (BN-00)
+- **Covers:** §6.2 bench steps 1–4 and 6, RISK-1, RISK-11, D22, Q1
+- **Work:** Run the commissioning configuration. With a precision voltage source standing
+  in for the transducers, measure refresh behavior per channel, a 10-minute noise floor, and
+  five-point linearity across 0.5–4.5 V. With the spare MIPAN on the Grove 5 V breakout,
+  check loading (step 4) and rail noise (step 6). Add the RC filter, then the linear
+  regulator, only if the ratio noise approaches the 0.5 psi deadband. If a hand pump is
+  available, check the spare MIPAN against the reference gauge at a few pressures.
+- **Done when:** the FR-P1 poll rate is fixed from measured data, the FR-C3 table depth is
+  decided, and D22 is confirmed or revised. **This gates DP-02**, because the installed
+  transducers are rewired there.
 
-#### [ ] DP-04 Pressure cutover in place
+#### [ ] DP-04 Pressure bring-up in place
 
 - **Depends on:** DP-03, FW-12, BN-06
-- **Covers:** §6.2 steps 4 and 6 (in place, unless done on the bench), FR-C3, FR-P7,
-  RISK-11, D22, Q10
-- **Work:** A written step list first.
-  1. Check whether the MIPAN cases are tied to their ground pins (Q10).
-  2. Move each MIPAN's signal and supply from the Mimo2+ and its 5 V supply to the Waveshare
-     and the Grove 5 V breakout. Before moving, read the MIPAN output with a DMM on the old
-     wiring, then again landed on the Waveshare (step 4, loading).
-  3. Run step 6 (rail noise) in place. Add the RC filter, then the linear regulator, only if
-     the ratio noise approaches the 0.5 psi deadband.
-  4. Calibrate P1 and P2 against the reference gauge and record the first auto-zero offsets.
-  5. Retire the Mimo2+, its 5 V supply, and the remaining Indigo scripts for this subsystem.
+- **Covers:** FR-C3, FR-P7, FR-P9
+- **Work:** Enable pressure firmware on the installed panel. Compare each MIPAN's output on a
+  DMM with the Waveshare reading, and confirm AI3 and ratio noise match the bench. Calibrate
+  P1 and P2 against the reference gauge, and record the first auto-zero offsets.
 - **Done when:** pressures in HA match the reference gauge within the calibrated tolerance,
-  D22 is confirmed or revised, and Indigo has no part in the water system.
+  and the low-pressure warning and alarm are live (HA-02).
 
 #### [ ] HA-02 Pressure dashboard and low-pressure alerts
 
 - **Depends on:** HA-01, FW-12
 - **Covers:** FR-P9 (HA side), G7
 - **Work:** Add pressures and ΔP to the dashboard, and notifications for the low-pressure
-  warning and alarm. Replace the Indigo alerts tied to the Mimo2+.
-- **Done when:** every remaining Indigo alert for this subsystem has an HA equivalent.
+  warning and alarm, restoring the alert Indigo gave before Phase 1A.
+- **Done when:** the low-pressure alert fires in a test, and every former Indigo alert for
+  this subsystem has an HA equivalent.
 
 ---
 
@@ -583,7 +603,7 @@ NUT; WellLink correlation in HA; leak sensors on DI 6–8.
 
 | Phase | Task | Title | Needs |
 |---|---|---|---|
-| 0 | BN-00 | Remaining parts, spare-MIPAN decision | — |
+| 0 | BN-00 | Remaining parts | — |
 | 0 | IF-01 | MQTT and interface contract | — |
 | 0 | FW-01 | Repo scaffold | — |
 | 1A | FW-02 | Config and NVS | — |
@@ -603,12 +623,12 @@ NUT; WellLink correlation in HA; leak sensors on DI 6–8.
 | 1A | DP-02 | Phase 1A cutover | Site |
 | 1A | DP-03 | Stabilization | Site |
 | 1B | FW-09 | Pressure pipeline | — |
-| 1B | FW-10 | Modbus and Waveshare | Bench |
+| 1A | FW-10 | Modbus and Waveshare (gates DP-02) | Bench |
 | 1B | FW-11 | Storage, logging, time | Bench |
 | 1B | FW-12 | Pressure integration | Bench |
-| 1B | BN-06 | Waveshare with voltage source | Bench |
-| 1B | DP-04 | Pressure cutover in place | Site |
-| 1B | HA-02 | Pressure dashboard, alerts | — |
+| 1A | BN-06 | Waveshare and transducer bench (gates DP-02) | Bench |
+| 1B | DP-04 | Pressure bring-up in place | Site |
+| 1B | HA-02 | Pressure dashboard, low-pressure alert | — |
 | 2 | FW-13 | Droplet ingest | — |
 | 2 | FW-14 | Pump analytics | — |
 | 2 | FW-15 | Power and UPS | — |
