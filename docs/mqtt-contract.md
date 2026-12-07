@@ -224,7 +224,7 @@ sees it, and device facts.
     "config_schema": 1,
     "boot_reason": "watchdog",
     "wifi_rssi": -61,
-    "ip": "192.168.2.80"
+    "ip": "192.0.2.80"
   }
 }
 ```

@@ -14,3 +14,5 @@ pio test -e native                                   # host tests (FR-DX4)
 - `partitions.csv` has two OTA slots from the first image, because the table can only be
   changed over USB, which is unreachable once the panel is mounted.
 - `THIRD-PARTY.md` records the GateLink board layer's source commit and license.
+- `src/secrets.example.h` is the template for bench-provisioning credentials. Copy it to
+  `src/secrets.h` (git-ignored). Credentials live in NVS; the build works without the file.

@@ -1,2 +1,18 @@
+# Build output
 firmware/.pio/
+
+# Editors and OS
 .DS_Store
+.vscode/
+.idea/
+
+# Local secrets: never commit. Copy firmware/src/secrets.example.h to secrets.h.
+firmware/src/secrets.h
+.env
+*.env
+
+# OTA signing keys and certificates (FR-C5): keep them off the repo
+*.pem
+*.key
+*.p12
+*.der

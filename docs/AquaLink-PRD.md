@@ -1,8 +1,8 @@
 # AquaLink — Water System Controller PRD
 
-**Version:** 0.11
+**Version:** 0.12
 **Date:** 2026-12-07
-**Supersedes:** v0.10 (2026-12-07). Earlier versions are in [`archive/`](./archive/) and git history
+**Supersedes:** v0.11 (2026-12-07). Earlier versions are in [`archive/`](./archive/) and git history
 **Status:** Draft for review
 **Review record:** [`archive/AquaLink-PRD-v0.2-review.md`](./archive/AquaLink-PRD-v0.2-review.md)
 **Hardware selection:** [`Hardware-selection-v0.4.md`](./Hardware-selection-v0.4.md),
@@ -12,6 +12,9 @@ below are not used in this document)
 **Implementation plan:** [`Implementation-plan.md`](./Implementation-plan.md)
 **MQTT and interface contract:** [`mqtt-contract.md`](./mqtt-contract.md)
 
+> **Changes from v0.11.** The repository goes public under the MIT license. §16 records
+> the license of each pinned dependency, checked against the installed packages.
+>
 > **Changes from v0.10.** "UPS shed" is renamed the **mains-loss shutdown** (FR-PW4): the
 > firmware's own protective shutdown when mains stays absent past the delay, meaning the
 > generator didn't pick up. Being on UPS battery alone triggers nothing. MQTT values,
@@ -1496,17 +1499,25 @@ sides of the interval read zero flow.
 
 ## 16. Third-party components and licenses
 
-To be completed as dependencies are fixed.
+AquaLink's own code is MIT ([`LICENSE`](../LICENSE)). Every dependency below is permissive
+or LGPL, so MIT fits. Rows marked "pinned", and Unity, were checked against the installed package's
+license file; the rest are licensed when the task that adds them pins a version.
 
 | Component | Purpose | License |
 |---|---|---|
-| GateLink board layer (copied) | StamPLC abstraction | MIT — same author |
-| M5StamPLC 1.2.0 | Board support | TBD — confirm |
-| M5Unified 0.2.20 / M5GFX 0.2.27 | Display, buttons | MIT — confirm |
-| ModbusMaster or eModbus | RS485 master | TBD |
+| GateLink board layer (copied) | StamPLC abstraction | MIT, same author ([`THIRD-PARTY.md`](../firmware/THIRD-PARTY.md)) |
+| M5StamPLC 1.2.0 (pinned) | Board support | MIT |
+| M5Unified 0.2.20 (pinned) | Display, buttons | MIT |
+| M5GFX 0.2.27 (pinned) | Display | MIT; bundles LovyanGFX (FreeBSD), Adafruit GFX fonts (BSD-2), TFT_eSPI fonts (FreeBSD), efont (BSD-3), IPA font (IPA Font License) |
+| Unity (PlatformIO test framework) | Host tests only, not in the image | MIT |
+| ModbusMaster or eModbus | RS485 master | TBD (ModbusMaster Apache 2.0, eModbus MIT) |
 | espMqttClient 1.7.3 | MQTT (D30) | MIT |
 | ArduinoJson | Payloads | MIT |
-| ESP-IDF / Arduino-ESP32 (espressif32 6.13.0) | Framework | Apache 2.0 / LGPL |
+| ESP-IDF / Arduino-ESP32 (espressif32 6.13.0, pinned) | Framework | ESP-IDF Apache 2.0; Arduino-ESP32 core LGPL 2.1 |
+
+The Arduino-ESP32 core is LGPL 2.1 and links statically into the image. Publishing the
+source and build files, as this repository does, lets anyone relink a binary against a
+modified core. Anyone who ships binaries without this source should check LGPL §6.
 
 ---
 
