@@ -1,8 +1,8 @@
 # AquaLink — Water System Controller PRD
 
-**Version:** 0.12
+**Version:** 0.13
 **Date:** 2026-12-07
-**Supersedes:** v0.11 (2026-12-07). Earlier versions are in [`archive/`](./archive/) and git history
+**Supersedes:** v0.12 (2026-12-07). Earlier versions are in [`archive/`](./archive/) and git history
 **Status:** Draft for review
 **Review record:** [`archive/AquaLink-PRD-v0.2-review.md`](./archive/AquaLink-PRD-v0.2-review.md)
 **Hardware selection:** [`Hardware-selection-v0.4.md`](./Hardware-selection-v0.4.md),
@@ -12,6 +12,9 @@ below are not used in this document)
 **Implementation plan:** [`Implementation-plan.md`](./Implementation-plan.md)
 **MQTT and interface contract:** [`mqtt-contract.md`](./mqtt-contract.md)
 
+> **Changes from v0.12.** FR-UV5 also counts lamp starts, since each power cycle shortens
+> lamp life (FW-21, contract revision 6).
+>
 > **Changes from v0.11.** The repository goes public under the MIT license. §16 records
 > the license of each pinned dependency, checked against the installed packages.
 >
@@ -510,8 +513,8 @@ without a ready indication is a fault per FR-UV6.
 **FR-UV4.** Enforce minimum UV on-time and off-time (defaults 15 min and 5 min) to prevent
 lamp-life-shortening cycling from automation churn.
 
-**FR-UV5.** Track UV lamp hours and days since replacement; warn at 11 months, alarm at 12 months
-or the manufacturer interval. Provide a "lamp replaced" reset.
+**FR-UV5.** Track UV lamp hours, lamp starts and days since replacement; warn at 11 months, alarm
+at 12 months or the manufacturer interval. Provide a "lamp replaced" reset.
 
 **FR-UV6. Latched UV fault.** This is the central safety behavior of the system.
 

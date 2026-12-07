@@ -4,9 +4,17 @@
 **Implements:** [PRD v0.7](./AquaLink-PRD.md) §8.1, §8.2, FR-M1 to FR-M4, FR-D6, FR-D7
 **Consumers:** FW-04 (alert registry), FW-03 (interlock, through the alert interface),
 FW-07 and later comms tasks, HA-01 and later HA tasks
-**Status:** Accepted, revision 5 (2026-12-07). Later changes are numbered revisions with a
+**Status:** Accepted, revision 6 (2026-12-07). Later changes are numbered revisions with a
 note here.
 
+> **Revision 6.** From FW-21 (lamp hours and age):
+> - **`lamp_starts`** joins `state/uv` (§3.2) with a Discovery sensor: relay off-to-on
+>   transitions since the last `lamp_replaced`. Each power cycle shortens lamp life.
+> - **`lamp_d` and `lamp_replaced_ts` with the wall clock unknown** (§3.2). `lamp_d` keeps
+>   counting on monotonic time. `lamp_replaced_ts` is `null` until the wall clock is known,
+>   then back-dated to the moment of the replacement. Before any `lamp_replaced`, `lamp_d`
+>   counts from first boot and `lamp_replaced_ts` stays `null`.
+>
 > **Revision 5.** "UPS shed" is renamed the **mains-loss shutdown** (PRD v0.11, FR-PW4). Nothing
 > has shipped, so there's no compatibility alias:
 > - `off_reason` and `closed_reason`: `ups_shed` → `mains_loss`.
@@ -268,11 +276,12 @@ ever powered outside AquaLink's relay.
 | `fault_latched` | boolean | 1A | FR-UV6 latch, including the FR-UV3 timeout |
 | `sense_fault_latched` | boolean | 1A | FR-UV8 latch |
 | `lamp_h` | number, 0.1 h | 1A | Lamp hours since the last `lamp_replaced` (FR-UV5) |
-| `lamp_d` | integer | 1A | Days since the last `lamp_replaced` |
-| `lamp_replaced_ts` | string or `null` | 1A | When `lamp_replaced` was last received, persisted. `null` if never, or if the wall clock was unknown then |
+| `lamp_d` | integer | 1A | Days since the last `lamp_replaced`, or since first boot if never. On the wall clock while it's known, else on monotonic time |
+| `lamp_replaced_ts` | string or `null` | 1A | When `lamp_replaced` was last received, persisted. `null` if never. If the wall clock was unknown then, `null` until it's known, then back-dated by monotonic time |
+| `lamp_starts` | integer | 1A | Lamp power-ons (AC relay off to on) since the last `lamp_replaced` |
 | `lamp_status` | `ok` \| `warning` \| `alarm` | 1A | Against the 11- and 12-month limits |
 
-Deadband: `lamp_h` changes alone don't trigger a publish; the heartbeat carries them.
+Deadband: `lamp_h` changes alone don't trigger a publish (a `lamp_starts` change comes with a `power` change); the heartbeat carries them.
 
 ### 3.3 `state/valve` — 1A
 
@@ -821,6 +830,7 @@ components. HA adds them and keeps the existing ones.
 | `lamp_hours` | sensor | `duration` / h | `state/uv` `lamp_h` | R/O | 1A | `state_class: total_increasing` |
 | `lamp_days` | sensor | `duration` / d | `state/uv` `lamp_d` | R/O | 1A | |
 | `lamp_replaced_at` | sensor | `timestamp` | `state/uv` `lamp_replaced_ts` | R/O | 1A | |
+| `lamp_starts` | sensor | — | `state/uv` `lamp_starts` | R/O | 1A | `state_class: total`. Resets on `lamp_replaced` |
 | `lamp_replaced` | button | — | — | `cmd/service` `{"action":"lamp_replaced"}` | 1A | FR-M2 service button |
 | `valve_enable` | switch | — | `state/valve` `mode` (`open_request` or `auto` = ON) | `cmd/valve` `open_request` / `closed` | 1A | The manual on/off, as the Zen17 is today. Shows OFF again after a protective close |
 | `valve_mode` | select | — | `state/valve` `mode` | `cmd/valve` `auto` / `closed` | 1A | Only useful in `auto` control mode; HA may hide it |

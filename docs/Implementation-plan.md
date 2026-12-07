@@ -262,7 +262,7 @@ until Phase 1B.
   Contract revision 4 fixes the §5.3 roll-up wording (an unacked alarm faults; an acked one
   still active is attention). `Now` moved to FW-02's `clock/clock.h`.
 
-#### [ ] FW-21 UV lamp hours and lamp age
+#### [x] FW-21 UV lamp hours and lamp age
 
 - **Depends on:** FW-02, FW-03, FW-04
 - **Covers:** FR-UV5; contract §3.2 (`lamp_h`, `lamp_d`, `lamp_replaced_ts`, `lamp_status`),
@@ -289,6 +289,23 @@ until Phase 1B.
   leaving hours unchanged, the warning and alarm thresholds raising `lamp_age` at the right
   severity, `lamp_replaced` resetting and resolving it, the wall-clock-unknown case, and a
   reboot restoring the counts within the documented loss.
+- **Result:** `logic/lamp.{h,cpp}` in `env:native`, with 25 tests in `test/test_lamp`. One
+  "lamp" NVS record (hours, starts, epoch, monotonic age, CRC). Choices made:
+  - **Wall clock unknown at a replacement:** `lamp_d` counts on a monotonic age, persisted
+    with the hours; `lamp_replaced_ts` is null until the wall clock is known, then
+    back-dated by that age. The same age carries `lamp_d` through a boot with no RTC.
+  - **No record (first boot, or unreadable):** counts from now, `lamp_replaced_ts` null.
+    This is the "count from cutover" for the installed lamp; `enterReplaced(date, hours)`
+    is the console option for DP-02, which needs a known wall clock. FW-19 wires the
+    console command.
+  - **Commit cadence:** hourly, and at once on a replacement or an entered date. An
+    unplanned reset loses at most 1 h of hours and age, and the starts within it.
+  - **`lamp_age`** is raised on a change of status (warning at `lamp_warn_d`, alarm at
+    `lamp_alarm_d`, both inclusive) and resolved when it returns to ok.
+  - **Lamp starts** are counted and published as `lamp_starts` (contract revision 6,
+    PRD v0.13), reset with the hours.
+  FW-06 calls `tick()` with `outputs().uv_power` and `flush()` before an OTA reboot; FW-07
+  publishes `view()`.
 
 #### [ ] FW-05 Board additions: AC relay, relays-off-first, inputs, watchdog
 
