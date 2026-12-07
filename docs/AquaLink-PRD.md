@@ -1,8 +1,8 @@
 # AquaLink — Water System Controller PRD
 
-**Version:** 0.9
+**Version:** 0.10
 **Date:** 2026-12-07
-**Supersedes:** v0.8 (2026-12-06). Earlier versions are in [`archive/`](./archive/) and git history
+**Supersedes:** v0.9 (2026-12-07). Earlier versions are in [`archive/`](./archive/) and git history
 **Status:** Draft for review
 **Review record:** [`archive/AquaLink-PRD-v0.2-review.md`](./archive/AquaLink-PRD-v0.2-review.md)
 **Hardware selection:** [`Hardware-selection-v0.4.md`](./Hardware-selection-v0.4.md),
@@ -12,6 +12,21 @@ below are not used in this document)
 **Implementation plan:** [`Implementation-plan.md`](./Implementation-plan.md)
 **MQTT and interface contract:** [`mqtt-contract.md`](./mqtt-contract.md)
 
+> **Changes from v0.9.** Service access once the panel is mounted (plan task IF-02).
+> - **No microSD card (D29).** The event log, outage buffer and high-rate captures go to
+>   the `storage` partition in internal flash, and come off over WiFi. HA keeps long-term
+>   history (D12).
+> - **OTA is required (D11, FR-C5).** Authenticated upload, signature checked, rollback to
+>   the last good image. It's never automatic, because a reboot in `manual` mode leaves
+>   the house without water until someone commands it.
+> - **A network console replaces the serial console (FR-DX6).** It's a password-protected
+>   TCP console on the LAN, with a BLE console as the fallback when WiFi is down. The BLE
+>   console is on only when a panel button turns it on, and it pairs with a passkey shown on
+>   the panel. Neither console can clear a latched safety fault.
+> - **USB is the last resort,** through a low-profile adapter on the installed unit.
+> - **FR-C1 corrected:** calibration constants are set from the panel or console, not over
+>   MQTT, as the contract already says.
+>
 > **Changes from v0.8.** The MQTT contract is accepted (revision 3).
 > - **MQTT client is espMqttClient 1.7.3 (D30).** PubSubClient publishes at QoS 0 only.
 > - **Broker access (D30):** AquaLink has its own Mosquitto user on port 1883 with no TLS,
@@ -329,7 +344,8 @@ Known constraints that shape the design:
   12 V, and a worst-case part can read below logic high (§6.6).
 - **The INA226 reads VIN only.** Its shunt is on the host's 5 V output, not the controller's
   supply (GateLink measurement M12).
-- **No PSRAM.** High-rate capture buffers live in internal SRAM or stream to SD.
+- **No PSRAM.** High-rate capture buffers live in internal SRAM and go to the flash
+  `storage` partition (D29).
 
 ### 4.5 Firmware approach
 
@@ -342,7 +358,7 @@ logic is awkward in YAML, and StamPLC would need custom components regardless.
 the LRAN fleet and takes no dependency on that repository (D18). The copy brings:
 
 - Relays and inputs over the AW9523B, the buttons, buzzer, INA226, LM75, RTC, LCD, and
-  microSD behind a SPI lock.
+  microSD behind a SPI lock. AquaLink fits no card (D29), so the SD code stays unused.
 - The early relay-off write at boot.
 - The rule that one task owns the internal I²C bus.
 - The host-test seam: Arduino-free modules build under `env:native`.
@@ -571,8 +587,8 @@ firmware may turn UV on or open the valve by itself.
 - **`auto`:** firmware opens the valve whenever the interlock allows, and restores UV after
   a reboot or a shed. It's kept and built, but off while the mode is `manual`.
 - **Protective actions are the same in both.** The mode governs only the step back on.
-- The mode is changed only at the panel or serial console, confirm-guarded, never over
-  MQTT. Contract §4.0 has the detail.
+- The mode is changed only at the panel or the service console (FR-DX6), confirm-guarded,
+  never over MQTT. Contract §4.0 has the detail.
 
 ### 5.6 Well pump monitoring
 
@@ -1048,7 +1064,7 @@ src/
   main.cpp              — setup (early relay-off first), task creation
   config/               — compile-time defaults, NVS-backed runtime config
   board/                — StamPLC board layer, copied from GateLink (relays, DI, display,
-                          buttons, RTC, INA226, LM75, SD); AC module relay expander
+                          buttons, RTC, INA226, LM75); AC module relay expander
   comms/
     modbus.cpp          — RS485 master, Waveshare driver, polling scheduler, staleness
     mqtt.cpp            — connection, LWT, publish throttling
@@ -1068,7 +1084,10 @@ src/
     buttons.cpp         — local actions, physical fault clear
   storage/
     nvs_store.cpp       — config, calibration, latched fault state
-    sdlog.cpp           — event log, high-rate capture
+    flashlog.cpp        — event and log rings, high-rate capture, on the storage partition
+  service/
+    ota.cpp             — authenticated upload, signature check, rollback (FR-C5)
+    console.cpp         — TCP and BLE service console (FR-DX6)
 ```
 
 ### 7.2 Tasking
@@ -1079,7 +1098,7 @@ src/
 | `logic` | 2 Hz | State machines, interlocks, diagnostics, alert evaluation |
 | `comms` | event / 1 Hz | MQTT publish and subscribe, Droplet ingest, Wi-Fi supervision |
 | `ui` | 10 Hz | Display and buttons (relays and backlight go through `io`) |
-| `store` | 1/min | Throttled NVS commits, SD logging |
+| `store` | 1/min | Throttled NVS commits, flash log writes |
 
 **Hard rule:** the `logic` task never blocks on network I/O. Comms failures are observed as state
 flags.
@@ -1087,8 +1106,8 @@ flags.
 ### 7.3 Autonomy
 
 **FR-A1.** All protective behavior executes with Wi-Fi and MQTT down.
-**FR-A2.** On MQTT loss, continue locally, buffer events to SD, publish a summary on reconnect —
-not a full replay of high-rate data.
+**FR-A2.** On MQTT loss, continue locally, buffer events to the flash event ring (D29),
+publish a summary on reconnect — not a full replay of high-rate data.
 **FR-A3.** MQTT LWT marks the device offline; every entity uses availability topics.
 **FR-A4.** Hardware watchdog enabled; a firmware fault reboots to safe defaults — valve closed,
 latched faults preserved.
@@ -1156,7 +1175,7 @@ Numbers for user-adjustable thresholds.
 clearable. The clear is physical only.
 
 **FR-M4.** High-rate pressure is not streamed to HA. HA receives the FR-P8 stream; full-rate data
-stays on the device and on SD.
+stays on the device, in captures (FR-DX3).
 
 ### 8.3 Where the analytics run — D13
 
@@ -1187,8 +1206,10 @@ from the panel, with the network down. Confirm-guarded.
 
 ## 10. Configuration, calibration, commissioning
 
-**FR-C1.** All thresholds, intervals, and calibration constants in NVS with compile-time defaults;
-settable over MQTT and viewable on the display.
+**FR-C1.** All thresholds, intervals, and calibration constants in NVS with compile-time defaults,
+and viewable on the display. Thresholds and intervals are settable over MQTT (contract §4.6).
+Calibration constants, the device ID, broker credentials and `control_mode` are set only from
+the panel or the service console (FR-DX6).
 
 **FR-C2.** Config schema versioned, with defined migration or reset-with-warning on mismatch.
 
@@ -1205,9 +1226,20 @@ anyway.
 - Input dropout voltages (FR-DI2).
 - A Droplet container test (FR-C6).
 
-**FR-C5.** Firmware update via USB for v1. OTA is available as an option (D11) and may be enabled
-later given the device is indoors and networked. **Under review:** USB can't be reached once
-the back panel is in the enclosure, so OTA is likely required (D11, plan task IF-02).
+**FR-C5. Firmware update over the air (D11).** USB can't be reached once the panel is
+mounted, so OTA is required, and it must work before the Phase 1A cutover.
+- **Two app slots** (`partitions.csv`). A new image boots on trial and marks itself good only
+  after it starts its tasks and reaches the broker. A reset before then boots the last good
+  image. Whether the Arduino core's prebuilt bootloader supports rollback is checked on the
+  bench; if it doesn't, the build uses one that does.
+- **Authenticated.** The upload needs the console password, and the image carries a
+  signature that firmware checks before switching slots. ArduinoOTA's password check alone
+  isn't enough.
+- **Never automatic.** An update ends in a reboot, and in `manual` mode UV and the valve then
+  wait for a command (FR-V9). So the house has no water until UV is turned on and the valve
+  requested. Updates are started by a person, and HA's return script restores the system.
+- **Last resort: USB.** If OTA, WiFi and BLE all fail, a low-profile USB-C adapter reaches
+  the installed StamPLC's port without taking the panel down. It's never the planned path.
 
 **FR-C6. Droplet accuracy.** Draw a measured volume, 5 gal or more, from one downstream
 fixture with nothing else running, and compare it with the sum of the MQTT `volume` deltas.
@@ -1222,13 +1254,31 @@ recorded overnight.
 **FR-DX1.** Simulation mode injecting synthetic pressure, pump and Droplet signals, so control
 logic and fault latching can be exercised without water.
 **FR-DX2.** Raw diagnostic output — Modbus register values, computed volts, ratiometric ratio,
-sample freshness — over serial and a gated MQTT topic.
-**FR-DX3.** High-rate capture to SD on command, bounded window (default 5 min), for offline
-analysis of pump cycles, start transients, and water hammer.
+sample freshness — over the service console (FR-DX6) and a gated MQTT topic.
+**FR-DX3.** High-rate capture to the flash `storage` partition on command, bounded window
+(default 5 min), for offline analysis of pump cycles, start transients, and water hammer.
+Captures download over WiFi. The partition holds several 5-minute captures at 25 Hz, and at
+least one at the Phase 3 fast-path rate.
 **FR-DX4.** Host-side unit tests via PlatformIO native for the pure-logic modules: the
 interlock state machine (including FR-UV8 and FR-V8), cycle analytics, diagnostic rules, and
 Droplet derivation. The `env:native` seam follows GateLink's pattern.
-**FR-DX5.** Structured logging with runtime-adjustable verbosity.
+**FR-DX5.** Structured logging with runtime-adjustable verbosity. A log ring in the
+`storage` partition keeps recent lines across reboots and WiFi loss, readable from the
+console.
+**FR-DX6. Service console without USB.** The serial console's functions — log stream, log
+level, raw diagnostics, `control_mode`, calibration (FR-C3), device ID, broker credentials,
+and reading the log and event rings — are available over two local paths:
+- **TCP console on the LAN** (primary). Password-protected, one session at a time, and
+  separate from MQTT, so HA can't drive it.
+- **BLE console** (fallback, for when WiFi is down). A UART-style serial service, reachable
+  from a phone terminal app. It's on only after a panel button turns it on, and it turns off
+  by itself after a timeout (default 15 min). Pairing uses a passkey shown on the panel, so
+  it needs someone standing there. Keeping BLE off otherwise saves its RAM and leaves the
+  radio to WiFi.
+
+Changes that can't be undone at a glance (`control_mode`, calibration, credentials) are
+confirm-guarded as at the panel. **Neither console can clear a latched safety fault**
+(FR-A6): that stays the panel button alone. USB serial remains for the bench.
 
 ---
 
@@ -1346,7 +1396,6 @@ Prices are indicative only. Items marked **verify** have open selection criteria
 | Item | Purpose | Notes |
 |---|---|---|
 | 5 V USB or 12 V DC adapter | Mains-present sense on DI 3 | Generator-backed, **non-UPS** receptacle beside the UPS. 5 V must pass FR-DI2's 2.5 V criterion |
-| microSD card | Event log, high-rate capture | FAT32 (no exFAT support); industrial-grade preferred |
 
 ### 13.5 Retained from existing system
 
@@ -1376,8 +1425,8 @@ supply (D21, D22).
 | D8 | UPS telemetry | **Closed for v1** — passive ride-through timing; NUT on added hardware deferred |
 | D9 | Zen17 / Z-Wave switch | **Closed** — removed and repurposed |
 | D10 | Flow measurement | **Closed** — Droplet, clamp-on, installed |
-| D11 | OTA | Open — likely required: USB is unreachable once the panel is mounted (D29) |
-| D12 | Data retention | **Proposed** — SD holds event log plus on-demand high-rate captures; HA recorder (31 days) for entity history; external time-series store only if trending demands it |
+| D11 | OTA | **Closed 2026-12-07** — required before the Phase 1A cutover: authenticated, signature-checked, rollback to the last good image, never automatic (FR-C5). USB through a low-profile adapter is the last resort |
+| D12 | Data retention | **Closed 2026-12-07** — the flash `storage` partition holds the event and log rings and on-demand captures, read over WiFi; HA recorder (31 days) and logbook keep history; external time-series store only if trending demands it |
 | D13 | Where the filter fit runs | **Proposed** — scheduled pyscript job in `mc-home-assistant` |
 | D14 | Analog module | **Selected** — Waveshare 8CH (B), pending bench verification (RISK-1) |
 | D15 | Pump current path | **Closed 2026-11-14** — phased: CT transducer on AI4 in Phase 2 (part per D23); raw-CT fast path optional in Phase 3 |
@@ -1394,7 +1443,7 @@ supply (D21, D22).
 | D26 | Valve relay | **Closed 2026-12-06** — Relay 1, NO contact (was Relay 2) |
 | D27 | Mains-sense source | **Closed 2026-12-06** — generator-backed, non-UPS receptacle beside the UPS; 5 V USB or 12 V adapter per FR-DI2 |
 | D28 | Cutover order | **Closed 2026-12-06** — valve, UV and pump switch first (Phase 1A), removing the Zen17, Z-Wave switch and Mimo2+ together; pressure firmware second (Phase 1B), with no low-pressure alert in between. Installed sensors and valve stay in place; a spare MIPAN serves the bench |
-| D29 | microSD card | **Open, decide before panel assembly** — the AC module covers the slot once mated, and USB is unreachable once mounted. A card, if fitted, is permanent and read only over WiFi; without one, FR-A2 and FR-DX3 need another store (plan task IF-02) |
+| D29 | microSD card | **Closed 2026-12-07** — none. A sealed-in card adds FAT corruption on power loss, SPI sharing with the LCD and a failure nobody can service, for data the flash partition and HA already hold |
 | D30 | MQTT client and broker access | **Closed 2026-12-07** — espMqttClient 1.7.3 (QoS 1); own Mosquitto user, port 1883, no TLS; broker ACL so only HA's user publishes `cmd/*` (contract §1.5) |
 
 ---

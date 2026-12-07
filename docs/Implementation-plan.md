@@ -36,10 +36,10 @@ pressure data only drives that alert today.
   only the two pressure signals.
 - The panel schematic has been reviewed. The bench build is next.
 - **Once mounted, the StamPLC has no SD or USB access.** The StamPLC and AC module mount as
-  one unit on the enclosure back panel. With the AC module mated, the microSD slot can't be
-  reached, and with the back panel in the enclosure, neither can the USB port. A card, if
-  fitted, is permanent: it's never removed to read or service, so every log and capture
-  comes off over WiFi. USB is a bench-only path. IF-02 settles this before BN-01.
+  one unit on the enclosure back panel. IF-02 settled it: no SD card, OTA for updates (FW-19),
+  a TCP console on the LAN with a BLE fallback in place of the serial console, and logs and
+  captures in internal flash, read over WiFi. USB through a low-profile adapter is the last
+  resort.
 - **Installed and staying in place:** both MIPAN transducers (sampled today by the Mimo2+),
   the U.S. Solid valve (2 years in service), the Viqua D4+, and the Droplet (running in HA).
 - **Pressure is verified on the bench with the spare MIPAN** (BN-06), including the loading
@@ -77,7 +77,7 @@ pressure data only drives that alert today.
 ```
 Phase 1A — valve and UV (critical); removes Zen17, Z-Wave switch, Mimo2+
   IF-01 ─► FW-01 ─┬─► FW-02, FW-03, FW-04 (pure logic) ─┐
-                  ├─► FW-05 (board) ────────────────────┼─► FW-06 integration ─► FW-07, FW-08
+                  ├─► FW-05 (board) ────────────────────┼─► FW-06 integration ─► FW-07, FW-08, FW-19
                   └─► FW-10 (Modbus) ─┐                 │                          │
   BN-01 bench build ─► BN-02, BN-03, BN-04 ─────────────┘                          │
                       └──────────────┴─► BN-06 (spare MIPAN) ─────────────────┐    │
@@ -104,8 +104,8 @@ FW-11, FW-12) can be written in parallel and must not delay Phase 1A.
 - After FW-01: FW-02, FW-03 and FW-04 are separate modules. FW-03 uses FW-04's alert
   interface, so define that header in IF-01 or land FW-04 first.
 - BN-01 (bench build) and DP-01 (site records) need no firmware beyond FW-01.
-- IF-02 (service access, SD, OTA) must close before BN-01 assembles the panel: once the
-  AC module is mated and the back panel mounted, the SD slot and USB can't be reached.
+- IF-02 (service access, SD, OTA) is closed. FW-19 (OTA and the TCP console) must land
+  before DP-02, because USB is out of reach once the panel is mounted.
 - HA-01 needs only IF-01.
 - Phase 1B pure logic (FW-09, FW-10) can start any time after FW-01.
 
@@ -124,7 +124,7 @@ FW-11, FW-12) can be written in parallel and must not delay Phase 1A.
   pressure on the bench.
 - **Done when:** the CCT40 variant is confirmed and the spare MIPAN is in hand.
 
-### [ ] IF-02 Service access with the panel mounted
+### [x] IF-02 Service access with the panel mounted
 
 - **Depends on:** nothing. **Blocks BN-01:** decide before the panel is assembled
 - **Covers:** D11, D12, D29, FR-A2, FR-C5, FR-DX3, the serial console
@@ -144,6 +144,13 @@ FW-11, FW-12) can be written in parallel and must not delay Phase 1A.
     reachable USB extension or service port is worth adding to the enclosure.
 - **Done when:** D11, D12 and D29 are closed in the PRD, and BN-01, FW-11 and FW-17 name
   the choice.
+- **Result (2026-12-07, PRD v0.10):** no SD card (D29). The event and log rings and
+  captures use the flash `storage` partition, read over WiFi; HA keeps history (D12). OTA is
+  required, authenticated, signature-checked, with rollback, and never automatic (D11,
+  FR-C5): new task FW-19. The serial console's functions move to a password-protected TCP
+  console, with a panel-enabled BLE console as the fallback when WiFi is down (FR-DX6): FW-19
+  and new task FW-20. Neither console clears a safety latch. USB through a low-profile
+  adapter is the last resort.
 
 ### [x] IF-01 MQTT and module interface contract
 
@@ -267,20 +274,46 @@ until Phase 1B.
   fault clear, and confirm-guarded panel shutdown and enable that work with the network down.
 - **Done when:** every page renders, and the clear and shutdown actions work with Wi-Fi off.
 
+#### [ ] FW-19 OTA and TCP service console
+
+- **Depends on:** FW-06, FW-07. **Gates DP-02:** USB is out of reach once the panel is mounted
+- **Covers:** D11, FR-C5, FR-DX6 (TCP), FR-DX2 over the console
+- **Work:** OTA into the other app slot, with the upload authenticated by the console
+  password and the image's signature checked before switching slots. Trial boot: the image
+  marks itself good after its tasks start and it reaches the broker, else it rolls back.
+  Confirm on the bench whether the Arduino core's bootloader supports rollback; if not,
+  build with one that does. A password-protected TCP console on the LAN, one session at a
+  time: log stream and level, raw diagnostics, `control_mode`, calibration, device ID and
+  broker credentials, with the panel's confirm-guards. No command clears a safety latch.
+  Credentials and the console password live in NVS; first set over USB on the bench.
+- **Done when:** on the bench, an image uploaded over WiFi boots and marks itself good; an
+  unsigned image is refused; an image that never reaches the broker rolls back; and the
+  console changes `control_mode` with a confirm and has no way to clear a latch.
+
+#### [ ] FW-20 BLE service console
+
+- **Depends on:** FW-08, FW-19
+- **Covers:** FR-DX6 (BLE)
+- **Work:** The FW-19 console over a BLE UART-style service, for when WiFi is down. Off
+  until a panel button turns it on, and off again after a timeout (default 15 min).
+  Passkey pairing with the passkey on the panel. Measure the RAM it takes and WiFi
+  behavior while it's on. Can ship by OTA after DP-02.
+- **Done when:** on the bench with WiFi off, a phone pairs with the shown passkey, reads the
+  log ring and changes the log level, and the console turns itself off at the timeout.
 ### Bench
 
 Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, verdict.
 
 #### [ ] BN-01 Bench build and bring-up
 
-- **Depends on:** FW-01, the reviewed schematic, IF-02 (SD fitted or not, service access)
+- **Depends on:** FW-01, the reviewed schematic, IF-02 (closed: no SD card)
 - **Covers:** §4.4, §6.1, §6.5, RISK-9, RISK-13, RISK-14, Q5
 - **Work:** Build the panel on the bench from the schematic, so the bench build becomes the
   installed panel: DIN layout, screw terminals for all external connections, the valve-branch
   fuse, the Grove breakout, the RS485 connector, mains segregation, labels on every terminal.
   Check power connections for shorts before first power. Flash the scaffold and exercise the
-  display, buttons, relays, DIs, INA226, LM75, RTC, SD (if IF-02 keeps it; fit the card
-  before mating the AC module), and the AC relay. Check whether
+  display, buttons, relays, DIs, INA226, LM75, RTC and the AC relay. No SD card is fitted
+  (D29). Check whether
   GPIO.EXT is usable with the AC module on the bus header.
 - **Done when:** continuity and short checks are recorded, every peripheral responds, and
   the GPIO.EXT answer is recorded.
@@ -360,7 +393,7 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
 
 #### [ ] DP-02 Phase 1A cutover
 
-- **Depends on:** BN-05, BN-06, DP-01, HA-01
+- **Depends on:** BN-05, BN-06, DP-01, HA-01, FW-19
 - **Covers:** PRD §12 Phase 1A, Q10
 - **Work:** A written step list first, with the manual gate valves as the isolation for any
   window when the motorized valve is unpowered.
@@ -385,7 +418,7 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
 - **Depends on:** DP-02
 - **Covers:** the "stable enough" gate before more of the old system goes
 - **Work:** Run for at least 2 weeks, including one UPS or generator event if one happens.
-  Review the SD log and HA history for unexpected resets, spurious faults, or missed
+  Review the event ring and HA history for unexpected resets, spurious faults, or missed
   transitions. Fix in firmware and repeat if needed.
 - **Done when:** 2 weeks with no unexplained event. Phase 1B site work starts only after this.
 
@@ -425,10 +458,13 @@ pressure work, but both must finish before DP-02.
 
 - **Depends on:** FW-06
 - **Covers:** FR-A2, FR-DX2, FR-DX5, §7.4, D12, D29
-- **Work:** Event log on the storage IF-02 chooses (SD as FAT32, read over WiFi only), event buffering during MQTT loss with a summary on
-  reconnect, RTC with NTP, and the `store` task. Can land during Phase 1A stabilization;
+- **Work:** Event ring and log ring on the flash `storage` partition (D29, FR-DX5), read
+  over WiFi through the console, event buffering during MQTT loss with a summary on
+  reconnect, RTC with NTP, and the `store` task. Bound flash wear: rings, not files that
+  grow. Can land during Phase 1A stabilization;
   it's useful for DP-03's review.
-- **Done when:** a 30-minute broker outage produces a reconnect summary and no SD log gap.
+- **Done when:** a 30-minute broker outage produces a reconnect summary and no gap in the
+  event ring, and the rings survive a reboot.
 
 #### [ ] FW-12 Pressure integration and MQTT
 
@@ -526,8 +562,8 @@ time after FW-04.
 
 - **Depends on:** FW-08, FW-11, FW-16
 - **Covers:** FR-DX3, FR-C4, FR-D2 (hydrant expiry)
-- **Work:** Bounded high-rate capture on command, to the storage IF-02 chooses and
-  downloadable over WiFi. Hooks for the commissioning sequence:
+- **Work:** Bounded high-rate capture on command, to the flash `storage` partition and
+  downloadable over WiFi (FR-DX3). Hooks for the commissioning sequence:
   running-current profile, drawdown baseline, decay baseline. The remaining §8.1 topics and
   commands. The guided away sequences are HA's (HA-08).
 - **Done when:** a capture and each commissioning hook run on the bench with sim inputs.
@@ -659,7 +695,7 @@ NUT; WellLink correlation in HA; leak sensors on DI 6–8.
 |---|---|---|---|
 | 0 | BN-00 | Remaining parts | — |
 | 0 | IF-01 | MQTT and interface contract | — |
-| 0 | IF-02 | Service access, SD, OTA | Before panel assembly |
+| 0 | IF-02 | Service access, SD, OTA | Done |
 | 0 | FW-01 | Repo scaffold | — |
 | 1A | FW-02 | Config and NVS | — |
 | 1A | FW-03 | UV and valve interlock | — |
@@ -668,6 +704,8 @@ NUT; WellLink correlation in HA; leak sensors on DI 6–8.
 | 1A | FW-06 | Task integration, sim mode | Bench |
 | 1A | FW-07 | MQTT, Phase 1A subset | Bench |
 | 1A | FW-08 | Local UI | Bench |
+| 1A | FW-19 | OTA and TCP console (gates DP-02) | Bench |
+| 1B | FW-20 | BLE console | Bench |
 | 1A | BN-01 | Bench build and bring-up | Bench |
 | 1A | BN-02 | Relay state through reset | Bench |
 | 1A | BN-03 | Input dropout | Bench |
