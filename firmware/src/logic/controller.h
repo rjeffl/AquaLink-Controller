@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: MIT
+//
+// The logic task's model: interlock, alerts, lamp and the glue between them and the board.
+// Task FW-06. SAFETY-CRITICAL through the interlock it drives.
+//
+// ARDUINO-FREE: builds under env:native (FR-DX4), so the whole valve path, persistence and
+// reboot included, is tested on the host. The FreeRTOS tasks (app/tasks.cpp) only move
+// data in and out of it.
+//
+// - **Inputs.** Debounced DI levels from the `io` task, energized = 1. Until DI 1, DI 2
+//   and DI 5 have each settled once after boot the interlock isn't ticked, and both relays
+//   stay off. After that an input gone invalid (the bus lost for 1 s) reads as its safe
+//   state: no 12 V, not ready, branch dead. So a bus outage past
+//   `valve_fault_debounce_s` latches `valve_branch_fault`: with no inputs, nothing about
+//   the valve can be trusted.
+// - **Pump on/off** is DI 4, the Hawkeye H800 current switch (FR-WP2), until FW-14.
+// - **Modes** persist in an NVS record, "modes", written whenever the interlock's
+//   modesRevision() moves. Commands are rare, so it's written through.
+// - **Alerts at boot:** `unexpected_reset` for a watchdog, panic or brownout reset (FR-A4),
+//   and `config_reset` when the config store reports one (FR-C2).
+// - **No method here clears a latch except panelClear()**, which the ui task calls after
+//   its confirm guard (FR-UI3). Commands pass straight to the interlock, which refuses.
+
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+
+#include "clock/clock.h"
+#include "config/config.h"
+#include "logic/alerts.h"
+#include "logic/interlock.h"
+#include "logic/lamp.h"
+#include "storage/nvs_store.h"
+
+namespace aqualink::controller {
+
+using clock::Now;
+
+// DI positions in the raw and debounced bytes (PRD §6.5). Bit n is IN(n+1).
+inline constexpr uint8_t kDiV12      = 1u << 0;  // DI 1: 12 V at the valve
+inline constexpr uint8_t kDiNotReady = 1u << 1;  // DI 2: Viqua NC closed = not ready
+inline constexpr uint8_t kDiMains    = 1u << 2;  // DI 3: mains present
+inline constexpr uint8_t kDiPump     = 1u << 3;  // DI 4: Hawkeye H800, pump current
+inline constexpr uint8_t kDiBranch   = 1u << 4;  // DI 5: valve branch live
+inline constexpr uint8_t kDiInterlock = kDiV12 | kDiNotReady | kDiBranch;
+
+enum class BootReason : uint8_t { PowerOn, Watchdog, Panic, Brownout, Software, Other };
+const char* wire(BootReason r);  // contract §3.1 `device.boot_reason`
+
+struct DiFrame {
+  uint8_t levels;  // debounced, energized = 1
+  uint8_t valid;   // settled inputs
+};
+
+// What the ui and comms tasks read, copied out once per logic tick.
+struct Snapshot {
+  uint32_t              mono_s;
+  int64_t               unix_s;
+  bool                  started;      // the interlock has had its first valid inputs
+  interlock::UvView     uv;
+  interlock::ValveView  valve;
+  lamp::View            lamp;
+  int8_t                pump_on;        // 1, 0, or -1 for null (DI 4 invalid or branch lost)
+  int8_t                mains;          // 1, 0, or -1 (DI 3 invalid)
+  alerts::Rollup        rollup;
+  char                  rollup_reason[96];
+  uint32_t              notify_seq;
+  bool                  any_latch;
+  bool                  shutdown_held;
+  config::ControlMode   control_mode;
+  BootReason            boot_reason;
+  uint8_t               di_levels;
+  uint8_t               di_valid;
+};
+
+class Controller {
+ public:
+  static constexpr const char* kModesKey = "modes";
+
+  Controller(config::Config& cfg, storage::Backend& backend, alerts::AlertRegistry& alerts);
+
+  // Boot: loads the latches (through the interlock), the persisted modes and the lamp
+  // record, and raises the boot alerts. Both relays off.
+  void begin(BootReason reason, const storage::LoadReport& cfg_report, Now now);
+
+  // One logic tick with the latest debounced inputs.
+  void tick(const DiFrame& di, Now now);
+
+  interlock::Outputs outputs() const;
+
+  // --- commands (contract §4.1, §4.2, §4.4). None clears a latch. ---
+  interlock::CmdResult uvCommand(interlock::UvCmd cmd, Now now);
+  interlock::CmdResult valveCommand(interlock::ValveCmd cmd, Now now);
+  bool                 lampReplaced(Now now);
+  alerts::AckResult    ack(alerts::AlertId id, alerts::AckSource src, Now now);
+  size_t               ackAllInfo(alerts::AckSource src, Now now);
+  // Local setting: panel or serial console only (contract §4.0).
+  void                 setControlMode(config::ControlMode m);
+
+  // --- panel, after the ui task's confirm guard (FR-UI3, FR-UI4) ---
+  void panelClear(Now now);
+  void panelShutdown(Now now);
+  void panelEnable(Now now);
+
+  // Before an OTA reboot: commits what's pending.
+  bool flush(Now now);
+
+  Snapshot snapshot(Now now) const;
+
+  const interlock::Interlock& interlock() const { return ilk_; }
+  uint32_t modesWrites() const { return modes_writes_; }
+
+ private:
+  interlock::Inputs mapInputs(const DiFrame& di) const;
+  void              persistModes();
+  interlock::PersistedModes loadModes();
+
+  config::Config&        cfg_;
+  storage::Backend&      be_;
+  alerts::AlertRegistry& alerts_;
+  storage::LatchStore    latches_;
+  interlock::Interlock   ilk_;
+  lamp::Lamp             lamp_;
+
+  BootReason boot_reason_  = BootReason::PowerOn;
+  bool       started_      = false;
+  DiFrame    di_{0, 0};
+  uint32_t   saved_modes_rev_ = 0;
+  uint32_t   modes_writes_    = 0;
+};
+
+}  // namespace aqualink::controller

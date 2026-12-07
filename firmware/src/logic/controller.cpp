@@ -1,0 +1,211 @@
+// SPDX-License-Identifier: MIT
+//
+// The logic task's model. Task FW-06. Arduino-free.
+//
+// "modes" layout: magic "AQMD" | version u8 | uv mode u8 | valve mode u8 | CRC-32 u32 over
+// everything before it. An unreadable record boots both modes at their defaults (UV off,
+// valve closed), which only ever means less water, never more.
+
+#include "logic/controller.h"
+
+#include <cstdio>
+#include <cstring>
+
+#include "log/log.h"
+
+namespace aqualink::controller {
+
+namespace {
+
+constexpr const char* kTag = "ctl";
+
+constexpr uint8_t kMagic[4]    = {'A', 'Q', 'M', 'D'};
+constexpr uint8_t kVersion     = 1;
+constexpr size_t  kModesLen    = 4 + 1 + 1 + 1 + 4;
+
+void put32(uint8_t* p, uint32_t v) {
+  for (int i = 0; i < 4; ++i) p[i] = static_cast<uint8_t>(v >> (8 * i));
+}
+uint32_t get32(const uint8_t* p) {
+  uint32_t v = 0;
+  for (int i = 3; i >= 0; --i) v = (v << 8) | p[i];
+  return v;
+}
+
+}  // namespace
+
+const char* wire(BootReason r) {
+  switch (r) {
+    case BootReason::PowerOn:  return "power_on";
+    case BootReason::Watchdog: return "watchdog";
+    case BootReason::Panic:    return "panic";
+    case BootReason::Brownout: return "brownout";
+    case BootReason::Software: return "software";
+    case BootReason::Other:    return "other";
+  }
+  return "other";
+}
+
+Controller::Controller(config::Config& cfg, storage::Backend& backend,
+                       alerts::AlertRegistry& alerts)
+    : cfg_(cfg),
+      be_(backend),
+      alerts_(alerts),
+      latches_(backend),
+      ilk_(cfg, latches_, alerts),
+      lamp_(cfg, backend, alerts) {}
+
+interlock::PersistedModes Controller::loadModes() {
+  interlock::PersistedModes m;
+  uint8_t buf[kModesLen];
+  size_t  len = 0;
+  if (!be_.read(kModesKey, buf, sizeof buf, &len)) {
+    if (len != 0) LOG_E(kTag, "modes record unreadable len=%u", static_cast<unsigned>(len));
+    return m;
+  }
+  if (len != kModesLen || std::memcmp(buf, kMagic, 4) != 0 || buf[4] != kVersion ||
+      get32(buf + kModesLen - 4) != storage::crc32(buf, kModesLen - 4) ||
+      buf[5] > static_cast<uint8_t>(interlock::UvMode::Auto) ||
+      buf[6] > static_cast<uint8_t>(interlock::ValveMode::Auto)) {
+    LOG_E(kTag, "modes record corrupt: defaults");
+    return m;
+  }
+  m.uv    = static_cast<interlock::UvMode>(buf[5]);
+  m.valve = static_cast<interlock::ValveMode>(buf[6]);
+  return m;
+}
+
+void Controller::persistModes() {
+  const interlock::PersistedModes m = ilk_.persistedModes();
+  uint8_t buf[kModesLen];
+  std::memcpy(buf, kMagic, 4);
+  buf[4] = kVersion;
+  buf[5] = static_cast<uint8_t>(m.uv);
+  buf[6] = static_cast<uint8_t>(m.valve);
+  put32(buf + kModesLen - 4, storage::crc32(buf, kModesLen - 4));
+  if (be_.write(kModesKey, buf, sizeof buf)) {
+    saved_modes_rev_ = ilk_.modesRevision();
+    ++modes_writes_;
+    LOG_I(kTag, "modes saved uv=%s valve=%s", interlock::wire(m.uv), interlock::wire(m.valve));
+  } else {
+    LOG_E(kTag, "modes write failed");  // retried on the next tick
+  }
+}
+
+void Controller::begin(BootReason reason, const storage::LoadReport& cfg_report, Now now) {
+  boot_reason_ = reason;
+  started_     = false;
+  di_          = DiFrame{0, 0};
+
+  const interlock::PersistedModes stored = loadModes();
+  ilk_.begin(stored, now);
+  // begin() may change the modes (manual control, contract §4.0): store what's in force.
+  saved_modes_rev_ = ilk_.modesRevision();
+  const interlock::PersistedModes in_force = ilk_.persistedModes();
+  if (stored.uv != in_force.uv || stored.valve != in_force.valve) persistModes();
+
+  lamp_.begin(now);
+
+  if (reason == BootReason::Watchdog || reason == BootReason::Panic ||
+      reason == BootReason::Brownout) {
+    char msg[alerts::kReasonCap];
+    std::snprintf(msg, sizeof msg, "Boot reason %s", wire(reason));
+    alerts_.raise(alerts::AlertId::UnexpectedReset, alerts::Severity::Warning, msg, now);
+  }
+  if (cfg_report.warn) {
+    alerts_.raise(alerts::AlertId::ConfigReset, alerts::Severity::Warning, cfg_report.reason,
+                  now);
+  }
+  LOG_I(kTag, "begin boot=%s control=%s latched=%d", wire(reason),
+        config::wire(cfg_.controlMode()), ilk_.anyLatch());
+}
+
+interlock::Inputs Controller::mapInputs(const DiFrame& di) const {
+  // An invalid input reads as its safe state (see the header).
+  auto on = [&](uint8_t bit) { return (di.valid & bit) && (di.levels & bit); };
+  interlock::Inputs in{};
+  in.v12       = on(kDiV12);
+  in.not_ready = !(di.valid & kDiNotReady) || (di.levels & kDiNotReady);
+  in.branch    = on(kDiBranch);
+  in.mains_loss = false;  // FR-PW4 is Phase 2
+  return in;
+}
+
+void Controller::tick(const DiFrame& di, Now now) {
+  di_ = di;
+  if (!started_) {
+    if ((di.valid & kDiInterlock) != kDiInterlock) return;  // relays stay off
+    started_ = true;
+    LOG_I(kTag, "inputs settled levels=0x%02x", di.levels);
+  }
+  ilk_.tick(mapInputs(di), now);
+  lamp_.tick(ilk_.outputs().uv_power, now);
+  if (ilk_.modesRevision() != saved_modes_rev_) persistModes();
+}
+
+interlock::Outputs Controller::outputs() const {
+  if (!started_) return interlock::Outputs{false, false};
+  return ilk_.outputs();
+}
+
+interlock::CmdResult Controller::uvCommand(interlock::UvCmd cmd, Now now) {
+  return ilk_.uvCommand(cmd, now);
+}
+
+interlock::CmdResult Controller::valveCommand(interlock::ValveCmd cmd, Now now) {
+  return ilk_.valveCommand(cmd, now);
+}
+
+bool Controller::lampReplaced(Now now) { return lamp_.replaced(now); }
+
+alerts::AckResult Controller::ack(alerts::AlertId id, alerts::AckSource src, Now now) {
+  return alerts_.ack(id, src, now);
+}
+
+size_t Controller::ackAllInfo(alerts::AckSource src, Now now) {
+  return alerts_.ackAllInfo(src, now);
+}
+
+void Controller::setControlMode(config::ControlMode m) {
+  if (cfg_.controlMode() == m) return;
+  cfg_.setControlMode(m);
+  LOG_I(kTag, "control_mode=%s", config::wire(m));
+}
+
+void Controller::panelClear(Now now) { ilk_.panelClear(now); }
+void Controller::panelShutdown(Now now) { ilk_.panelShutdown(now); }
+void Controller::panelEnable(Now now) { ilk_.panelEnable(now); }
+
+bool Controller::flush(Now now) {
+  bool ok = lamp_.flush(now);
+  if (ilk_.modesRevision() != saved_modes_rev_) {
+    persistModes();
+    ok = ok && ilk_.modesRevision() == saved_modes_rev_;
+  }
+  return ok;
+}
+
+Snapshot Controller::snapshot(Now now) const {
+  Snapshot s{};
+  s.mono_s        = now.mono_s;
+  s.unix_s        = now.unix_s;
+  s.started       = started_;
+  s.uv            = ilk_.uvView(now);
+  s.valve         = ilk_.valveView(now);
+  s.lamp          = lamp_.view(now);
+  const bool branch = (di_.valid & kDiBranch) && (di_.levels & kDiBranch);
+  s.pump_on       = !(di_.valid & kDiPump) || !branch ? -1 : (di_.levels & kDiPump) ? 1 : 0;
+  s.mains         = !(di_.valid & kDiMains) ? -1 : (di_.levels & kDiMains) ? 1 : 0;
+  s.rollup        = alerts_.rollup();
+  alerts_.rollupReason(s.rollup_reason, sizeof s.rollup_reason);
+  s.notify_seq    = alerts_.notifySeq();
+  s.any_latch     = ilk_.anyLatch();
+  s.shutdown_held = ilk_.shutdownHeld();
+  s.control_mode  = cfg_.controlMode();
+  s.boot_reason   = boot_reason_;
+  s.di_levels     = di_.levels;
+  s.di_valid      = di_.valid;
+  return s;
+}
+
+}  // namespace aqualink::controller
