@@ -1,0 +1,10 @@
+# Keeps the GitHub Actions in .github/workflows/ current. PlatformIO libraries are pinned
+# by hand in firmware/platformio.ini (PRD §4.5); Dependabot doesn't support PlatformIO.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: ci
