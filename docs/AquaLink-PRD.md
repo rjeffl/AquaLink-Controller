@@ -1,8 +1,8 @@
 # AquaLink — Water System Controller PRD
 
-**Version:** 0.6
+**Version:** 0.7
 **Date:** 2026-12-06
-**Supersedes:** v0.5 (2026-12-06). Earlier versions are in [`archive/`](./archive/) and git history
+**Supersedes:** v0.6 (2026-12-06). Earlier versions are in [`archive/`](./archive/) and git history
 **Status:** Draft for review
 **Review record:** [`archive/AquaLink-PRD-v0.2-review.md`](./archive/AquaLink-PRD-v0.2-review.md)
 **Hardware selection:** [`Hardware-selection-v0.4.md`](./Hardware-selection-v0.4.md),
@@ -10,7 +10,18 @@
 **Panel schematic:** KiCad project `AquaLink` (kept outside this repo; reference designators
 below are not used in this document)
 **Implementation plan:** [`Implementation-plan.md`](./Implementation-plan.md)
+**MQTT and interface contract:** [`mqtt-contract.md`](./mqtt-contract.md)
 
+> **Changes from v0.6.** The MQTT contract (IF-01) is written, and §8.1 follows it.
+> - **Discovery goes to `homeassistant/device/<device_id>/config`**, one device-based
+>   message. HA reads Discovery only under its own prefix, so v0.6's `config/...` under the
+>   AquaLink base would never have been found.
+> - **New topics:** `event/command` reports every command's result (FR-A5), `state/config`
+>   shows the runtime configuration (FR-C1), and `diag/raw` is FR-DX2's gated topic.
+> - **`cmd/away` is a retained JSON message that HA republishes every 10 minutes.** It's stale
+>   after 30 minutes or while HA is offline (FR-HA2).
+> - **`device_id` is a configured name**, default `aqualink`, not derived from the MAC.
+>
 > **Changes from v0.5.** Phasing puts the valve first (D28).
 > - **Phase 1 splits in two.** Phase 1A moves the valve, Viqua control and the Hawkeye H800
 >   pump switch to AquaLink, and removes the Zen17, the Z-Wave switch and the Mimo2+
@@ -651,7 +662,9 @@ be acknowledged from HA.
 AquaLink and other consumers. Indigo plays no part and is being retired.
 
 **FR-HA2.** If home/away state is stale or unavailable, firmware assumes **home** — the
-conservative default, since it enables only passive monitoring.
+conservative default, since it enables only passive monitoring. HA republishes the state
+every 10 minutes. It's stale when nothing has arrived for 30 minutes (configurable) or when
+`homeassistant/status` is `offline` (contract §4.3).
 
 **FR-HA3. Away shutdown is guided, not automatic.** For away periods over 24 hours the established
 practice is a full manual shutdown. AquaLink supports this with a guided sequence: close the
@@ -1042,7 +1055,9 @@ elapsed time independently of wall clock so an NTP step cannot corrupt totals.
 
 ### 8.1 Topics
 
-Base: `aqualink/<device_id>/`
+Base: `aqualink/<device_id>/`. `device_id` is a configured name, default `aqualink`.
+Payload fields, units, cadence, command validation and the Discovery entity list are in the
+[MQTT contract](./mqtt-contract.md), which is authoritative for the wire format.
 
 | Topic | Direction | Content |
 |---|---|---|
@@ -1054,15 +1069,19 @@ Base: `aqualink/<device_id>/`
 | `state/power` | pub | mains present, ride-through history, enclosure temp, supply voltage |
 | `state/anomaly` | pub | unmetered draw, decay rate, low-pressure warning, Droplet freshness |
 | `state/health` | pub, retained | roll-up, active alerts, reasons |
+| `state/config` | pub | Current runtime configuration (FR-C1) |
+| `event/command` | pub | Result of each inbound command: accepted, deferred, rejected (FR-A5) |
+| `diag/raw` | pub | Raw diagnostics, only while enabled (FR-DX2) |
 | `cmd/uv` | sub | `on` / `off` / `auto` |
 | `cmd/valve` | sub | `auto` / `closed` / `open_request` |
 | `cmd/hydrant` | sub | `on` / `off` — expires per FR-D2 |
-| `cmd/away` | sub | Home/away state published by HA (FR-HA1) |
-| `cmd/service` | sub | `lamp_replaced`, `filter_replaced`, `ack_info_alerts`, `reset_baseline` |
+| `cmd/away` | sub, retained | Home/away state published by HA (FR-HA1), republished every 10 min |
+| `cmd/service` | sub | `ack` (one informational alert), `ack_info_alerts`, `lamp_replaced`, `filter_replaced`, `reset_baseline` |
 | `cmd/config` | sub | Validated runtime configuration |
-| `config/...` | pub, retained | HA Discovery payloads |
+| `homeassistant/device/<device_id>/config` | pub, retained | HA device Discovery, outside the base |
 
-**External subscriptions:** `droplet-49B0/state` and `droplet-49B0/health` (FR-FL1). These
+**External subscriptions:** `homeassistant/status`, for HA restarts and FR-HA2, and
+`droplet-49B0/state` and `droplet-49B0/health` (FR-FL1). These
 replace v0.2's `sub/flow`, which HA would have had to republish.
 
 Payloads are JSON; Discovery uses a single device entry so all entities group under one HA device.

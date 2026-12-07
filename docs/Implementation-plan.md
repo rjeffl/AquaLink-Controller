@@ -1,7 +1,7 @@
 # AquaLink — Implementation plan
 
 **Date:** 2026-12-06
-**Implements:** [PRD v0.6](./AquaLink-PRD.md)
+**Implements:** [PRD v0.7](./AquaLink-PRD.md)
 **Status:** Active. Tick each task's checkbox when it's done
 
 This plan breaks the PRD into tasks that each fit one working session. A session ends in
@@ -117,7 +117,7 @@ FW-11, FW-12) can be written in parallel and must not delay Phase 1A.
   pressure on the bench.
 - **Done when:** the CCT40 variant is confirmed and the spare MIPAN is in hand.
 
-### [ ] IF-01 MQTT and module interface contract
+### [x] IF-01 MQTT and module interface contract
 
 - **Depends on:** nothing
 - **Covers:** §8.1, §8.2, FR-M1 to FR-M4, FR-D6, FR-D7
@@ -128,6 +128,9 @@ FW-11, FW-12) can be written in parallel and must not delay Phase 1A.
   `state/valve`, `state/health`, `cmd/uv`, `cmd/valve`, `cmd/away`), so FW-07 and HA-01 can
   ship that subset first.
 - **Done when:** the contract covers every topic in §8.1 and marks the Phase 1A subset.
+- **Result:** [`mqtt-contract.md`](./mqtt-contract.md). Phase 1A also takes `state/pump`
+  (`running` from DI 4), `cmd/service` (`ack`, `ack_info_alerts`, `lamp_replaced`) and
+  `event/command`. The alert interface for FW-03 and FW-04 is sketched in contract §5.5.
 
 ### [ ] FW-01 Repo scaffold and GateLink board layer
 

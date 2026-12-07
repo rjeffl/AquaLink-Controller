@@ -1,0 +1,739 @@
+# AquaLink — MQTT and module interface contract
+
+**Task:** IF-01
+**Implements:** [PRD v0.7](./AquaLink-PRD.md) §8.1, §8.2, FR-M1 to FR-M4, FR-D6, FR-D7
+**Consumers:** FW-04 (alert registry), FW-03 (interlock, through the alert interface),
+FW-07 and later comms tasks, HA-01 and later HA tasks
+**Status:** Draft for review
+
+This document is the wire format between AquaLink firmware and Home Assistant, and the alert
+interface between firmware modules. The PRD says *what* each topic carries; this document
+says *exactly how*. Where the two disagree, fix the PRD.
+
+**Phase tags.** Every topic, field, command, alert and entity carries the phase that first
+needs it: **1A**, **1B**, **2** or **3**. FW-07 and HA-01 build the 1A rows only. Later
+phases add rows without changing 1A rows.
+
+---
+
+## 1. Conventions
+
+### 1.1 Topics and device ID
+
+- **Base:** `aqualink/<device_id>/`. Every topic below is relative to it unless it starts
+  with `homeassistant/` or `droplet-`.
+- **`device_id`** is a configured string in NVS, default `aqualink`, matching
+  `^[a-z0-9_-]{1,32}$`. It isn't derived from the MAC, so a replacement StamPLC keeps every
+  topic and entity. The installed unit uses the default unless a second unit ever exists.
+- Topic names are lowercase snake_case.
+
+### 1.2 Payloads
+
+- **Availability** (`status`) is a bare string: `online` or `offline`.
+- **Single-value commands** (`cmd/uv`, `cmd/valve`, `cmd/hydrant`) are bare lowercase
+  strings, so HA switch, select and button entities send them without templates.
+- **Everything else is a JSON object**, UTF-8, at most 1024 bytes for state and 512 bytes
+  for commands (`cmd/config`: 1024).
+- **Every state and event payload** carries:
+
+  | Field | Type | Meaning |
+  |---|---|---|
+  | `ts` | string or `null` | Wall-clock time of the payload, ISO 8601 UTC with `Z`, second resolution. `null` until the RTC or NTP has given a valid time |
+  | `uptime_s` | integer | Monotonic seconds since boot (§7.4). Always present |
+
+- **Unknown or invalid values are `null`**, never omitted and never a sentinel such as
+  `-1`. A field listed for a phase is present in every payload from that phase on.
+- **Booleans** are JSON `true` / `false`. **Enums** are lowercase snake_case strings.
+- **Unknown fields are ignored** by every reader, so new fields never break an old consumer.
+
+### 1.3 Units on the wire
+
+| Quantity | Unit | Field suffix | HA device class (FR-M1) |
+|---|---|---|---|
+| Pressure | psi | `_psi` | `pressure` |
+| Pressure rate | psi/s or psi/min | `_psi_s`, `_psi_min` | — |
+| Current | A | `_a` | `current` |
+| Voltage | V | `_v` | `voltage` |
+| Temperature | °F | `_f` | `temperature` |
+| Duration | s (integer) unless named | `_s`, `_ms`, `_h`, `_d` | `duration` |
+| Flow | gpm | `_gpm` | `volume_flow_rate` |
+
+Firmware publishes no volume. Gallon totals (`water`, `total_increasing`) are HA's
+(FR-FL6, FR-HA5).
+
+### 1.4 QoS, retain and cadence
+
+| Kind | QoS | Retained | Cadence |
+|---|---|---|---|
+| `status` | 1 | yes | On connect (`online`) and as LWT (`offline`) |
+| Discovery | 1 | yes | On connect and on HA birth |
+| `state/health` | 1 | yes | On change and every 60 s |
+| Other `state/*` | 0 | no | On change and every 60 s, except `state/pressure` (FR-P8) |
+| `event/*` | 1 | no | When the event happens |
+| `cmd/*` (inbound) | 1 | per command | — |
+
+- **HA birth.** Firmware subscribes to `homeassistant/status`. When it reads `online`, it
+  republishes Discovery and every `state/*` topic within 5 s. That replaces retaining the
+  state topics after an HA restart.
+- **"On change"** means any field other than `ts` and `uptime_s` changed, subject to the
+  deadbands listed per topic. Publishing is throttled to at most 2 messages per second per
+  topic, and a newer value replaces one still waiting.
+- **The network never blocks `logic`** (§7.2). A publish that can't go out is dropped,
+  except alerts, which FR-A2 buffers to SD and summarizes on reconnect.
+
+---
+
+## 2. Topic summary
+
+| Topic | Dir | Retained | Phase | Content |
+|---|---|---|---|---|
+| `status` | pub, LWT | yes | 1A | `online` / `offline` |
+| `state/uv` | pub | no | 1A | §3.2 |
+| `state/valve` | pub | no | 1A | §3.3 |
+| `state/health` | pub | yes | 1A | §3.1: roll-up, alerts, home/away, device |
+| `state/pump` | pub | no | **1A partial**, 2 | §3.4: `running` from DI 4 in 1A |
+| `state/pressure` | pub | no | 1B | §3.5 |
+| `state/power` | pub | no | 2 | §3.6 |
+| `state/anomaly` | pub | no | 1B partial, 2 | §3.7 |
+| `state/config` | pub | no | 1B | §3.8: current runtime configuration |
+| `event/command` | pub | no | 1A | §3.9: result of every inbound command |
+| `diag/raw` | pub | no | 1B | §3.10: FR-DX2, only while enabled |
+| `cmd/uv` | sub | no | 1A | §4.1 |
+| `cmd/valve` | sub | no | 1A | §4.2 |
+| `cmd/away` | sub | **yes** | 1A | §4.3 |
+| `cmd/service` | sub | no | **1A partial**, 2 | §4.4 |
+| `cmd/hydrant` | sub | no | 2 | §4.5 |
+| `cmd/config` | sub | no | 1B | §4.6 |
+| `homeassistant/device/<device_id>/config` | pub | yes | 1A | §6: HA device Discovery |
+| `homeassistant/status` | sub (external) | — | 1A | HA birth and will |
+| `droplet-49B0/state`, `droplet-49B0/health` | sub (external) | — | 2 | FR-FL1. The prefix is configuration |
+
+**Against IF-01's list.** IF-01 named `status`, `state/uv`, `state/valve`, `state/health`,
+`cmd/uv`, `cmd/valve` and `cmd/away` for Phase 1A. This contract adds three to 1A:
+
+- `state/pump`, `running` only: Phase 1A reports pump on/off from DI 4 (§12, FW-06, HA-01).
+- `cmd/service`, `ack`, `ack_info_alerts` and `lamp_replaced` only: FR-D7 needs a remote
+  ack for informational alerts, and lamp hours (FR-UV5) start counting in 1A.
+- `event/command`: FR-A5 rejections are otherwise visible only on the serial log.
+
+---
+
+## 3. Published topics
+
+### 3.1 `state/health` — 1A, retained
+
+The roll-up HA notifies from (FR-D6), the active alert list (FR-D7), home/away as firmware
+sees it, and device facts.
+
+```json
+{
+  "ts": "2026-12-06T14:03:12Z",
+  "uptime_s": 86412,
+  "rollup": "fault",
+  "reason": "UV fault latched: not ready 300 s after warm-up. Clear at the panel",
+  "alerts": [
+    {
+      "id": "uv_fault",
+      "class": "safety",
+      "severity": "alarm",
+      "active": true,
+      "acked": false,
+      "log_only": false,
+      "raised_ts": "2026-12-06T02:11:40Z",
+      "raised_uptime_s": 43520,
+      "last_ts": "2026-12-06T02:11:40Z",
+      "count": 1,
+      "reason": "Not ready 300 s after warm-up"
+    }
+  ],
+  "alert_count": 1,
+  "away": {"reported": "away", "effective": "home", "age_s": 2140, "ha_online": true},
+  "device": {
+    "fw": "0.1.0+g1a2b3c4",
+    "config_schema": 1,
+    "boot_reason": "watchdog",
+    "wifi_rssi": -61,
+    "ip": "192.168.2.80"
+  }
+}
+```
+
+| Field | Type | Phase | Meaning |
+|---|---|---|---|
+| `rollup` | `ok` \| `attention` \| `fault` | 1A | §5.3 |
+| `reason` | string | 1A | One line for a notification: the reason of the alert that sets the roll-up, plus the action when there is one. `"OK"` when `rollup` is `ok` |
+| `alerts` | array of alert records | 1A | Every record still listed (§5.2), most severe first, then newest first. At most 16; `alert_count` is the true count |
+| `alert_count` | integer | 1A | Listed records, including any beyond 16 |
+| `away.reported` | `home` \| `away` \| `null` | 1A | Last `cmd/away` value received, `null` if none since boot |
+| `away.effective` | `home` \| `away` | 1A | What firmware acts on after the staleness rule (§4.3) |
+| `away.age_s` | integer or `null` | 1A | Seconds since the last `cmd/away` message |
+| `away.ha_online` | boolean or `null` | 1A | Last `homeassistant/status`, `null` if none since connect |
+| `device.fw` | string | 1A | Firmware version and git hash |
+| `device.config_schema` | integer | 1A | FR-C2 schema version |
+| `device.boot_reason` | `power_on` \| `watchdog` \| `panic` \| `brownout` \| `software` \| `other` | 1A | ESP reset reason, simplified |
+| `device.wifi_rssi` | integer dBm | 1A | |
+| `device.ip` | string | 1A | |
+
+### 3.2 `state/uv` — 1A
+
+| Field | Type | Phase | Meaning |
+|---|---|---|---|
+| `mode` | `auto` \| `off` | 1A | Commanded mode, persisted (§4.1) |
+| `state` | `off` \| `warming` \| `ready` \| `fault` | 1A | Interlock UV state. `fault` while either UV latch is set |
+| `power` | boolean | 1A | AC module relay energized |
+| `ready` | boolean or `null` | 1A | Debounced DI 2, inverted: `true` = Viqua reports ready. `null` while the valve branch is lost (FR-V8), when DI 2 means nothing |
+| `warmup_remaining_s` | integer or `null` | 1A | Seconds left of the FR-UV3 timeout while `warming`, else `null` |
+| `pending` | `on` \| `off` \| `null` | 1A | A change held by FR-UV4 minimum on- or off-time |
+| `pending_s` | integer or `null` | 1A | Seconds until `pending` takes effect |
+| `off_reason` | `command` \| `ups_shed` \| `panel_shutdown` \| `away_shutdown` \| `null` | 1A | Why power is off. `null` while on |
+| `fault_latched` | boolean | 1A | FR-UV6 latch, including the FR-UV3 timeout |
+| `sense_fault_latched` | boolean | 1A | FR-UV8 latch |
+| `lamp_h` | number, 0.1 h | 1A | Lamp hours since the last `lamp_replaced` (FR-UV5) |
+| `lamp_d` | integer | 1A | Days since the last `lamp_replaced` |
+| `lamp_status` | `ok` \| `warning` \| `alarm` | 1A | Against the 11- and 12-month limits |
+
+Deadband: `lamp_h` changes alone don't trigger a publish; the heartbeat carries them.
+
+### 3.3 `state/valve` — 1A
+
+| Field | Type | Phase | Meaning |
+|---|---|---|---|
+| `mode` | `auto` \| `closed` | 1A | Commanded mode, persisted (§4.2) |
+| `state` | `open` \| `closed` \| `opening` \| `closing` \| `fault` | 1A | FR-V3. `fault` while a valve latch is set |
+| `relay` | boolean | 1A | Relay 1 energized |
+| `v12` | boolean or `null` | 1A | Debounced DI 1: 12 V at the valve |
+| `branch` | boolean | 1A | Debounced DI 5: valve branch live after the fuse |
+| `closed_reason` | `boot` \| `command` \| `uv_not_ready` \| `uv_fault` \| `valve_fault` \| `branch_lost` \| `ups_shed` \| `panel_shutdown` \| `away_shutdown` \| `null` | 1A | Why firmware holds the valve closed. `null` while open or opening. With several, the first in this list order |
+| `dwell_s` | integer or `null` | 1A | Seconds until FR-V6 allows the next transition |
+| `circuit_fault_latched` | boolean | 1A | FR-V7 latch |
+| `branch_fault_latched` | boolean | 1A | FR-V8 latch |
+
+### 3.4 `state/pump` — 1A partial, 2
+
+| Field | Type | Phase | Meaning |
+|---|---|---|---|
+| `running` | boolean or `null` | 1A | Pump on. From DI 4 in 1A; from AI4 once `source` is `ct` |
+| `source` | `di4` \| `ct` | 1A | What `running` comes from |
+| `legacy_switch` | boolean or `null` | 1A | Debounced DI 4, kept through commissioning for cross-checks (FR-WP2) |
+| `current_a` | number, 0.01 A, or `null` | 2 | AI4. `null` while `ct_valid` is false |
+| `ct_valid` | boolean | 2 | FR-WP11 |
+| `cycles_today` | integer | 2 | FR-WP6, local midnight |
+| `cycles_per_h` | number | 2 | Rolling hour |
+| `run_h_total` | number, 0.01 h | 2 | Monotonic total |
+| `starts_total` | integer | 2 | Monotonic total |
+| `mean_cycle_s` | integer or `null` | 2 | |
+| `duty_pct` | number | 2 | Rolling 24 h |
+| `last_cycle` | object or `null` | 2 | FR-WP5: `start_ts`, `run_s`, `mean_a`, `peak_a`, `p1_start_psi`, `p1_end_psi`, `rise_psi_s` |
+| `last_start` | object or `null` | 2 | FR-WP3: `peak_a`, `peak_clipped` (boolean), `duration_ms`, `surges` (integer), `baseline_ms` (learned, or `null` while learning) |
+
+Deadband for `current_a`: 0.2 A.
+
+### 3.5 `state/pressure` — 1B
+
+Published per FR-P8: 1 Hz while a draw is in progress, otherwise on change with a 0.5 psi
+deadband and the 60 s heartbeat.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `p1`, `p2` | object | One per channel: `psi` (instantaneous), `mean_psi`, `min_psi`, `max_psi`, `slope_psi_s` (FR-P5 window), `valid` (boolean, FR-P4), `fault` (`open_or_short_low` \| `short_high` \| `rail` \| `modbus` \| `null`). Numbers are `null` while `valid` is false |
+| `dp_psi` | number or `null` | ΔP = P1 − P2, offset applied (FR-P6, FR-P7) |
+| `dp_mean_psi` | number or `null` | Rolling mean of `dp_psi` |
+| `dp_offset_psi` | number or `null` | Current auto-zero offset (FR-P7) |
+| `rail_v` | number, 0.001 V, or `null` | AI3 |
+| `stable` | boolean | Pressures stable per FR-P7 |
+| `interval` | object or `null` | FR-FC1 and FR-FC2, for the last completed Droplet interval: `seq` (integer, increments per Droplet `state` message), `end_ts`, `dur_s`, `flow_gpm` (derived, FR-FL3), `dp_mean_psi`, `qualifying` (boolean). HA deduplicates on `seq` |
+
+Phase 2 fills `interval`. In 1B it's `null`.
+
+### 3.6 `state/power` — 2
+
+| Field | Type | Meaning |
+|---|---|---|
+| `mains` | boolean or `null` | Debounced DI 3 |
+| `mains_absent_s` | integer or `null` | Seconds since mains dropped, `null` while present |
+| `shed` | boolean | FR-PW4 shed in force |
+| `last_ride_through_s` | integer or `null` | FR-PW6: duration of the last ride-through |
+| `last_ride_through_end` | `restored` \| `shed` \| `null` | How it ended |
+| `ride_throughs` | integer | Count since commissioning. HA keeps the trend |
+| `enclosure_f` | number, 0.1 °F | LM75 |
+| `vin_v` | number, 0.01 V | INA226 bus voltage (FR-PW7) |
+
+### 3.7 `state/anomaly` — 1B partial, 2
+
+| Field | Type | Phase | Meaning |
+|---|---|---|---|
+| `low_pressure` | `ok` \| `warning` \| `alarm` \| `tripped` \| `null` | 1B | FR-P9. `null` while P1 is invalid |
+| `unmetered_draw` | boolean or `null` | 2 | FR-D1. `null` while Droplet is stale |
+| `unmetered_draw_s` | integer or `null` | 2 | How long it's been true |
+| `hydrant` | boolean | 2 | FR-D2 toggle in force |
+| `hydrant_expires_s` | integer or `null` | 2 | Seconds until it auto-expires |
+| `decay_psi_min` | number or `null` | 2 | FR-D4 passive decay rate while its conditions hold |
+| `away_decay` | object or `null` | 2 | FR-D5, last away test: `start_ts`, `dur_s`, `drop_psi`, `rate_psi_min`, `baseline_psi_min`, `exceeded` (boolean) |
+| `droplet` | object | 2 | FR-FL5: `fresh` (boolean), `state_age_s`, `health_age_s` (integers or `null`), `flow_gpm` (derived, deadband applied, or `null`) |
+
+### 3.8 `state/config` — 1B
+
+The runtime configuration (FR-C1): `{"ts", "uptime_s", "schema": 1, "values": {<key>: <value>, ...}}`
+with every key from §4.6. Published on connect, on HA birth, and after every accepted
+`cmd/config`. HA number entities read their state from it.
+
+### 3.9 `event/command` — 1A
+
+One message per inbound command on any `cmd/*` topic, after it's validated.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `topic` | string | Relative topic, such as `cmd/valve` |
+| `payload` | string | The payload as received, cut to 64 bytes |
+| `result` | `accepted` \| `deferred` \| `rejected` \| `ignored` | `deferred`: valid and stored, but a timer or interlock holds the effect. `ignored`: valid and already in force |
+| `reason` | string or `null` | One of the codes in §4.7, then free text |
+
+`cmd/away` heartbeats that don't change the value are `ignored` and **not** published, so
+this topic carries no 10-minute noise.
+
+### 3.10 `diag/raw` — 1B
+
+FR-DX2. Published at 1 Hz only while the `diag_raw` config key is true; it reverts to false
+at reboot. Fields: `regs` (array of 8 raw register values), `volts` (8 numbers),
+`ratio_p1`, `ratio_p2`, `sample_age_ms`, `modbus_errors`. Not part of Discovery.
+
+---
+
+## 4. Commands
+
+### 4.1 `cmd/uv` — 1A
+
+| Payload | Effect |
+|---|---|
+| `auto` | UV is under firmware control: on, except while a UPS shed, panel shutdown or away shutdown holds it off. Persisted |
+| `on` | Same as `auto` in v1 |
+| `off` | Hold UV off until the next `auto`/`on` or a panel enable. Persisted |
+
+- A change inside the FR-UV4 minimum on- or off-time is `deferred` and applied when the
+  timer expires. A later command replaces a deferred one.
+- `on`/`auto` while a UV latch is set is accepted. UV may run; the valve stays closed until
+  the panel clears the latch.
+- **Why `on` equals `auto`.** §8.1 lists both. The PRD defines no case where firmware turns
+  UV off that a manual "on" should override, and a manual "on" must not override UPS shed.
+  If a distinct meaning is wanted later, it's a PRD change first.
+
+### 4.2 `cmd/valve` — 1A
+
+| Payload | Mode set | Effect |
+|---|---|---|
+| `auto` | `auto` | Open whenever the interlock allows: UV ready, no latch, no shed or shutdown, dwell elapsed. Persisted |
+| `closed` | `closed` | Close and stay closed (FR-V5 `force_closed`). Persisted |
+| `open_request` | `auto` | As `auto`, but answer now: `accepted` if the valve can open within its dwell, else `rejected` with the blocking reason (`interlock: uv_not_ready`, `interlock: uv_fault`, ...). A rejected request leaves the mode unchanged |
+
+- There's no `open` or force-open payload (FR-V5). The valve opens only through the
+  interlock, and the hardware series contact still governs (R-LEGACY-1).
+- After boot the valve is closed until validation, whatever the persisted mode (FR-V4).
+
+### 4.3 `cmd/away` — 1A, retained
+
+Published by HA (FR-HA1, HA-01).
+
+```json
+{"state": "away"}
+```
+
+- `state` is `home` or `away`. Anything else is `rejected`.
+- **HA publishes it retained, on every change and every 10 minutes**, and on HA start.
+- **Staleness (FR-HA2).** Firmware treats the state as `home` unless all of these hold:
+  a `cmd/away` message has arrived since boot, the last one arrived within the
+  `away_stale_s` limit (default 1800 s), and the last `homeassistant/status` was `online`.
+  The age is measured from receipt on the monotonic clock, not from any payload time.
+- `away` enables only passive behavior (FR-HA2, FR-HA3). It never starts a shutdown.
+
+### 4.4 `cmd/service` — 1A partial, 2
+
+```json
+{"action": "ack", "id": "lamp_age"}
+```
+
+| `action` | Other fields | Phase | Effect |
+|---|---|---|---|
+| `ack` | `id`: alert ID | 1A | Acknowledge one informational alert. `rejected` with `requires_panel` for a safety alert (FR-A6), `rejected` with `unknown_value` for an ID not listed |
+| `ack_info_alerts` | — | 1A | Acknowledge every listed informational alert. Safety alerts are untouched |
+| `lamp_replaced` | — | 1A | Reset lamp hours and days (FR-UV5) |
+| `filter_replaced` | — | 2 | Record a filter change. Firmware resets nothing of its own; it publishes `event/command` so HA resets its counters, and it re-seeds the ΔP offset median (FR-P7) |
+| `reset_baseline` | `target`: `pump_start` \| `pump_current` \| `away_decay` \| `dp_offset` | 2 | Restart learning for that baseline |
+
+**No action clears a safety latch, and none ever will.** That includes any future action.
+The only clear is the panel (FR-UV6, FR-UI3).
+
+### 4.5 `cmd/hydrant` — 2
+
+`on` sets the FR-D2 toggle for `hydrant_expire_s` (default 14400 s). `on` while set restarts
+the timer. `off` clears it.
+
+### 4.6 `cmd/config` — 1B
+
+```json
+{"schema": 1, "values": {"uv_warmup_timeout_s": 360, "valve_dwell_s": 45}}
+```
+
+- `schema` must equal the device's schema version, else `rejected` with `schema_mismatch`.
+- `values` holds one or more keys. **All are validated before any is applied**; one bad key
+  rejects the whole message (FR-A5).
+- Accepted values persist to NVS through FW-02's throttled commit.
+- **No key can disable a latch, a debounce, the interlock or the panel-only clear.** Ranges
+  keep every protective timer inside safe bounds.
+
+| Key | Unit | Default | Range | Phase | Source |
+|---|---|---|---|---|---|
+| `uv_warmup_timeout_s` | s | 300 | 60–900 | 1B | FR-UV3 |
+| `uv_min_on_s` | s | 900 | 0–3600 | 1B | FR-UV4 |
+| `uv_min_off_s` | s | 300 | 60–3600 | 1B | FR-UV4 |
+| `uv_sense_settle_s` | s | 5 | 2–60 | 1B | FR-UV8 |
+| `lamp_warn_d` | d | 335 | 30–730 | 1B | FR-UV5 |
+| `lamp_alarm_d` | d | 365 | 30–730, ≥ `lamp_warn_d` | 1B | FR-UV5 |
+| `valve_travel_s` | s | 15 | 5–60 | 1B | FR-V3 |
+| `valve_dwell_s` | s | 30 | 10–600 | 1B | FR-V6 |
+| `valve_fault_debounce_s` | s | 5 | 2–30 | 1B | FR-V7 |
+| `away_stale_s` | s | 1800 | 900–7200 | 1B | §4.3 |
+| `p_window_s` | s | 10 | 2–60 | 1B | FR-P5 |
+| `p_deadband_psi` | psi | 0.5 | 0.1–5 | 1B | FR-P8 |
+| `p_autozero_dwell_s` | s | 60 | 30–600 | 1B | FR-P7 |
+| `p_autozero_stale_dwell_s` | s | 180 | 60–1800 | 1B | FR-P7 |
+| `p_autozero_n` | count | 20 | 5–100 | 1B | FR-P7 |
+| `lp_warn_psi` | psi | 15 | 11–30, > `lp_alarm_psi` | 1B | FR-P9 |
+| `lp_alarm_psi` | psi | 12 | 10–25 | 1B | FR-P9 |
+| `lp_trip_debounce_s` | s | 60 | 10–600 | 1B | FR-P9 |
+| `diag_raw` | boolean | false | — | 1B | FR-DX2, not persisted |
+| `flow_deadband_gpm` | gpm | 0.05 | 0.01–0.5 | 2 | FR-FL4 |
+| `qualify_min_gpm` | gpm | 1.0 | 0.2–5 | 2 | FR-FC2 |
+| `pump_on_a` / `pump_off_a` | A | set at commissioning | 0.5–20, on > off | 2 | FR-WP2 |
+| `pump_start_window_s` | s | 2 | 1–5 | 2 | FR-WP3 |
+| `pump_start_margin` | × | 2.0 | 1.2–5 | 2 | FR-WP4 |
+| `short_cycle_per_h` | /h | 10 | 2–60 | 2 | FR-WP7 |
+| `short_cycle_min_s` | s | 30 | 5–300 | 2 | FR-WP7 |
+| `dry_run_pct` | % | 60 | 20–95 | 2 | FR-WP8 |
+| `max_run_s` | s | 900 | 120–3600 | 2 | FR-WP8 |
+| `overload_ratio` | × | 1.4 | 1.1–3 | 2 | FR-WP9 |
+| `ct_plaus_rise_psi` | psi | 15 | 5–40 | 2 | FR-WP11 |
+| `ct_plaus_window_s` | s | 300 | 60–1800 | 2 | FR-WP11 |
+| `mains_alert_s` | s | 45 | 20–300 | 2 | FR-PW2 |
+| `shed_delay_s` | s | 45 | 20–300 | 2 | FR-PW4 |
+| `freeze_f` | °F | 40 | 32–60 | 2 | FR-PW7 |
+| `unmetered_debounce_s` | s | 15 | 10–120 | 2 | FR-D1 |
+| `unmetered_alert_s` | s | 1200 | 300–7200 | 2 | FR-D3 |
+| `hydrant_expire_s` | s | 14400 | 900–43200 | 2 | FR-D2 |
+| `decay_rate_psi_min` | psi/min | set at commissioning | 0.1–10 | 2 | FR-D4 |
+| `buzzer` | boolean | false | — | 1B | FR-UI2 |
+
+The PRD sets the defaults; the ranges are this contract's. Keys for calibration constants
+(FR-C3) and the device ID are set from the panel or serial console, not over MQTT.
+
+### 4.7 Validation and rejection codes
+
+Every `cmd/*` message is checked in this order, and the first failure rejects it whole:
+
+| Step | Check | Code on failure |
+|---|---|---|
+| 1 | Size within the §1.2 limit | `too_large` |
+| 2 | Bare-string topics: exact, case-sensitive match to a listed payload. JSON topics: a valid JSON object | `malformed` |
+| 3 | Every required field present and of the right type | `malformed` |
+| 4 | Enum values listed. Unknown JSON fields are ignored, not rejected | `unknown_value` |
+| 5 | Numbers in range, and cross-key rules hold | `out_of_range` |
+| 6 | `cmd/config` schema matches | `schema_mismatch` |
+| 7 | The action isn't forbidden: a safety ack, or an `open_request` the interlock refuses | `requires_panel`, `interlock` |
+
+A rejected command changes nothing and is logged (FR-A5) and reported on `event/command`.
+A command for a later phase's topic or action is `rejected` with `unknown_value` until that
+phase ships.
+
+---
+
+## 5. Alerts
+
+### 5.1 Alert record
+
+Defined once here, used by FW-04's registry, `state/health.alerts`, the display (FR-UI2)
+and HA notifications.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `id` | string | Stable ID from §5.4. Never reused for a different meaning |
+| `class` | `safety` \| `info` | `safety`: cleared only at the panel (FR-D7, FR-A6). `info`: acknowledged from HA or the panel |
+| `severity` | `warning` \| `alarm` | Every safety alert is `alarm` |
+| `active` | boolean | The condition holds now |
+| `acked` | boolean | Acknowledged (info) or cleared at the panel (safety) |
+| `log_only` | boolean | Computed and listed but not notified, and not counted in the roll-up (Phase 2 log-only mode) |
+| `raised_ts` | string or `null` | Wall-clock time of the first raise in this record |
+| `raised_uptime_s` | integer | Monotonic time of that raise. With `boot_reason`, places the event when `raised_ts` is `null` |
+| `last_ts` | string or `null` | Wall-clock time of the latest raise |
+| `count` | integer | Raises folded into this record by rate limiting (§5.2) |
+| `reason` | string, ≤ 63 bytes | Human-readable cause with the key value, such as `"P1 11.4 psi, below 12.0"` |
+
+### 5.2 Life cycle
+
+- **Raise.** A module raises an alert by ID when its condition starts. If a record with that
+  ID is already listed, the raise updates `active`, `last_ts`, `count` and `reason`, and
+  doesn't notify again (FR-D7 rate limit). A severity rise (warning to alarm) does notify.
+- **Resolve.** The module reports when the condition ends. `active` becomes false. The
+  record stays listed: alerts are latched (FR-D7).
+- **Acknowledge (info).** From `cmd/service` or the panel. A record that is acked and no
+  longer active leaves the list. An acked record that is still active stays listed, and
+  doesn't notify again.
+- **Clear (safety).** Only the panel's confirm-guarded clear (FR-UI3). The interlock owns
+  the latch and persists it (FR-UV7, FW-02); the registry mirrors it. A panel clear resets
+  the interlock latch, and the interlock then resolves and acks the alert. If the condition
+  is still present after the clear, the interlock raises it again as a new record.
+- **Reboot.** Safety records are rebuilt at boot from the persisted latches, with `raised_ts`
+  restored. Info records don't survive reboot; a condition still present raises again.
+
+### 5.3 Roll-up (FR-D6)
+
+Ignoring `log_only` records:
+
+- **`fault`** if any listed record is `safety`, or is an `alarm` that is active or unacked.
+- **`attention`** if any listed record is otherwise present (a `warning`, or an acked alarm
+  still active).
+- **`ok`** otherwise.
+
+`reason` comes from the first record in the list order of §3.1. For a safety record it ends
+with `". Clear at the panel"`.
+
+### 5.4 Alert catalog
+
+| ID | Class | Severity | Phase | Source | Raised when |
+|---|---|---|---|---|---|
+| `uv_fault` | safety | alarm | 1A | FR-UV6, FR-UV3 | UV on, warm-up over (or timed out), DI 2 not ready |
+| `uv_sense_fault` | safety | alarm | 1A | FR-UV8 | DI 2 reads ready with UV off past the settle time |
+| `valve_circuit_fault` | safety | alarm | 1A | FR-V7, R-LEGACY-3 | Relay 1 on, UV ready, no 12 V at the valve past the debounce |
+| `valve_branch_fault` | safety | alarm | 1A | FR-V8 | DI 5 dead |
+| `lamp_age` | info | warning → alarm | 1A | FR-UV5 | Lamp days past `lamp_warn_d`, then `lamp_alarm_d` |
+| `unexpected_reset` | info | warning | 1A | FR-A4 | Boot reason is `watchdog`, `panic` or `brownout` |
+| `config_reset` | info | warning | 1A | FR-C2 | Config schema mismatch forced defaults |
+| `pressure_sensor_p1` | info | alarm | 1B | FR-P4 | P1 invalid |
+| `pressure_sensor_p2` | info | warning | 1B | FR-P4 | P2 invalid |
+| `transducer_rail` | info | alarm | 1B | FR-P4 | Rail outside 4.5–5.5 V |
+| `modbus_comm` | info | alarm | 1B | FR-P4, RISK-14 | Waveshare reads failing > 1 s |
+| `low_pressure` | info | warning → alarm | 1B | FR-P9 | P1 below `lp_warn_psi`, then `lp_alarm_psi` |
+| `pressure_switch_tripped` | info | alarm | 1B | FR-P9 | P1 below cutoff, no pump current, past the debounce |
+| `ct_fault` | info | alarm | 2 | FR-WP11 | CT implausible |
+| `pump_start_degraded` | info | warning | 2 → 3 | FR-WP4 | Start duration or surges past the baseline |
+| `pump_short_cycle` | info | warning | 2 → 3 | FR-WP7 | |
+| `pump_dry_run` | info | alarm | 2 → 3 | FR-WP8 | |
+| `pump_overload` | info | alarm | 2 → 3 | FR-WP9 | |
+| `generator_fail` | info | alarm | 2 | FR-PW2 | Mains absent past `mains_alert_s` |
+| `ups_shed` | info | alarm | 2 | FR-PW4 | Shed fired |
+| `enclosure_freeze` | info | alarm | 2 | FR-PW7 | Below `freeze_f` |
+| `unmetered_draw` | info | warning | 2 → 3 | FR-D3 | Escalation conditions |
+| `pressure_decay` | info | warning | 2 → 3 | FR-D4 | |
+| `away_decay` | info | warning | 2 → 3 | FR-D5 | Exceeds the commissioning baseline |
+
+"2 → 3" means log-only in Phase 2 and notified from Phase 3 (§12, RISK-6).
+
+FR-D7 says latched safety faults (§5.4, §5.5) need the panel, so the low-pressure alarm is
+`info`: HA can acknowledge it, even though FR-P9 calls it latched.
+
+### 5.5 Module interface — sketch for FW-04
+
+A sketch, not code to compile. FW-04 creates the header in `firmware/` and may change names.
+It keeps the split: **FW-03 and other producers see only `AlertSink`**, so they can be built
+and tested against a fake before FW-04 lands. The time type is FW-02's.
+
+```cpp
+// Arduino-free; builds under env:native (FR-DX4).
+namespace aqualink::alerts {
+
+enum class AlertId : uint8_t {
+  // 1A
+  UvFault, UvSenseFault, ValveCircuitFault, ValveBranchFault,
+  LampAge, UnexpectedReset, ConfigReset,
+  // 1B
+  PressureSensorP1, PressureSensorP2, TransducerRail, ModbusComm,
+  LowPressure, PressureSwitchTripped,
+  // 2
+  CtFault, PumpStartDegraded, PumpShortCycle, PumpDryRun, PumpOverload,
+  GeneratorFail, UpsShed, EnclosureFreeze, UnmeteredDraw, PressureDecay, AwayDecay,
+  Count
+};
+
+enum class AlertClass : uint8_t { Safety, Info };
+enum class Severity   : uint8_t { Warning, Alarm };
+enum class Rollup     : uint8_t { Ok, Attention, Fault };
+enum class AckSource  : uint8_t { Panel, Remote };
+enum class AckResult  : uint8_t { Ok, NotListed, RequiresPanel };
+
+struct Now {                 // from FW-02's time source
+  uint32_t mono_s;           // monotonic, never steps
+  int64_t  unix_s;           // 0 = wall clock unknown
+};
+
+// Static facts per ID: wire string, class, default severity, phase, log-only.
+struct AlertInfo {
+  const char* wire_id;       // "uv_fault"
+  AlertClass  cls;
+  Severity    default_severity;
+  bool        log_only;      // true for the Phase 2 log-only set
+};
+const AlertInfo& info(AlertId id);
+
+struct AlertRecord {
+  AlertId  id;
+  Severity severity;
+  bool     active;
+  bool     acked;
+  uint32_t raised_mono_s;
+  int64_t  raised_unix_s;    // 0 = unknown
+  int64_t  last_unix_s;
+  uint16_t count;
+  char     reason[64];
+};
+
+// What producers (interlock, pressure, pump, power, diagnostics) depend on.
+class AlertSink {
+ public:
+  virtual ~AlertSink() = default;
+  virtual void raise(AlertId id, Severity sev, const char* reason, Now now) = 0;
+  virtual void resolve(AlertId id, Now now) = 0;
+  // Called by the interlock only, after the panel clear resets its own latch.
+  virtual void clearSafety(AlertId id, Now now) = 0;
+};
+
+// FW-04's registry. Owned by the logic task; comms and ui read snapshots.
+class AlertRegistry : public AlertSink {
+ public:
+  // Remote acks of a Safety alert return RequiresPanel and change nothing (FR-A6).
+  AckResult ack(AlertId id, AckSource src, Now now);
+  size_t    ackAllInfo(AckSource src, Now now);
+  Rollup    rollup() const;
+  // Listed records, ordered per contract §3.1; returns the total listed.
+  size_t    snapshot(AlertRecord* out, size_t max) const;
+  // Re-list a persisted safety latch at boot (§5.2).
+  void      restoreSafety(AlertId id, int64_t raised_unix_s, Now now);
+};
+
+}  // namespace aqualink::alerts
+```
+
+`clearSafety` is on `AlertSink` so that the interlock, which owns the latch, is the only
+caller. The comms module holds an `AlertRegistry&` for `ack` and `snapshot` but never calls
+`clearSafety`. FW-04's tests check that `ack(id, AckSource::Remote, …)` can't remove a safety
+record.
+
+---
+
+## 6. Home Assistant discovery
+
+### 6.1 Payload
+
+One **device-based Discovery** message, retained, at
+`homeassistant/device/<device_id>/config` (HA 2024.11 and later; production runs 2026.12).
+It holds the device, the origin, shared availability, and every component in `cmps`, so all
+entities group under one device (§8.1). A later phase republishes the same message with more
+components. HA adds them and keeps the existing ones.
+
+```json
+{
+  "dev": {
+    "ids": ["aqualink_<device_id>"],
+    "name": "AquaLink",
+    "mf": "M5Stack",
+    "mdl": "StamPLC + StamPLC AC",
+    "sw": "<fw>",
+    "cu": "http://<ip>/"
+  },
+  "o": {"name": "aqualink-fw", "sw": "<fw>"},
+  "avty_t": "aqualink/<device_id>/status",
+  "cmps": {
+    "valve_state": {
+      "p": "sensor",
+      "uniq_id": "<device_id>_valve_state",
+      "name": "Valve state",
+      "dev_cla": "enum",
+      "ops": ["open", "closed", "opening", "closing", "fault"],
+      "stat_t": "aqualink/<device_id>/state/valve",
+      "val_tpl": "{{ value_json.state }}"
+    }
+  }
+}
+```
+
+- `cu` is set only if firmware serves a page; otherwise it's omitted.
+- `uniq_id` is `<device_id>_<key>` with the key from §6.2. Entity IDs follow from the name.
+- Templates read a field that may be `null`; for a `sensor`, a `null` shows as unknown. For
+  a `binary_sensor`, the template returns `None` for `null` so HA shows unknown, not off.
+- To remove a component, republish with it reduced to `{"p": "<platform>"}`, per HA's
+  device Discovery rules.
+
+### 6.2 Entity list
+
+`R/O` marks entities with no command topic. Every latched-fault entity is read-only
+(FR-M3). Category `diag` means `ent_cat: diagnostic`.
+
+| Key | Platform | Class / unit | Topic, field | Command | Phase | Notes |
+|---|---|---|---|---|---|---|
+| `health` | sensor | enum | `state/health` `rollup` | R/O | 1A | `json_attr_t` = `state/health`, template returns `alerts`, so automations see the list |
+| `health_reason` | sensor | — | `state/health` `reason` | R/O | 1A | |
+| `alert_count` | sensor | — | `state/health` `alert_count` | R/O | 1A | |
+| `uv_enable` | switch | — | `state/uv` `mode` (`auto` = ON) | `cmd/uv` `auto` / `off` | 1A | FR-M2 "switch for UV power" |
+| `uv_power` | binary_sensor | `power` | `state/uv` `power` | R/O | 1A | The relay, as opposed to the mode |
+| `uv_state` | sensor | enum | `state/uv` `state` | R/O | 1A | |
+| `uv_ready` | binary_sensor | — | `state/uv` `ready` | R/O | 1A | FR-M2 |
+| `uv_fault` | binary_sensor | `problem` | `state/uv` `fault_latched` | R/O | 1A | FR-M3 |
+| `uv_sense_fault` | binary_sensor | `problem` | `state/uv` `sense_fault_latched` | R/O | 1A | FR-M3 |
+| `lamp_hours` | sensor | `duration` / h | `state/uv` `lamp_h` | R/O | 1A | `state_class: total_increasing` |
+| `lamp_days` | sensor | `duration` / d | `state/uv` `lamp_d` | R/O | 1A | |
+| `lamp_replaced` | button | — | — | `cmd/service` `{"action":"lamp_replaced"}` | 1A | FR-M2 service button |
+| `valve_mode` | select | — | `state/valve` `mode` | `cmd/valve` `auto` / `closed` | 1A | |
+| `valve_open_request` | button | — | — | `cmd/valve` `open_request` | 1A | |
+| `valve_open` | binary_sensor | `opening` | `state/valve` `state == "open"` | R/O | 1A | FR-M2 |
+| `valve_state` | sensor | enum | `state/valve` `state` | R/O | 1A | |
+| `valve_closed_reason` | sensor | enum | `state/valve` `closed_reason` | R/O | 1A | |
+| `valve_circuit_fault` | binary_sensor | `problem` | `state/valve` `circuit_fault_latched` | R/O | 1A | FR-M3 |
+| `valve_branch_fault` | binary_sensor | `problem` | `state/valve` `branch_fault_latched` | R/O | 1A | FR-M3 |
+| `valve_12v` | binary_sensor | `power` | `state/valve` `v12` | R/O | 1A | diag |
+| `valve_branch` | binary_sensor | `power` | `state/valve` `branch` | R/O | 1A | diag |
+| `pump_running` | binary_sensor | `running` | `state/pump` `running` | R/O | 1A | FR-M2 |
+| `ack_info_alerts` | button | — | — | `cmd/service` `{"action":"ack_info_alerts"}` | 1A | Individual acks go through `mqtt.publish` from HA scripts |
+| `away_effective` | sensor | enum | `state/health` `away.effective` | R/O | 1A | diag |
+| `wifi_rssi` | sensor | `signal_strength` / dBm | `state/health` `device.wifi_rssi` | R/O | 1A | diag |
+| `last_command` | sensor | — | `event/command` `result` | R/O | 1A | diag; `json_attr_t` = `event/command` |
+| `p1` / `p2` | sensor | `pressure` / psi | `state/pressure` `p1.psi` / `p2.psi` | R/O | 1B | `state_class: measurement` |
+| `dp` | sensor | `pressure` / psi | `state/pressure` `dp_psi` | R/O | 1B | |
+| `dp_offset` | sensor | `pressure` / psi | `state/pressure` `dp_offset_psi` | R/O | 1B | diag |
+| `p1_valid` / `p2_valid` | binary_sensor | — | `state/pressure` `p1.valid` / `p2.valid` | R/O | 1B | diag |
+| `rail` | sensor | `voltage` / V | `state/pressure` `rail_v` | R/O | 1B | diag |
+| `low_pressure` | sensor | enum | `state/anomaly` `low_pressure` | R/O | 1B | |
+| config numbers | number | per §4.6 | `state/config` `values.<key>` | `cmd/config` | 1B | FR-M2. One per user-tunable key; HA wraps the value in the §4.6 envelope |
+| `pump_current` | sensor | `current` / A | `state/pump` `current_a` | R/O | 2 | |
+| `ct_valid` | binary_sensor | — | `state/pump` `ct_valid` | R/O | 2 | diag |
+| `pump_cycles_today` | sensor | — | `state/pump` `cycles_today` | R/O | 2 | `state_class: total_increasing` |
+| `pump_cycles_per_h` | sensor | — | `state/pump` `cycles_per_h` | R/O | 2 | |
+| `pump_run_hours` | sensor | `duration` / h | `state/pump` `run_h_total` | R/O | 2 | `total_increasing` |
+| `pump_starts` | sensor | — | `state/pump` `starts_total` | R/O | 2 | `total_increasing` |
+| `pump_duty` | sensor | % | `state/pump` `duty_pct` | R/O | 2 | |
+| `pump_last_start` | sensor | `duration` / ms | `state/pump` `last_start.duration_ms` | R/O | 2 | `json_attr_t` for the rest |
+| `mains` | binary_sensor | `power` | `state/power` `mains` | R/O | 2 | FR-M2 |
+| `ups_shed` | binary_sensor | `problem` | `state/power` `shed` | R/O | 2 | |
+| `ride_through` | sensor | `duration` / s | `state/power` `last_ride_through_s` | R/O | 2 | |
+| `enclosure_temp` | sensor | `temperature` / °F | `state/power` `enclosure_f` | R/O | 2 | |
+| `supply_voltage` | sensor | `voltage` / V | `state/power` `vin_v` | R/O | 2 | diag |
+| `unmetered_draw` | binary_sensor | — | `state/anomaly` `unmetered_draw` | R/O | 2 | FR-M2 |
+| `hydrant` | binary_sensor | — | `state/anomaly` `hydrant` | R/O | 2 | |
+| `hydrant_on` | button | — | — | `cmd/hydrant` `on` | 2 | FR-M2 "button for hydrant toggle" |
+| `hydrant_off` | button | — | — | `cmd/hydrant` `off` | 2 | |
+| `decay_rate` | sensor | psi/min | `state/anomaly` `decay_psi_min` | R/O | 2 | |
+| `droplet_fresh` | binary_sensor | `connectivity` | `state/anomaly` `droplet.fresh` | R/O | 2 | diag |
+| `filter_replaced` | button | — | — | `cmd/service` `{"action":"filter_replaced"}` | 2 | |
+| `reset_baseline_<target>` | button | — | — | `cmd/service` `reset_baseline` | 2 | One per target, `ent_cat: config` |
+
+No entity sends anything that clears a safety latch, and no `button` exists for it.
+
+---
+
+## 7. Open items
+
+These don't block Phase 1A.
+
+1. **Guided away shutdown and return (FR-HA3, FR-HA4).** Each step is confirmed, but the
+   PRD doesn't say whether confirmation is at the panel, in HA, or both. If HA can confirm,
+   `cmd/service` gains `away_step` actions. Decide before the task that implements FR-HA3.
+2. **Config ranges** in §4.6 are this contract's proposal. FW-02 enforces them; bench and
+   commissioning may move them.
+3. **Phase 3 fast-path pump data** (§6.4) would add fields to `state/pump.last_start`, not a
+   new topic.

@@ -3,7 +3,7 @@ Esp32 based controller dubbed AquaLink which monitors and controls home well-bas
 
 ## Status
 
-Design is complete (PRD v0.6). Work follows the [implementation plan](docs/Implementation-plan.md),
+Design is complete (PRD v0.7). Work follows the [implementation plan](docs/Implementation-plan.md),
 which puts the motorized valve first:
 
 - **Phase 1A:** valve and UV control move to AquaLink; the Zen17, Z-Wave switch and Mimo2+
@@ -18,6 +18,7 @@ each task's checkbox in the plan when it's done.
 
 - [PRD](docs/AquaLink-PRD.md) — the single current PRD. Its version is in the header; git history holds every revision.
 - [Implementation plan](docs/Implementation-plan.md) — the PRD broken into session-sized tasks across firmware, bench, HA and deployment
+- [MQTT and interface contract](docs/mqtt-contract.md) — every topic, payload, command, alert and HA entity, with the Phase 1A subset marked
 - [Hardware selection v0.4](docs/Hardware-selection-v0.4.md) and [Arduino Opta evaluation](docs/Arduino-Opta-Lite-evaluation.md) — analysis behind the PRD's hardware decisions
 - [Bench records](docs/bench/) and [commissioning records](docs/commissioning/) — results of bench and site tasks
 - [Archive](docs/archive/) — superseded PRD versions (v0.1–v0.3) and the v0.2 review, kept for reference
