@@ -1,8 +1,155 @@
 // SPDX-License-Identifier: MIT
 //
-// Alert registry and health roll-up (FR-D6, FR-D7; contract §5).
+// Alert registry and health roll-up (FR-D6, FR-D7, FR-UI2 trigger; contract §5). Task FW-04.
 //
-// STUB from FW-01 (PRD §7.1 layout). Built by FW-04; see docs/Implementation-plan.md.
-// Arduino-free logic goes in its own translation unit and joins env:native (FR-DX4).
+// ARDUINO-FREE: builds under env:native (FR-DX4). No heap: one slot per alert ID.
+//
+// Producers (interlock, pressure, pump, power, diagnostics) see only AlertSink, so they can
+// be built and tested against a fake. The logic task owns the AlertRegistry; comms and ui
+// read it through snapshot(), rollup() and rollupReason().
+//
+// Safety alerts (contract §5.4 class `safety`) leave the list only through clearSafety(),
+// which the interlock calls after the panel's confirm-guarded clear resets its own latch
+// (FR-UI3, FR-A6). ack() never removes one, whatever the source.
 
 #pragma once
+
+#include <cstddef>
+#include <cstdint>
+
+namespace aqualink::alerts {
+
+// Order matches contract §5.4. Never renumber: values index static tables.
+enum class AlertId : uint8_t {
+  // 1A
+  UvFault, UvSenseFault, ValveCircuitFault, ValveBranchFault,
+  LampAge, UnexpectedReset, ConfigReset,
+  // 1B
+  PressureSensorP1, PressureSensorP2, TransducerRail, ModbusComm,
+  LowPressure, PressureSwitchTripped,
+  // 2
+  CtFault, PumpStartDegraded, PumpShortCycle, PumpDryRun, PumpOverload,
+  GeneratorFail, UpsShed, EnclosureFreeze, UnmeteredDraw, PressureDecay, AwayDecay,
+  Count
+};
+
+inline constexpr size_t kAlertCount = static_cast<size_t>(AlertId::Count);
+
+enum class AlertClass : uint8_t { Safety, Info };
+enum class Severity   : uint8_t { Warning, Alarm };
+enum class Rollup     : uint8_t { Ok, Attention, Fault };
+enum class AckSource  : uint8_t { Panel, Remote };
+// RequiresPanel: a safety alert, which only the panel clear removes (through the interlock).
+enum class AckResult  : uint8_t { Ok, NotListed, RequiresPanel };
+
+// Time as the producer saw it. FW-02's time source fills it.
+struct Now {
+  uint32_t mono_s;  // monotonic, never steps
+  int64_t  unix_s;  // 0 = wall clock unknown
+};
+
+// Static facts per ID (contract §5.4).
+struct AlertInfo {
+  const char* wire_id;           // "uv_fault"
+  const char* title;             // "UV fault", leads the roll-up reason
+  AlertClass  cls;
+  Severity    default_severity;  // severity a producer usually raises first
+  bool        log_only;          // default: true for the Phase 2 "2 → 3" set
+};
+const AlertInfo& info(AlertId id);
+
+const char* wire(AlertClass c);  // "safety" | "info"
+const char* wire(Severity s);    // "warning" | "alarm"
+const char* wire(Rollup r);      // "ok" | "attention" | "fault"
+// Parses a wire ID such as "lamp_age". False, and *out unchanged, for anything else.
+bool parse_id(const char* wire_id, AlertId* out);
+
+inline constexpr size_t kReasonCap = 64;  // 63 bytes + NUL (contract §5.1)
+
+struct AlertRecord {
+  AlertId  id;
+  Severity severity;       // the highest raised into this record
+  bool     active;
+  bool     acked;
+  bool     log_only;
+  uint32_t raised_mono_s;
+  int64_t  raised_unix_s;  // 0 = unknown
+  uint32_t last_mono_s;
+  int64_t  last_unix_s;    // 0 = unknown
+  uint16_t count;          // raises folded into this record, saturating
+  char     reason[kReasonCap];
+};
+
+// What producers depend on.
+class AlertSink {
+ public:
+  virtual ~AlertSink() = default;
+  // Condition started (or is still present). A safety ID is always raised as Alarm.
+  virtual void raise(AlertId id, Severity sev, const char* reason, Now now) = 0;
+  // Condition ended. The record stays listed (latched).
+  virtual void resolve(AlertId id, Now now) = 0;
+  // The interlock only, after the panel clear resets its own latch. Removes the record.
+  virtual void clearSafety(AlertId id, Now now) = 0;
+};
+
+class AlertRegistry : public AlertSink {
+ public:
+  AlertRegistry();
+
+  void raise(AlertId id, Severity sev, const char* reason, Now now) override;
+  void resolve(AlertId id, Now now) override;
+  void clearSafety(AlertId id, Now now) override;
+
+  // Info alerts: acked; removed if no longer active. Safety alerts: RequiresPanel, no change.
+  AckResult ack(AlertId id, AckSource src, Now now);
+  // Acks every listed info alert. Returns how many changed.
+  size_t ackAllInfo(AckSource src, Now now);
+
+  // Re-lists a persisted safety latch at boot (contract §5.2). Ignored for info IDs.
+  void restoreSafety(AlertId id, int64_t raised_unix_s, Now now);
+
+  // Phase 2 log-only mode. False, and nothing changes, for a safety ID.
+  bool setLogOnly(AlertId id, bool log_only);
+  bool logOnly(AlertId id) const;
+
+  Rollup rollup() const;
+  // "OK", or the first listed record's line: "<title>: <reason>", or for a safety record
+  // "<title> latched: <reason>. Clear at the panel". Returns the length written.
+  size_t rollupReason(char* out, size_t cap) const;
+  // FR-UI2: a fault forces the display to the alert page.
+  bool forceAlertPage() const { return rollup() == Rollup::Fault; }
+
+  // Bumps on every event that should notify: a new record, or a severity rise. Folded
+  // raises (the FR-D7 rate limit) and log-only records don't bump it. Comms and the
+  // display compare it with the value they last saw.
+  uint32_t notifySeq() const { return notify_seq_; }
+  // Bumps on any change to the list, for publishing state/health on change.
+  uint32_t changeSeq() const { return change_seq_; }
+
+  size_t listedCount() const;
+  bool   listed(AlertId id) const;
+  // Listed records ordered per contract §3.1: most severe first, then newest first.
+  // Copies up to `max`; returns the total listed.
+  size_t snapshot(AlertRecord* out, size_t max) const;
+
+ private:
+  struct Slot {
+    bool        listed;
+    AlertRecord rec;
+  };
+  Slot&       slot(AlertId id) { return slots_[static_cast<size_t>(id)]; }
+  const Slot& slot(AlertId id) const { return slots_[static_cast<size_t>(id)]; }
+  void        unlist(AlertId id);
+  void        notify();
+  void        changed() { ++change_seq_; }
+
+  Slot     slots_[kAlertCount];
+  bool     log_only_[kAlertCount];
+  uint32_t notify_seq_ = 0;
+  uint32_t change_seq_ = 0;
+};
+
+// Sort rank for the list (lower first). Exposed for tests.
+int rank(const AlertRecord& r);
+
+}  // namespace aqualink::alerts
