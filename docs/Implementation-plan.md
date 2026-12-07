@@ -197,7 +197,7 @@ until Phase 1B.
 
 ### Firmware
 
-#### [ ] FW-02 Config and NVS store
+#### [x] FW-02 Config and NVS store
 
 - **Depends on:** FW-01
 - **Covers:** FR-C1, FR-C2, FR-UV7 (persistence), §7.4
@@ -207,6 +207,17 @@ until Phase 1B.
   the multi-point calibration table that FW-09 adds. Native tests use a fake NVS backend.
 - **Done when:** native tests cover defaults, migration, out-of-range rejection, and latch
   round-trip.
+- **Result:** `config/config` (the §4.6 key table with frozen ranges, all-or-nothing batch
+  apply, cross-key rules; local settings `control_mode`, `device_id` and an 8-point
+  calibration table per channel for FW-09), `clock/clock` (monotonic time across the tick
+  wrap, wall time as an anchor that NTP can step) and `storage/nvs_store` ("cfg" as tagged
+  records under a schema number with CRC; "latch" written through). All in `env:native`
+  with tests against a fake NVS; `storage/nvs_backend_esp` is the device backend. A
+  corrupt, newer or unmigratable record resets to defaults and reports a warning for
+  `config_reset`; a bad single value takes its default. **An unreadable latch record sets
+  every latch** (fail closed, FR-UV7). Commits wait 5 s after the last change, at most one
+  a minute, and at most 5 min behind. `alerts::Now` is now `clock::Now`. Broker credentials
+  join the local settings in FW-07.
 
 #### [ ] FW-03 UV and valve interlock state machine
 
@@ -237,7 +248,7 @@ until Phase 1B.
   `notifySeq()` is the rate-limited notify signal and `forceAlertPage()` the FR-UI2 trigger.
   No ack removes a safety alert, from either source; only the interlock's `clearSafety()`.
   Contract revision 4 fixes the §5.3 roll-up wording (an unacked alarm faults; an acked one
-  still active is attention). `Now` lives in `alerts.h` until FW-02's time source lands.
+  still active is attention). `Now` moved to FW-02's `clock/clock.h`.
 
 #### [ ] FW-05 Board additions: AC relay, relays-off-first, inputs, watchdog
 

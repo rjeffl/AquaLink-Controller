@@ -17,6 +17,8 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "clock/clock.h"
+
 namespace aqualink::alerts {
 
 // Order matches contract §5.4. Never renumber: values index static tables.
@@ -42,11 +44,8 @@ enum class AckSource  : uint8_t { Panel, Remote };
 // RequiresPanel: a safety alert, which only the panel clear removes (through the interlock).
 enum class AckResult  : uint8_t { Ok, NotListed, RequiresPanel };
 
-// Time as the producer saw it. FW-02's time source fills it.
-struct Now {
-  uint32_t mono_s;  // monotonic, never steps
-  int64_t  unix_s;  // 0 = wall clock unknown
-};
+// Time as the producer saw it, from FW-02's clock.
+using Now = clock::Now;
 
 // Static facts per ID (contract §5.4).
 struct AlertInfo {
