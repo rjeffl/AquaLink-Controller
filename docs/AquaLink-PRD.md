@@ -1,8 +1,8 @@
 # AquaLink — Water System Controller PRD
 
-**Version:** 0.7
+**Version:** 0.8
 **Date:** 2026-12-06
-**Supersedes:** v0.6 (2026-12-06). Earlier versions are in [`archive/`](./archive/) and git history
+**Supersedes:** v0.7 (2026-12-06). Earlier versions are in [`archive/`](./archive/) and git history
 **Status:** Draft for review
 **Review record:** [`archive/AquaLink-PRD-v0.2-review.md`](./archive/AquaLink-PRD-v0.2-review.md)
 **Hardware selection:** [`Hardware-selection-v0.4.md`](./Hardware-selection-v0.4.md),
@@ -12,6 +12,27 @@ below are not used in this document)
 **Implementation plan:** [`Implementation-plan.md`](./Implementation-plan.md)
 **MQTT and interface contract:** [`mqtt-contract.md`](./mqtt-contract.md)
 
+> **Changes from v0.7.** From the review of the MQTT contract.
+> - **Control mode (FR-V9).** Default `manual`: firmware never opens the valve or powers UV
+>   by itself, matching today's manual on/off through the Zen17. Protective closes are
+>   unchanged. Only the panel or serial console changes the mode.
+> - **Valve state is `open`, `closed` or `fault` (FR-V3).** The valve has no position
+>   feedback, so the travel-time model is gone.
+> - **Pump health metrics (FR-WP3, FR-WP5, FR-WP5a):** surge peak, surge duration, steady current
+>   and its deviation, each against a learned baseline.
+> - **Q9 answered:** the Viqua D4+ exposes nothing beyond the dry contact.
+> - **In manual mode, UV and the valve both wait for a command after a reboot or a UPS
+>   shed (FR-V9, Q12 answered).**
+> - **Guided away shutdown and return move to HA (FR-HA3, FR-HA4, Q11 answered).** HA
+>   scripts run them through the ordinary UV and valve commands. Firmware keeps `auto`
+>   mode, UV restore included, but it's off in `manual`.
+> - **Once mounted, the StamPLC's microSD slot and USB port can't be reached** (the AC
+>   module covers the slot; the back panel hides USB). New open decision D29: fit a
+>   permanent card or none. OTA (D11) and the serial-console functions need answers too,
+>   before the panel is assembled (plan task IF-02).
+> - **Firmware's scope is time-critical and safety functions** (§4.2). Sequences and
+>   convenience automation go to HA.
+>
 > **Changes from v0.6.** The MQTT contract (IF-01) is written, and §8.1 follows it.
 > - **Discovery goes to `homeassistant/device/<device_id>/config`**, one device-based
 >   message. HA reads Discovery only under its own prefix, so v0.6's `config/...` under the
@@ -259,6 +280,11 @@ anything analytical lives in HA and may.**
 | Consumption trending, drawdown history | HA | Trend gap |
 | Home/away state | HA → MQTT | Firmware falls back to "home" (conservative) |
 
+**Firmware does what HA can't do adequately:** anything time-critical or safety-related.
+Sequences and convenience automation, such as the guided away shutdown and return
+(FR-HA3, FR-HA4) or a scheduled startup, belong in HA, using the same UV and valve commands
+a person would. Firmware still enforces the interlock and latches on every such command.
+
 The Droplet dependency is acceptable because it sits entirely on the analytical side. If
 Droplet, HA, or the network fails, the water system keeps operating safely, and only the
 reporting degrades.
@@ -498,14 +524,16 @@ NO contact. A de-energized relay must mean a closed valve (FR-V4, FR-UV6).
 
 **FR-V2.** Sense 12 V presence at the valve on DI 1.
 
-**FR-V3.** Model valve state as `open`, `closed`, `opening`, `closing`, `fault`, using the 12 V
-sense plus a configurable travel time (default 15 s).
+**FR-V3.** Model valve state as `open`, `closed` or `fault`, from Relay 1 and the 12 V
+sense. The valve has no position feedback and reports no travel, so `open` means powered
+open.
 
 **FR-V4.** Default on boot is **closed**, pending UV-ready and interlock validation. Never restore
 an open valve without revalidating.
 
 **FR-V5.** Commanded modes: `auto`, `force_closed`, `open_request`. There is no force-open —
-opening always requires the interlock.
+opening always requires the interlock. In `manual` control mode (FR-V9) `auto` isn't
+available and `open_request` is one-shot.
 
 **FR-V6.** Rate-limit valve transitions (minimum dwell, default 30 s).
 
@@ -526,6 +554,19 @@ COM.
 
 Either way the valve has no power and is closed, so the outcome is fail-safe.
 
+**FR-V9. Control mode.** A persisted setting, `manual` (default) or `auto`, decides whether
+firmware may turn UV on or open the valve by itself.
+- **`manual`:** UV powers on and the valve opens only on an explicit command from HA or the
+  panel, the valve through the interlock. After any close (command, latch, shed, panel
+  shutdown, reboot) the valve stays closed until the next open command. Likewise, after a
+  reboot or the end of a UPS shed, UV stays off until commanded on. The accepted cost is
+  that any reset leaves the house without water until someone acts.
+- **`auto`:** firmware opens the valve whenever the interlock allows, and restores UV after
+  a reboot or a shed. It's kept and built, but off while the mode is `manual`.
+- **Protective actions are the same in both.** The mode governs only the step back on.
+- The mode is changed only at the panel or serial console, confirm-guarded, never over
+  MQTT. Contract §4.0 has the detail.
+
 ### 5.6 Well pump monitoring
 
 Priority is **pump and control-box condition over energy accounting.** The 3-wire submersible's
@@ -542,8 +583,9 @@ time shall be 250 ms or faster** (§6.4).
 the legacy current switch. Retain the switch on DI 4 through commissioning for cross-validation.
 
 **FR-WP3. Start transient capture.** On each pump start, capture the current envelope at full
-rate for a configurable window (default 2 s) and record: peak current, time to fall below a
-configurable multiple of running current, and whether more than one surge occurred. Learn the
+rate for a configurable window (default 2 s) and record: surge peak current, surge duration
+(time to fall below a configurable multiple of steady running current), and whether more than
+one surge occurred. Learn the
 normal profile over the first N healthy starts. On the Phase 2 path, the resolution is one
 sample per 40 ms smoothed by the transducer's lag. That's enough to detect a start that
 doubles in length, but not to measure the surge's shape. The Phase 3 fast path (§6.4) gives
@@ -554,8 +596,14 @@ recorded as clipped and used only as a relative value.
 baseline by a configurable margin (default 2×), when repeated surges appear within a single start,
 or when the trend in start duration rises monotonically over a configurable number of cycles.
 
-**FR-WP5.** Per pump cycle, record start time, run duration, mean and peak running current,
-pressure at start and end, pressure rise rate, and the start-transient metrics.
+**FR-WP5.** Per pump cycle, record start time, run duration, steady (mean), maximum and
+deviation of running current, pressure at start and end, pressure rise rate, and the start-transient metrics.
+
+**FR-WP5a. Pump health metrics.** The pump and starter health measures are surge peak,
+surge duration, steady running current (mean after the start window) and steady current
+deviation (its standard deviation over the cycle). Each is published per start or cycle and
+against a baseline learned over the first healthy cycles. The contract reserves room for
+further metrics (contract §3.4).
 
 **FR-WP6.** Maintain cycles today, cycles per hour rolling, total run hours, total starts, mean
 cycle duration, and duty cycle.
@@ -667,13 +715,14 @@ every 10 minutes. It's stale when nothing has arrived for 30 minutes (configurab
 `homeassistant/status` is `offline` (contract §4.3).
 
 **FR-HA3. Away shutdown is guided, not automatic.** For away periods over 24 hours the established
-practice is a full manual shutdown. AquaLink supports this with a guided sequence: close the
+practice is a full manual shutdown. HA supports this with a guided sequence: close the
 valve, cut UV power, then prompt for the well pump breaker, confirming each step. It does not
-perform this autonomously on an away signal.
+run autonomously on an away signal. **It runs in HA**, as a script that sends the ordinary
+`cmd/valve` and `cmd/uv` commands; firmware has no sequence of its own (§4.2).
 
-**FR-HA4. Away return is guided.** On return, a reverse sequence confirms the breaker is on,
-powers UV, awaits ready, and returns the valve to `auto`, presenting the decay-test result
-gathered during the away period.
+**FR-HA4. Away return is guided.** On return, an HA sequence confirms the breaker is on,
+powers UV, awaits ready, and opens the valve (`open_request` in `manual` control mode,
+`auto` in `auto`), presenting the decay-test result gathered during the away period.
 
 ### 5.10 Home Assistant analytics
 
@@ -1073,7 +1122,7 @@ Payload fields, units, cadence, command validation and the Discovery entity list
 | `event/command` | pub | Result of each inbound command: accepted, deferred, rejected (FR-A5) |
 | `diag/raw` | pub | Raw diagnostics, only while enabled (FR-DX2) |
 | `cmd/uv` | sub | `on` / `off` / `auto` |
-| `cmd/valve` | sub | `auto` / `closed` / `open_request` |
+| `cmd/valve` | sub | `auto` / `closed` / `open_request`, per control mode (FR-V9) |
 | `cmd/hydrant` | sub | `on` / `off` — expires per FR-D2 |
 | `cmd/away` | sub, retained | Home/away state published by HA (FR-HA1), republished every 10 min |
 | `cmd/service` | sub | `ack` (one informational alert), `ack_info_alerts`, `lamp_replaced`, `filter_replaced`, `reset_baseline` |
@@ -1150,7 +1199,8 @@ anyway.
 - A Droplet container test (FR-C6).
 
 **FR-C5.** Firmware update via USB for v1. OTA is available as an option (D11) and may be enabled
-later given the device is indoors and networked.
+later given the device is indoors and networked. **Under review:** USB can't be reached once
+the back panel is in the enclosure, so OTA is likely required (D11, plan task IF-02).
 
 **FR-C6. Droplet accuracy.** Draw a measured volume, 5 gal or more, from one downstream
 fixture with nothing else running, and compare it with the sum of the MQTT `volume` deltas.
@@ -1319,7 +1369,7 @@ supply (D21, D22).
 | D8 | UPS telemetry | **Closed for v1** — passive ride-through timing; NUT on added hardware deferred |
 | D9 | Zen17 / Z-Wave switch | **Closed** — removed and repurposed |
 | D10 | Flow measurement | **Closed** — Droplet, clamp-on, installed |
-| D11 | OTA | Open — supported optionally, USB acceptable |
+| D11 | OTA | Open — likely required: USB is unreachable once the panel is mounted (D29) |
 | D12 | Data retention | **Proposed** — SD holds event log plus on-demand high-rate captures; HA recorder (31 days) for entity history; external time-series store only if trending demands it |
 | D13 | Where the filter fit runs | **Proposed** — scheduled pyscript job in `mc-home-assistant` |
 | D14 | Analog module | **Selected** — Waveshare 8CH (B), pending bench verification (RISK-1) |
@@ -1337,6 +1387,7 @@ supply (D21, D22).
 | D26 | Valve relay | **Closed 2026-12-06** — Relay 1, NO contact (was Relay 2) |
 | D27 | Mains-sense source | **Closed 2026-12-06** — generator-backed, non-UPS receptacle beside the UPS; 5 V USB or 12 V adapter per FR-DI2 |
 | D28 | Cutover order | **Closed 2026-12-06** — valve, UV and pump switch first (Phase 1A), removing the Zen17, Z-Wave switch and Mimo2+ together; pressure firmware second (Phase 1B), with no low-pressure alert in between. Installed sensors and valve stay in place; a spare MIPAN serves the bench |
+| D29 | microSD card | **Open, decide before panel assembly** — the AC module covers the slot once mated, and USB is unreachable once mounted. A card, if fitted, is permanent and read only over WiFi; without one, FR-A2 and FR-DX3 need another store (plan task IF-02) |
 
 ---
 
@@ -1409,5 +1460,11 @@ To be completed as dependencies are fixed.
 7. Whether Droplet's app calibration applies to MQTT (FR-C6).
 8. Baseline drawdown for the WX-202 at 40/60, measured and compared against Amtrol's
    published figure.
-9. Whether the Viqua D4+ exposes anything beyond the dry contact worth reading.
+9. ~~Whether the Viqua D4+ exposes anything beyond the dry contact worth reading.~~
+   **Answered 2026-12-06:** no. Lamp, intensity and error data are on its LCD only.
 10. Whether the MIPAN case is tied to its ground pin (§6.5 grounding).
+11. ~~Whether to keep the guided away shutdown and return (FR-HA3, FR-HA4).~~ **Answered
+    2026-12-06:** kept, and run in HA through the ordinary commands (§4.2).
+12. ~~In `manual` control mode, whether UV returns to its commanded state after a reset or
+    a shed ends, or waits for a command like the valve does (FR-V9).~~ **Answered
+    2026-12-06:** it waits for a command.

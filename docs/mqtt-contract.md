@@ -4,7 +4,22 @@
 **Implements:** [PRD v0.7](./AquaLink-PRD.md) §8.1, §8.2, FR-M1 to FR-M4, FR-D6, FR-D7
 **Consumers:** FW-04 (alert registry), FW-03 (interlock, through the alert interface),
 FW-07 and later comms tasks, HA-01 and later HA tasks
-**Status:** Draft for review
+**Status:** Draft, revision 2 (review of 2026-12-06 folded in)
+
+> **Revision 2.** From the first review:
+> - **Control mode** (§4.0). A `control_mode` setting, default `manual`, stops firmware from
+>   opening the valve or powering UV on its own. Only the panel or serial console changes it.
+> - **Valve state is `open`, `closed` or `fault`.** The valve has no position feedback, so
+>   `opening`, `closing` and `valve_travel_s` are gone.
+> - **Pump health metrics** (§3.4): surge peak and duration per start, steady current and its
+>   deviation per cycle, learned baselines, and a reserved `ext` object for later metrics.
+> - **The Viqua D4+ gives one dry contact and nothing else** (§3.2). Lamp data is
+>   AquaLink's own count. `lamp_replaced_ts` is added; filter dates stay in HA (§3.2, §4.4).
+> - **Manual recovery:** after a reboot or a UPS shed, UV and the valve both wait for a
+  command (§4.0).
+- **Guided away shutdown and return stay, in HA** (§7). HA runs them as scripts through
+  `cmd/uv` and `cmd/valve`. Firmware has no sequence of its own, so `away_shutdown` is gone
+  from the reason enums. Firmware keeps what's time-critical or safety-related.
 
 This document is the wire format between AquaLink firmware and Home Assistant, and the alert
 interface between firmware modules. The PRD says *what* each topic carries; this document
@@ -147,6 +162,7 @@ sees it, and device facts.
     }
   ],
   "alert_count": 1,
+  "control_mode": "manual",
   "away": {"reported": "away", "effective": "home", "age_s": 2140, "ha_online": true},
   "device": {
     "fw": "0.1.0+g1a2b3c4",
@@ -164,6 +180,7 @@ sees it, and device facts.
 | `reason` | string | 1A | One line for a notification: the reason of the alert that sets the roll-up, plus the action when there is one. `"OK"` when `rollup` is `ok` |
 | `alerts` | array of alert records | 1A | Every record still listed (§5.2), most severe first, then newest first. At most 16; `alert_count` is the true count |
 | `alert_count` | integer | 1A | Listed records, including any beyond 16 |
+| `control_mode` | `manual` \| `auto` | 1A | §4.0. Read-only over MQTT |
 | `away.reported` | `home` \| `away` \| `null` | 1A | Last `cmd/away` value received, `null` if none since boot |
 | `away.effective` | `home` \| `away` | 1A | What firmware acts on after the staleness rule (§4.3) |
 | `away.age_s` | integer or `null` | 1A | Seconds since the last `cmd/away` message |
@@ -176,20 +193,28 @@ sees it, and device facts.
 
 ### 3.2 `state/uv` — 1A
 
+**What the Viqua D4+ reports.** One dry contact: energized when ready, unenergized when
+unpowered, warming up or in any fault. Nothing else leaves the unit; lamp life, UV
+intensity and error codes are on its LCD only. So firmware can't tell warm-up from a lamp
+failure except by time (FR-UV3), and every lamp figure below is AquaLink's own count of
+time with the AC relay on, not the Viqua's counter. The two drift apart if the Viqua is
+ever powered outside AquaLink's relay.
+
 | Field | Type | Phase | Meaning |
 |---|---|---|---|
-| `mode` | `auto` \| `off` | 1A | Commanded mode, persisted (§4.1) |
+| `mode` | `auto` \| `on` \| `off` | 1A | Commanded mode, persisted (§4.1). `auto` only in `auto` control mode, `on` only in `manual` |
 | `state` | `off` \| `warming` \| `ready` \| `fault` | 1A | Interlock UV state. `fault` while either UV latch is set |
 | `power` | boolean | 1A | AC module relay energized |
 | `ready` | boolean or `null` | 1A | Debounced DI 2, inverted: `true` = Viqua reports ready. `null` while the valve branch is lost (FR-V8), when DI 2 means nothing |
 | `warmup_remaining_s` | integer or `null` | 1A | Seconds left of the FR-UV3 timeout while `warming`, else `null` |
 | `pending` | `on` \| `off` \| `null` | 1A | A change held by FR-UV4 minimum on- or off-time |
 | `pending_s` | integer or `null` | 1A | Seconds until `pending` takes effect |
-| `off_reason` | `command` \| `ups_shed` \| `panel_shutdown` \| `away_shutdown` \| `null` | 1A | Why power is off. `null` while on |
+| `off_reason` | `boot` \| `command` \| `ups_shed` \| `panel_shutdown` \| `null` | 1A | Why power is off. `null` while on. HA's away sequence shows as `command` |
 | `fault_latched` | boolean | 1A | FR-UV6 latch, including the FR-UV3 timeout |
 | `sense_fault_latched` | boolean | 1A | FR-UV8 latch |
 | `lamp_h` | number, 0.1 h | 1A | Lamp hours since the last `lamp_replaced` (FR-UV5) |
 | `lamp_d` | integer | 1A | Days since the last `lamp_replaced` |
+| `lamp_replaced_ts` | string or `null` | 1A | When `lamp_replaced` was last received, persisted. `null` if never, or if the wall clock was unknown then |
 | `lamp_status` | `ok` \| `warning` \| `alarm` | 1A | Against the 11- and 12-month limits |
 
 Deadband: `lamp_h` changes alone don't trigger a publish; the heartbeat carries them.
@@ -198,12 +223,12 @@ Deadband: `lamp_h` changes alone don't trigger a publish; the heartbeat carries 
 
 | Field | Type | Phase | Meaning |
 |---|---|---|---|
-| `mode` | `auto` \| `closed` | 1A | Commanded mode, persisted (§4.2) |
-| `state` | `open` \| `closed` \| `opening` \| `closing` \| `fault` | 1A | FR-V3. `fault` while a valve latch is set |
+| `mode` | `auto` \| `open_request` \| `closed` | 1A | Commanded mode (§4.2). `auto` and `closed` persist; `open_request` doesn't (§4.0) |
+| `state` | `open` \| `closed` \| `fault` | 1A | FR-V3. `open` while Relay 1 is energized and DI 1 shows 12 V; `fault` while a valve latch is set; else `closed`. The valve has no position feedback, so `open` means "powered open", and travel isn't modeled |
 | `relay` | boolean | 1A | Relay 1 energized |
 | `v12` | boolean or `null` | 1A | Debounced DI 1: 12 V at the valve |
 | `branch` | boolean | 1A | Debounced DI 5: valve branch live after the fuse |
-| `closed_reason` | `boot` \| `command` \| `uv_not_ready` \| `uv_fault` \| `valve_fault` \| `branch_lost` \| `ups_shed` \| `panel_shutdown` \| `away_shutdown` \| `null` | 1A | Why firmware holds the valve closed. `null` while open or opening. With several, the first in this list order |
+| `closed_reason` | `boot` \| `command` \| `no_request` \| `uv_not_ready` \| `uv_fault` \| `valve_fault` \| `branch_lost` \| `ups_shed` \| `panel_shutdown` \| `null` | 1A | Why firmware holds the valve closed. `null` while open. With several, the first in this list order. `no_request`: `manual` control mode, and no open request is in force since the last close |
 | `dwell_s` | integer or `null` | 1A | Seconds until FR-V6 allows the next transition |
 | `circuit_fault_latched` | boolean | 1A | FR-V7 latch |
 | `branch_fault_latched` | boolean | 1A | FR-V8 latch |
@@ -223,8 +248,23 @@ Deadband: `lamp_h` changes alone don't trigger a publish; the heartbeat carries 
 | `starts_total` | integer | 2 | Monotonic total |
 | `mean_cycle_s` | integer or `null` | 2 | |
 | `duty_pct` | number | 2 | Rolling 24 h |
-| `last_cycle` | object or `null` | 2 | FR-WP5: `start_ts`, `run_s`, `mean_a`, `peak_a`, `p1_start_psi`, `p1_end_psi`, `rise_psi_s` |
-| `last_start` | object or `null` | 2 | FR-WP3: `peak_a`, `peak_clipped` (boolean), `duration_ms`, `surges` (integer), `baseline_ms` (learned, or `null` while learning) |
+| `last_start` | object or `null` | 2 | FR-WP3, the start surge: `surge_peak_a`, `surge_peak_clipped` (boolean), `surge_ms` (start until current falls below `surge_end_ratio` × steady current), `surges` (integer) |
+| `last_cycle` | object or `null` | 2 | FR-WP5, published when the pump stops: `start_ts`, `run_s`, `steady_a`, `steady_dev_a`, `steady_max_a`, `p1_start_psi`, `p1_end_psi`, `rise_psi_s` |
+| `baseline` | object | 2 | FR-WP3, FR-WP4, learned over the first healthy cycles: `surge_peak_a`, `surge_ms`, `steady_a`, `steady_dev_a` (each `null` while learning), `cycles_learned` (integer) |
+| `ext` | object | 3 | Reserved for extended metrics, such as Phase 3 fast-path surge shape (§6.4). `{}` until then; readers ignore what they don't know |
+
+**Pump health metrics.** These four, per start or cycle, are what gauge the pump and its
+control box:
+
+| Metric | Field | Window | Points at |
+|---|---|---|---|
+| Surge peak | `last_start.surge_peak_a` | Start window (`pump_start_window_s`) | Locked-rotor current. Clipped at 20 A in Phase 2, so relative only |
+| Surge duration | `last_start.surge_ms` | Start window | Start capacitor and start relay: a slow or repeated surge |
+| Steady current | `last_cycle.steady_a` | After the start window until stop | Load: a rise means a dragging motor or high head; a fall means dry running or a broken shaft |
+| Steady deviation | `last_cycle.steady_dev_a` | Same | Standard deviation of the steady samples: an unsteady load, such as air, cavitation or a failing bearing |
+
+Each compares against `baseline`. On the Phase 2 path, a sample every 40 ms behind the
+transducer's lag sets the floor on `surge_ms`; FR-WP3 says what that resolves.
 
 Deadband for `current_a`: 0.2 A.
 
@@ -301,29 +341,68 @@ at reboot. Fields: `regs` (array of 8 raw register values), `volts` (8 numbers),
 
 ## 4. Commands
 
+### 4.0 Control mode — 1A
+
+`control_mode` decides whether firmware may turn UV on or open the valve by itself. It
+mirrors how the system runs today: Indigo switches the valve circuit on and off by hand
+through the Zen17, and the Viqua contact keeps it safe.
+
+| | `manual` (default) | `auto` |
+|---|---|---|
+| UV on | Only on a `cmd/uv on` or a panel enable | Whenever no shed or shutdown holds it off |
+| Valve open | Only on a `cmd/valve open_request` or a panel enable, and only through the interlock | Whenever the interlock allows |
+| After a reboot or a UPS shed | UV off and valve closed until commanded | UV back on; valve opens when UV is ready |
+| After firmware closes the valve or turns UV off | Stays that way until the next command | Reopens or repowers when the cause clears |
+
+- **`auto` is kept and fully built**, including UV restore after a reboot or shed. It's off
+  while the mode is `manual`, and that's the default.
+- **Protective actions run the same in both modes.** The interlock, the latches, UPS shed and
+  panel shutdown close the valve and turn UV off whatever the mode. Only the step back on is
+  different.
+- **In `manual`, an open request is one-shot.** It's `deferred` while only UV warm-up or
+  the dwell holds it, and the valve opens when they clear. That matches today, where the
+  Zen17 powers the circuit and the valve opens when the Viqua contact closes. Any close
+  cancels the request: a command, a latch, a shed, a panel shutdown, a reboot. The valve then
+  stays closed until a new request.
+- **Boot and shed recovery in `manual`** (decided 2026-12-06). After a reboot, and when a
+  UPS shed ends, UV stays off and the valve stays closed until each gets a new command.
+  Whenever firmware turns UV off in `manual`, its mode becomes `off`, so `state/uv` and
+  HA's switch show what will happen. The accepted cost: after any reset the house has no
+  water until someone turns UV on and requests the valve, then waits out the warm-up.
+- **Changing the mode is local only:** the panel or the serial console, confirm-guarded,
+  persisted. USB, and so the serial console, can't be reached once the panel is mounted;
+  plan task IF-02 settles the replacement path. No MQTT command changes it, so HA can't hand control to the firmware. It's
+  reported in `state/health.control_mode`.
+- **A change of mode changes nothing physical.** Going to `manual`, a UV mode of `auto`
+  becomes `on`; a valve mode of `auto` becomes `open_request` if the valve is open, else
+  `closed`. Going to `auto`, the modes stay until HA sends `auto`.
+
 ### 4.1 `cmd/uv` — 1A
 
-| Payload | Effect |
-|---|---|
-| `auto` | UV is under firmware control: on, except while a UPS shed, panel shutdown or away shutdown holds it off. Persisted |
-| `on` | Same as `auto` in v1 |
-| `off` | Hold UV off until the next `auto`/`on` or a panel enable. Persisted |
+| Payload | Control mode | Effect |
+|---|---|---|
+| `on` | `manual` | Power UV on. Persisted |
+| `auto` | `auto` | UV is under firmware control: on, except while a UPS shed or panel shutdown holds it off, and back on after a reboot or when a shed ends. Persisted |
+| `on` | `auto` | Same as `auto` |
+| `auto` | `manual` | `rejected`, `control_mode` |
+| `off` | either | Hold UV off until the next `on`/`auto` or a panel enable. Persisted |
 
 - A change inside the FR-UV4 minimum on- or off-time is `deferred` and applied when the
   timer expires. A later command replaces a deferred one.
 - `on`/`auto` while a UV latch is set is accepted. UV may run; the valve stays closed until
   the panel clears the latch.
-- **Why `on` equals `auto`.** §8.1 lists both. The PRD defines no case where firmware turns
+- **Why `on` equals `auto` in `auto` mode.** The PRD defines no case where firmware turns
   UV off that a manual "on" should override, and a manual "on" must not override UPS shed.
-  If a distinct meaning is wanted later, it's a PRD change first.
 
 ### 4.2 `cmd/valve` — 1A
 
-| Payload | Mode set | Effect |
-|---|---|---|
-| `auto` | `auto` | Open whenever the interlock allows: UV ready, no latch, no shed or shutdown, dwell elapsed. Persisted |
-| `closed` | `closed` | Close and stay closed (FR-V5 `force_closed`). Persisted |
-| `open_request` | `auto` | As `auto`, but answer now: `accepted` if the valve can open within its dwell, else `rejected` with the blocking reason (`interlock: uv_not_ready`, `interlock: uv_fault`, ...). A rejected request leaves the mode unchanged |
+| Payload | Control mode | Mode set | Effect |
+|---|---|---|---|
+| `open_request` | `manual` | `open_request` | Open once through the interlock (§4.0). `accepted` if it opens now; `deferred` if only UV warm-up or the dwell holds it; else `rejected` with the blocking reason (`interlock: uv_not_ready`, `interlock: uv_fault`, ...). Not persisted |
+| `open_request` | `auto` | `auto` | As `auto`, but answer now: `accepted` if the valve can open within its dwell, else `rejected` with the blocking reason. A rejected request leaves the mode unchanged |
+| `auto` | `auto` | `auto` | Open whenever the interlock allows: UV ready, no latch, no shed or shutdown, dwell elapsed. Persisted |
+| `auto` | `manual` | — | `rejected`, `control_mode` |
+| `closed` | either | `closed` | Close and stay closed (FR-V5 `force_closed`). Persisted |
 
 - There's no `open` or force-open payload (FR-V5). The valve opens only through the
   interlock, and the hardware series contact still governs (R-LEGACY-1).
@@ -343,7 +422,7 @@ Published by HA (FR-HA1, HA-01).
   a `cmd/away` message has arrived since boot, the last one arrived within the
   `away_stale_s` limit (default 1800 s), and the last `homeassistant/status` was `online`.
   The age is measured from receipt on the monotonic clock, not from any payload time.
-- `away` enables only passive behavior (FR-HA2, FR-HA3). It never starts a shutdown.
+- `away` enables only passive behavior (FR-HA2). Firmware never starts a shutdown from it; HA's guided sequence (FR-HA3) sends ordinary `cmd/uv` and `cmd/valve` commands.
 
 ### 4.4 `cmd/service` — 1A partial, 2
 
@@ -355,8 +434,8 @@ Published by HA (FR-HA1, HA-01).
 |---|---|---|---|
 | `ack` | `id`: alert ID | 1A | Acknowledge one informational alert. `rejected` with `requires_panel` for a safety alert (FR-A6), `rejected` with `unknown_value` for an ID not listed |
 | `ack_info_alerts` | — | 1A | Acknowledge every listed informational alert. Safety alerts are untouched |
-| `lamp_replaced` | — | 1A | Reset lamp hours and days (FR-UV5) |
-| `filter_replaced` | — | 2 | Record a filter change. Firmware resets nothing of its own; it publishes `event/command` so HA resets its counters, and it re-seeds the ΔP offset median (FR-P7) |
+| `lamp_replaced` | — | 1A | Reset lamp hours and days and set `lamp_replaced_ts` (FR-UV5). HA resets gallons since lamp change from the `event/command` it produces (FR-HA5) |
+| `filter_replaced` | — | 2 | Re-seed the ΔP offset median (FR-P7). Filter dates and gallons are HA's (FR-HA5, FR-HA8): HA's button records the date in its own helper and sends this action. Firmware keeps no filter date |
 | `reset_baseline` | `target`: `pump_start` \| `pump_current` \| `away_decay` \| `dp_offset` | 2 | Restart learning for that baseline |
 
 **No action clears a safety latch, and none ever will.** That includes any future action.
@@ -388,7 +467,6 @@ the timer. `off` clears it.
 | `uv_sense_settle_s` | s | 5 | 2–60 | 1B | FR-UV8 |
 | `lamp_warn_d` | d | 335 | 30–730 | 1B | FR-UV5 |
 | `lamp_alarm_d` | d | 365 | 30–730, ≥ `lamp_warn_d` | 1B | FR-UV5 |
-| `valve_travel_s` | s | 15 | 5–60 | 1B | FR-V3 |
 | `valve_dwell_s` | s | 30 | 10–600 | 1B | FR-V6 |
 | `valve_fault_debounce_s` | s | 5 | 2–30 | 1B | FR-V7 |
 | `away_stale_s` | s | 1800 | 900–7200 | 1B | §4.3 |
@@ -405,6 +483,7 @@ the timer. `off` clears it.
 | `qualify_min_gpm` | gpm | 1.0 | 0.2–5 | 2 | FR-FC2 |
 | `pump_on_a` / `pump_off_a` | A | set at commissioning | 0.5–20, on > off | 2 | FR-WP2 |
 | `pump_start_window_s` | s | 2 | 1–5 | 2 | FR-WP3 |
+| `surge_end_ratio` | × | 1.5 | 1.1–3 | 2 | FR-WP3, surge end as a multiple of steady current |
 | `pump_start_margin` | × | 2.0 | 1.2–5 | 2 | FR-WP4 |
 | `short_cycle_per_h` | /h | 10 | 2–60 | 2 | FR-WP7 |
 | `short_cycle_min_s` | s | 30 | 5–300 | 2 | FR-WP7 |
@@ -422,8 +501,9 @@ the timer. `off` clears it.
 | `decay_rate_psi_min` | psi/min | set at commissioning | 0.1–10 | 2 | FR-D4 |
 | `buzzer` | boolean | false | — | 1B | FR-UI2 |
 
-The PRD sets the defaults; the ranges are this contract's. Keys for calibration constants
-(FR-C3) and the device ID are set from the panel or serial console, not over MQTT.
+The PRD sets the defaults; the ranges, and the `surge_end_ratio` default, are this
+contract's. Keys for calibration constants (FR-C3), the device ID and `control_mode` (§4.0)
+are set from the panel or serial console, not over MQTT.
 
 ### 4.7 Validation and rejection codes
 
@@ -437,7 +517,7 @@ Every `cmd/*` message is checked in this order, and the first failure rejects it
 | 4 | Enum values listed. Unknown JSON fields are ignored, not rejected | `unknown_value` |
 | 5 | Numbers in range, and cross-key rules hold | `out_of_range` |
 | 6 | `cmd/config` schema matches | `schema_mismatch` |
-| 7 | The action isn't forbidden: a safety ack, or an `open_request` the interlock refuses | `requires_panel`, `interlock` |
+| 7 | The action isn't forbidden: a safety ack, an `open_request` the interlock refuses, or an `auto` in `manual` control mode | `requires_panel`, `interlock`, `control_mode` |
 
 A rejected command changes nothing and is logged (FR-A5) and reported on `event/command`.
 A command for a later phase's topic or action is `rejected` with `unknown_value` until that
@@ -645,7 +725,7 @@ components. HA adds them and keeps the existing ones.
       "uniq_id": "<device_id>_valve_state",
       "name": "Valve state",
       "dev_cla": "enum",
-      "ops": ["open", "closed", "opening", "closing", "fault"],
+      "ops": ["open", "closed", "fault"],
       "stat_t": "aqualink/<device_id>/state/valve",
       "val_tpl": "{{ value_json.state }}"
     }
@@ -670,7 +750,8 @@ components. HA adds them and keeps the existing ones.
 | `health` | sensor | enum | `state/health` `rollup` | R/O | 1A | `json_attr_t` = `state/health`, template returns `alerts`, so automations see the list |
 | `health_reason` | sensor | — | `state/health` `reason` | R/O | 1A | |
 | `alert_count` | sensor | — | `state/health` `alert_count` | R/O | 1A | |
-| `uv_enable` | switch | — | `state/uv` `mode` (`auto` = ON) | `cmd/uv` `auto` / `off` | 1A | FR-M2 "switch for UV power" |
+| `control_mode` | sensor | enum | `state/health` `control_mode` | R/O | 1A | §4.0 |
+| `uv_enable` | switch | — | `state/uv` `mode` (`on` or `auto` = ON) | `cmd/uv` `on` / `off` | 1A | FR-M2 "switch for UV power". `on` works in both control modes |
 | `uv_power` | binary_sensor | `power` | `state/uv` `power` | R/O | 1A | The relay, as opposed to the mode |
 | `uv_state` | sensor | enum | `state/uv` `state` | R/O | 1A | |
 | `uv_ready` | binary_sensor | — | `state/uv` `ready` | R/O | 1A | FR-M2 |
@@ -678,9 +759,10 @@ components. HA adds them and keeps the existing ones.
 | `uv_sense_fault` | binary_sensor | `problem` | `state/uv` `sense_fault_latched` | R/O | 1A | FR-M3 |
 | `lamp_hours` | sensor | `duration` / h | `state/uv` `lamp_h` | R/O | 1A | `state_class: total_increasing` |
 | `lamp_days` | sensor | `duration` / d | `state/uv` `lamp_d` | R/O | 1A | |
+| `lamp_replaced_at` | sensor | `timestamp` | `state/uv` `lamp_replaced_ts` | R/O | 1A | |
 | `lamp_replaced` | button | — | — | `cmd/service` `{"action":"lamp_replaced"}` | 1A | FR-M2 service button |
-| `valve_mode` | select | — | `state/valve` `mode` | `cmd/valve` `auto` / `closed` | 1A | |
-| `valve_open_request` | button | — | — | `cmd/valve` `open_request` | 1A | |
+| `valve_enable` | switch | — | `state/valve` `mode` (`open_request` or `auto` = ON) | `cmd/valve` `open_request` / `closed` | 1A | The manual on/off, as the Zen17 is today. Shows OFF again after a protective close |
+| `valve_mode` | select | — | `state/valve` `mode` | `cmd/valve` `auto` / `closed` | 1A | Only useful in `auto` control mode; HA may hide it |
 | `valve_open` | binary_sensor | `opening` | `state/valve` `state == "open"` | R/O | 1A | FR-M2 |
 | `valve_state` | sensor | enum | `state/valve` `state` | R/O | 1A | |
 | `valve_closed_reason` | sensor | enum | `state/valve` `closed_reason` | R/O | 1A | |
@@ -707,7 +789,11 @@ components. HA adds them and keeps the existing ones.
 | `pump_run_hours` | sensor | `duration` / h | `state/pump` `run_h_total` | R/O | 2 | `total_increasing` |
 | `pump_starts` | sensor | — | `state/pump` `starts_total` | R/O | 2 | `total_increasing` |
 | `pump_duty` | sensor | % | `state/pump` `duty_pct` | R/O | 2 | |
-| `pump_last_start` | sensor | `duration` / ms | `state/pump` `last_start.duration_ms` | R/O | 2 | `json_attr_t` for the rest |
+| `pump_surge_peak` | sensor | `current` / A | `state/pump` `last_start.surge_peak_a` | R/O | 2 | `state_class: measurement`; `json_attr_t` = `last_start` |
+| `pump_surge_duration` | sensor | `duration` / ms | `state/pump` `last_start.surge_ms` | R/O | 2 | `state_class: measurement` |
+| `pump_steady_current` | sensor | `current` / A | `state/pump` `last_cycle.steady_a` | R/O | 2 | `state_class: measurement`; `json_attr_t` = `last_cycle` |
+| `pump_steady_deviation` | sensor | `current` / A | `state/pump` `last_cycle.steady_dev_a` | R/O | 2 | `state_class: measurement` |
+| `pump_baseline` | sensor | — | `state/pump` `baseline.cycles_learned` | R/O | 2 | diag; `json_attr_t` = `baseline` |
 | `mains` | binary_sensor | `power` | `state/power` `mains` | R/O | 2 | FR-M2 |
 | `ups_shed` | binary_sensor | `problem` | `state/power` `shed` | R/O | 2 | |
 | `ride_through` | sensor | `duration` / s | `state/power` `last_ride_through_s` | R/O | 2 | |
@@ -728,12 +814,13 @@ No entity sends anything that clears a safety latch, and no `button` exists for 
 
 ## 7. Open items
 
-These don't block Phase 1A.
+None of these block Phase 1A.
 
-1. **Guided away shutdown and return (FR-HA3, FR-HA4).** Each step is confirmed, but the
-   PRD doesn't say whether confirmation is at the panel, in HA, or both. If HA can confirm,
-   `cmd/service` gains `away_step` actions. Decide before the task that implements FR-HA3.
-2. **Config ranges** in §4.6 are this contract's proposal. FW-02 enforces them; bench and
+1. ~~**Guided away shutdown and return (FR-HA3, FR-HA4).**~~ Decided 2026-12-06: kept, and
+   run by HA as scripts through the ordinary commands, with each step confirmed in HA. No
+   `cmd/service` actions are needed. The panel keeps its own shutdown and enable (FR-UI4).
+2. ~~**Boot and shed recovery in `manual` (§4.0).**~~ Decided 2026-12-06: UV and the valve
+   both wait for a command.
+3. **Config ranges** in §4.6 are this contract's proposal. FW-02 enforces them; bench and
    commissioning may move them.
-3. **Phase 3 fast-path pump data** (§6.4) would add fields to `state/pump.last_start`, not a
-   new topic.
+4. **Phase 3 fast-path pump data** (§6.4) goes in `state/pump.ext`, not a new topic.
