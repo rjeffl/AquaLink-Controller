@@ -224,7 +224,7 @@ until Phase 1B.
   This is the safety core: tests are exhaustive and reviewed before merge. Split into two
   sessions (UV, then valve and branch) if one runs long.
 
-#### [ ] FW-04 Alerts and health roll-up
+#### [x] FW-04 Alerts and health roll-up
 
 - **Depends on:** FW-01, IF-01
 - **Covers:** FR-D6, FR-D7, FR-UI2 (trigger)
@@ -232,6 +232,12 @@ until Phase 1B.
   rate-limited, and flagged safety (panel clear only) or informational (HA can ack). Roll-up
   to `ok`, `attention`, or `fault` with a reason. A log-only flag per alert, for Phase 2.
 - **Done when:** native tests cover latching, ack rules by class, rate limiting, and roll-up.
+- **Result:** `firmware/src/logic/alerts.{h,cpp}` in `env:native`, with
+  `test/test_alerts`. One fixed slot per catalog ID, no heap. Producers see `AlertSink`;
+  `notifySeq()` is the rate-limited notify signal and `forceAlertPage()` the FR-UI2 trigger.
+  No ack removes a safety alert, from either source; only the interlock's `clearSafety()`.
+  Contract revision 4 fixes the §5.3 roll-up wording (an unacked alarm faults; an acked one
+  still active is attention). `Now` lives in `alerts.h` until FW-02's time source lands.
 
 #### [ ] FW-05 Board additions: AC relay, relays-off-first, inputs, watchdog
 

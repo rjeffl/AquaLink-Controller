@@ -4,8 +4,16 @@
 **Implements:** [PRD v0.7](./AquaLink-PRD.md) §8.1, §8.2, FR-M1 to FR-M4, FR-D6, FR-D7
 **Consumers:** FW-04 (alert registry), FW-03 (interlock, through the alert interface),
 FW-07 and later comms tasks, HA-01 and later HA tasks
-**Status:** Accepted, revision 3 (2026-12-07). Later changes are numbered revisions with a
+**Status:** Accepted, revision 4 (2026-12-07). Later changes are numbered revisions with a
 note here.
+
+> **Revision 4.** From FW-04 (alert registry):
+> - **Roll-up wording** (§5.3). An alarm sets `fault` while it is unacked, active or not. An
+>   acked alarm that is still active sets `attention`. Revision 3 said "active or unacked",
+>   which contradicted the `attention` rule.
+> - **§5.5 is now code**: `firmware/src/logic/alerts.h`. The record adds `last_uptime_s`
+>   internally for ordering; the wire record is unchanged. A record's `severity` is the
+>   highest raised into it.
 
 > **Revision 3.** The open items are closed, and the contract is accepted as v1:
 > - **MQTT client is espMqttClient 1.7.3** (§1.5). PubSubClient publishes at QoS 0 only, and
@@ -610,7 +618,7 @@ and HA notifications.
 
 Ignoring `log_only` records:
 
-- **`fault`** if any listed record is `safety`, or is an `alarm` that is active or unacked.
+- **`fault`** if any listed record is `safety`, or is an unacked `alarm`, active or not.
 - **`attention`** if any listed record is otherwise present (a `warning`, or an acked alarm
   still active).
 - **`ok`** otherwise.
@@ -654,7 +662,9 @@ FR-D7 says latched safety faults (§5.4, §5.5) need the panel, so the low-press
 
 ### 5.5 Module interface — sketch for FW-04
 
-A sketch, not code to compile. FW-04 creates the header in `firmware/` and may change names.
+The original sketch, kept for the design notes. The code is `firmware/src/logic/alerts.h`
+(FW-04), which adds `rollupReason`, `notifySeq`, `changeSeq`, `setLogOnly` and
+`forceAlertPage` (FR-UI2).
 It keeps the split: **FW-03 and other producers see only `AlertSink`**, so they can be built
 and tested against a fake before FW-04 lands. The time type is FW-02's.
 
