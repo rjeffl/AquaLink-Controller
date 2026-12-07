@@ -1,8 +1,8 @@
 # AquaLink — Water System Controller PRD
 
-**Version:** 0.8
-**Date:** 2026-12-06
-**Supersedes:** v0.7 (2026-12-06). Earlier versions are in [`archive/`](./archive/) and git history
+**Version:** 0.9
+**Date:** 2026-12-07
+**Supersedes:** v0.8 (2026-12-06). Earlier versions are in [`archive/`](./archive/) and git history
 **Status:** Draft for review
 **Review record:** [`archive/AquaLink-PRD-v0.2-review.md`](./archive/AquaLink-PRD-v0.2-review.md)
 **Hardware selection:** [`Hardware-selection-v0.4.md`](./Hardware-selection-v0.4.md),
@@ -12,6 +12,13 @@ below are not used in this document)
 **Implementation plan:** [`Implementation-plan.md`](./Implementation-plan.md)
 **MQTT and interface contract:** [`mqtt-contract.md`](./mqtt-contract.md)
 
+> **Changes from v0.8.** The MQTT contract is accepted (revision 3).
+> - **MQTT client is espMqttClient 1.7.3 (D30).** PubSubClient publishes at QoS 0 only.
+> - **Broker access (D30):** AquaLink has its own Mosquitto user on port 1883 with no TLS,
+>   and an ACL lets only HA's user publish commands to AquaLink.
+> - **The contract's config ranges are frozen as v1.** Bench and site results change them
+>   through a numbered contract revision.
+>
 > **Changes from v0.7.** From the review of the MQTT contract.
 > - **Control mode (FR-V9).** Default `manual`: firmware never opens the valve or powers UV
 >   by itself, matching today's manual on/off through the Zen17. Protective closes are
@@ -1388,6 +1395,7 @@ supply (D21, D22).
 | D27 | Mains-sense source | **Closed 2026-12-06** — generator-backed, non-UPS receptacle beside the UPS; 5 V USB or 12 V adapter per FR-DI2 |
 | D28 | Cutover order | **Closed 2026-12-06** — valve, UV and pump switch first (Phase 1A), removing the Zen17, Z-Wave switch and Mimo2+ together; pressure firmware second (Phase 1B), with no low-pressure alert in between. Installed sensors and valve stay in place; a spare MIPAN serves the bench |
 | D29 | microSD card | **Open, decide before panel assembly** — the AC module covers the slot once mated, and USB is unreachable once mounted. A card, if fitted, is permanent and read only over WiFi; without one, FR-A2 and FR-DX3 need another store (plan task IF-02) |
+| D30 | MQTT client and broker access | **Closed 2026-12-07** — espMqttClient 1.7.3 (QoS 1); own Mosquitto user, port 1883, no TLS; broker ACL so only HA's user publishes `cmd/*` (contract §1.5) |
 
 ---
 
@@ -1441,7 +1449,7 @@ To be completed as dependencies are fixed.
 | M5StamPLC 1.2.0 | Board support | TBD — confirm |
 | M5Unified 0.2.20 / M5GFX 0.2.27 | Display, buttons | MIT — confirm |
 | ModbusMaster or eModbus | RS485 master | TBD |
-| PubSubClient or AsyncMqttClient | MQTT | MIT — confirm |
+| espMqttClient 1.7.3 | MQTT (D30) | MIT |
 | ArduinoJson | Payloads | MIT |
 | ESP-IDF / Arduino-ESP32 (espressif32 6.13.0) | Framework | Apache 2.0 / LGPL |
 

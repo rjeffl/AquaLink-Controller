@@ -4,8 +4,21 @@
 **Implements:** [PRD v0.7](./AquaLink-PRD.md) §8.1, §8.2, FR-M1 to FR-M4, FR-D6, FR-D7
 **Consumers:** FW-04 (alert registry), FW-03 (interlock, through the alert interface),
 FW-07 and later comms tasks, HA-01 and later HA tasks
-**Status:** Draft, revision 2 (review of 2026-12-06 folded in)
+**Status:** Accepted, revision 3 (2026-12-07). Later changes are numbered revisions with a
+note here.
 
+> **Revision 3.** The open items are closed, and the contract is accepted as v1:
+> - **MQTT client is espMqttClient 1.7.3** (§1.5). PubSubClient publishes at QoS 0 only, and
+>   §1.4 needs QoS 1. GateLink's bridge made the same switch.
+> - **Broker access** (§1.5): AquaLink has its own Mosquitto user on port 1883 with no TLS,
+>   and an ACL limits what each user can read and write. Only HA's user can publish to
+>   `cmd/*`.
+> - **The §4.6 ranges are frozen** as v1. Bench and site results change them only through a
+>   numbered revision.
+> - **Storage and local access follow IF-02.** The outage buffer goes to the store IF-02
+>   chooses, not necessarily SD. `control_mode` and the other local settings are set from
+>   the panel or IF-02's local access path. The serial console is the bench path.
+>
 > **Revision 2.** From the first review:
 > - **Control mode** (§4.0). A `control_mode` setting, default `manual`, stops firmware from
 >   opening the valve or powering UV on its own. Only the panel or serial console changes it.
@@ -94,7 +107,33 @@ Firmware publishes no volume. Gallon totals (`water`, `total_increasing`) are HA
   deadbands listed per topic. Publishing is throttled to at most 2 messages per second per
   topic, and a newer value replaces one still waiting.
 - **The network never blocks `logic`** (§7.2). A publish that can't go out is dropped,
-  except alerts, which FR-A2 buffers to SD and summarizes on reconnect.
+  except alerts, which FR-A2 buffers to the store IF-02 chooses and summarizes on
+  reconnect.
+
+### 1.5 Client and broker access
+
+- **Client library:** `bertmelis/espMqttClient@1.7.3`, pinned. It publishes at QoS 1 and
+  sizes its buffers per message, so §1.2's limits need no build flag. Run its loop from
+  `comms`, not its own FreeRTOS task, so `logic` never waits on it (§7.2).
+- **Broker:** the Mosquitto add-on on HA (`mc-home-assistant`), port 1883, plain TCP on the
+  LAN. No TLS: the broker and the controller share a trusted LAN, and TLS would cost about
+  40 KB of heap and certificate handling on the device.
+- **Credentials:** AquaLink connects as its own broker user, `aqualink`, never as HA's user
+  or a shared one. The user name and password live in NVS and are set from the panel or
+  IF-02's local access path, never over MQTT. `state/config` never shows them.
+- **Client ID** is `device_id`. The session is clean: firmware resubscribes on every
+  connect, and the retained `cmd/away` and `homeassistant/status` arrive again.
+- **ACL** on the broker. Unlisted topics are denied:
+
+  | User | Read | Write |
+  |---|---|---|
+  | `aqualink` | `aqualink/<device_id>/cmd/#`, `homeassistant/status`, `droplet-<id>/#` | `aqualink/<device_id>/#` except `cmd/#`, `homeassistant/device/<device_id>/config` |
+  | HA's MQTT user | `aqualink/#`, `homeassistant/#` | `aqualink/+/cmd/#`, `homeassistant/status` |
+
+  With this ACL, a compromised or misbehaving AquaLink can't publish a command, and no
+  other broker client can command AquaLink. Mosquitto's ACL and user files are HA-side
+  work (HA-01). The other users on the broker keep their current access, plus a deny on
+  `aqualink/#`.
 
 ---
 
@@ -369,9 +408,9 @@ through the Zen17, and the Viqua contact keeps it safe.
   Whenever firmware turns UV off in `manual`, its mode becomes `off`, so `state/uv` and
   HA's switch show what will happen. The accepted cost: after any reset the house has no
   water until someone turns UV on and requests the valve, then waits out the warm-up.
-- **Changing the mode is local only:** the panel or the serial console, confirm-guarded,
-  persisted. USB, and so the serial console, can't be reached once the panel is mounted;
-  plan task IF-02 settles the replacement path. No MQTT command changes it, so HA can't hand control to the firmware. It's
+- **Changing the mode is local only:** from the panel or IF-02's local access path,
+  confirm-guarded and persisted. The serial console does it on the bench. Once the panel is
+  mounted, USB can't be reached. No MQTT command changes it, so HA can't hand control to the firmware. It's
   reported in `state/health.control_mode`.
 - **A change of mode changes nothing physical.** Going to `manual`, a UV mode of `auto`
   becomes `on`; a valve mode of `auto` becomes `open_request` if the valve is open, else
@@ -502,8 +541,12 @@ the timer. `off` clears it.
 | `buzzer` | boolean | false | — | 1B | FR-UI2 |
 
 The PRD sets the defaults; the ranges, and the `surge_end_ratio` default, are this
-contract's. Keys for calibration constants (FR-C3), the device ID and `control_mode` (§4.0)
-are set from the panel or serial console, not over MQTT.
+contract's. **The ranges are frozen as v1** (revision 3). FW-02 enforces them. A bench or
+site result that needs a different range changes it through a numbered contract revision,
+recorded in the `docs/bench/` or `docs/commissioning/` file that found it. Calibration
+constants (FR-C3), the device ID, broker credentials and `control_mode` (§4.0) have no keys
+here. They're set from the panel or IF-02's local access path (the serial console on the
+bench), never over MQTT.
 
 ### 4.7 Validation and rejection codes
 
@@ -814,13 +857,19 @@ No entity sends anything that clears a safety latch, and no `button` exists for 
 
 ## 7. Open items
 
-None of these block Phase 1A.
+All are closed. Item 7 belongs to IF-02 and changes no topic or payload.
 
 1. ~~**Guided away shutdown and return (FR-HA3, FR-HA4).**~~ Decided 2026-12-06: kept, and
    run by HA as scripts through the ordinary commands, with each step confirmed in HA. No
    `cmd/service` actions are needed. The panel keeps its own shutdown and enable (FR-UI4).
 2. ~~**Boot and shed recovery in `manual` (§4.0).**~~ Decided 2026-12-06: UV and the valve
    both wait for a command.
-3. **Config ranges** in §4.6 are this contract's proposal. FW-02 enforces them; bench and
-   commissioning may move them.
-4. **Phase 3 fast-path pump data** (§6.4) goes in `state/pump.ext`, not a new topic.
+3. ~~**Config ranges** in §4.6.~~ Decided 2026-12-07: frozen as v1, and changed only
+   through a numbered revision.
+4. ~~**Phase 3 fast-path pump data.**~~ Decided: it goes in `state/pump.ext` (§3.4), not a
+   new topic.
+5. ~~**MQTT client.**~~ Decided 2026-12-07: espMqttClient 1.7.3 (§1.5).
+6. ~~**Broker authentication.**~~ Decided 2026-12-07: its own user, an ACL, no TLS (§1.5).
+7. **Outside this contract, owned by IF-02:** the outage-buffer store (D29) and the
+   mounted-panel replacement for the serial console. The contract names neither, so neither
+   choice changes a topic or payload.
