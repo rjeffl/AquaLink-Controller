@@ -10,7 +10,7 @@
 // What it guarantees, and the tests check:
 // - Boot starts with both relays off. A stored latch keeps the valve closed (FR-V4, FR-UV7).
 // - The valve relay is on only while UV is on and ready, no latch is set, the branch is
-//   live, no shed or panel shutdown holds, the dwell has passed and an open is wanted.
+//   live, no mains-loss or panel shutdown holds, the dwell has passed and an open is wanted.
 //   Every close is immediate; the dwell delays only opening (FR-V6).
 // - Four safety latches (contract §5.4): uv_fault (FR-UV6, FR-UV3 timeout), uv_sense_fault
 //   (FR-UV8), valve_circuit_fault (FR-V7, R-LEGACY-3), valve_branch_fault (FR-V8). Each is
@@ -41,7 +41,7 @@ struct Inputs {
   bool v12;       // DI 1: 12 V at the valve
   bool not_ready; // DI 2: Viqua NC closed. True whenever the Viqua isn't ready
   bool branch;    // DI 5: valve branch live after the fuse
-  bool ups_shed;  // FR-PW4 shed in force (Phase 2; false until then)
+  bool mains_loss; // FR-PW4 mains-loss shutdown in force (Phase 2; false until then)
 };
 
 struct Outputs {
@@ -51,12 +51,12 @@ struct Outputs {
 
 enum class UvMode : uint8_t { Off, On, Auto };                 // contract §3.2 `mode`
 enum class UvState : uint8_t { Off, Warming, Ready, Fault };   // contract §3.2 `state`
-enum class UvOffReason : uint8_t { None, Boot, Command, UpsShed, PanelShutdown };
+enum class UvOffReason : uint8_t { None, Boot, Command, MainsLoss, PanelShutdown };
 enum class ValveMode : uint8_t { Closed, OpenRequest, Auto };  // contract §3.3 `mode`
 enum class ValveState : uint8_t { Closed, Open, Fault };
 // Contract §3.3 `closed_reason`, in its list order: the first that holds is reported.
 enum class ClosedReason : uint8_t {
-  None, Boot, Command, NoRequest, UvNotReady, UvFault, ValveFault, BranchLost, UpsShed,
+  None, Boot, Command, NoRequest, UvNotReady, UvFault, ValveFault, BranchLost, MainsLoss,
   PanelShutdown
 };
 enum class Pending : uint8_t { None, On, Off };
@@ -212,7 +212,7 @@ class Interlock {
 
   // Holds
   bool shutdown_ = false;
-  bool shed_     = false;
+  bool mains_loss_ = false;
 
   ControlMode last_control_ = ControlMode::Manual;
   uint32_t    modes_rev_    = 0;

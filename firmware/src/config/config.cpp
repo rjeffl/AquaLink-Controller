@@ -51,7 +51,7 @@ const KeyInfo kKeys[kKeyCount] = {
     {"ct_plaus_rise_psi", 31, T::Real, true, 15, 5, 40, true, 2},
     {"ct_plaus_window_s", 32, T::Int, true, 300, 60, 1800, true, 2},
     {"mains_alert_s", 33, T::Int, true, 45, 20, 300, true, 2},
-    {"shed_delay_s", 34, T::Int, true, 45, 20, 300, true, 2},
+    {"mains_loss_delay_s", 34, T::Int, true, 45, 20, 300, true, 2},
     {"freeze_f", 35, T::Int, true, 40, 32, 60, true, 2},
     {"unmetered_debounce_s", 36, T::Int, true, 15, 10, 120, true, 2},
     {"unmetered_alert_s", 37, T::Int, true, 1200, 300, 7200, true, 2},

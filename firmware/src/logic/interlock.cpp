@@ -28,7 +28,7 @@ const char* interlock_reason(ClosedReason r) {
     case ClosedReason::UvFault: return "interlock: uv_fault";
     case ClosedReason::ValveFault: return "interlock: valve_fault";
     case ClosedReason::BranchLost: return "interlock: branch_lost";
-    case ClosedReason::UpsShed: return "interlock: ups_shed";
+    case ClosedReason::MainsLoss: return "interlock: mains_loss";
     case ClosedReason::PanelShutdown: return "interlock: panel_shutdown";
     default: return "interlock";
   }
@@ -59,7 +59,7 @@ const char* wire(UvOffReason r) {
   switch (r) {
     case UvOffReason::Boot: return "boot";
     case UvOffReason::Command: return "command";
-    case UvOffReason::UpsShed: return "ups_shed";
+    case UvOffReason::MainsLoss: return "mains_loss";
     case UvOffReason::PanelShutdown: return "panel_shutdown";
     default: return "";
   }
@@ -87,7 +87,7 @@ const char* wire(ClosedReason r) {
     case ClosedReason::UvFault: return "uv_fault";
     case ClosedReason::ValveFault: return "valve_fault";
     case ClosedReason::BranchLost: return "branch_lost";
-    case ClosedReason::UpsShed: return "ups_shed";
+    case ClosedReason::MainsLoss: return "mains_loss";
     case ClosedReason::PanelShutdown: return "panel_shutdown";
     default: return "";
   }
@@ -117,7 +117,7 @@ void Interlock::begin(const PersistedModes& stored, Now now) {
   boot_hold_       = true;
   request_active_  = false;
   shutdown_        = false;
-  shed_            = false;
+  mains_loss_            = false;
   branch_was_live_ = false;
   have_inputs_     = false;
   circuit_timing_  = false;
@@ -185,7 +185,7 @@ bool Interlock::uvReady(Now now) const {
 }
 
 bool Interlock::wantUvPower() const {
-  return uv_mode_ != UvMode::Off && !shed_ && !shutdown_;
+  return uv_mode_ != UvMode::Off && !mains_loss_ && !shutdown_;
 }
 
 bool Interlock::uvOnTheWay(Now now) const {
@@ -205,7 +205,7 @@ ClosedReason Interlock::interlockBlocker(Now now, bool skip_on_the_way) const {
   if (latched_[kUvFault] || latched_[kUvSense]) return ClosedReason::UvFault;
   if (latched_[kCircuit]) return ClosedReason::ValveFault;
   if (branchLost()) return ClosedReason::BranchLost;
-  if (shed_) return ClosedReason::UpsShed;
+  if (mains_loss_) return ClosedReason::MainsLoss;
   if (shutdown_) return ClosedReason::PanelShutdown;
   return ClosedReason::None;
 }
@@ -275,17 +275,17 @@ void Interlock::tick(const Inputs& in, Now now) {
 
   applyControlMode();
 
-  // UPS shed (FR-PW4): protective, both modes. In manual it also ends the commands in force.
-  if (in.ups_shed && !shed_) {
-    shed_ = true;
-    LOG_W(kTag, "ups shed");
+  // Mains-loss shutdown (FR-PW4): protective, both modes. In manual it also ends the commands in force.
+  if (in.mains_loss && !mains_loss_) {
+    mains_loss_ = true;
+    LOG_W(kTag, "mains-loss shutdown");
     if (manual()) {
       setUvMode(UvMode::Off);
       cancelRequest();
     }
-  } else if (!in.ups_shed && shed_) {
-    shed_ = false;
-    LOG_I(kTag, "ups shed over");
+  } else if (!in.mains_loss && mains_loss_) {
+    mains_loss_ = false;
+    LOG_I(kTag, "mains-loss shutdown over");
   }
 
   checkFaults(now);
@@ -378,13 +378,13 @@ void Interlock::stepUv(Now now) {
       LOG_I(kTag, "uv on");
     }
   } else if (!want && uv_power_) {
-    // Shed and panel shutdown are protective and immediate. A command waits out the
+    // Mains-loss and panel shutdown are protective and immediate. A command waits out the
     // minimum on-time.
-    const bool forced = shed_ || shutdown_;
+    const bool forced = mains_loss_ || shutdown_;
     if (forced || since(now, uv_on_since_) >= cfg_.u32(Key::UvMinOnS)) {
       uv_power_     = false;
       uv_off_since_ = now.mono_s;
-      off_reason_   = shed_       ? UvOffReason::UpsShed
+      off_reason_   = mains_loss_       ? UvOffReason::MainsLoss
                       : shutdown_ ? UvOffReason::PanelShutdown
                                   : UvOffReason::Command;
       LOG_I(kTag, "uv off reason=%s", wire(off_reason_));
@@ -440,7 +440,7 @@ CmdResult Interlock::uvCommand(UvCmd cmd, Now now) {
     return {Result::Accepted, ""};
   }
   if (shutdown_) return {Result::Deferred, "panel_shutdown"};
-  if (shed_) return {Result::Deferred, "ups_shed"};
+  if (mains_loss_) return {Result::Deferred, "mains_loss"};
   if (!uv_power_) return {Result::Deferred, "uv_min_off_time"};
   return {Result::Accepted, ""};
 }

@@ -242,7 +242,7 @@ until Phase 1B.
   and the dwell gates only opening; the branch latch uses `valve_fault_debounce_s`; DI 1
   and DI 2 are trusted only after the branch has been live for `uv_sense_settle_s` (their
   debounce lags DI 5's); the minimum off-time also runs from boot, so `auto` restores UV
-  after 300 s by default; UV commands during a shed or panel shutdown are `deferred` and
+  after 300 s by default; UV commands during a mains-loss or panel shutdown are `deferred` and
   apply when the hold ends. Not here: FR-UV5 lamp hours and `lamp_age`, and persisting the
   UV and valve modes (the interlock exposes `persistedModes()` and a revision for FW-06).
 
@@ -571,10 +571,10 @@ time after FW-04.
 
 - **Depends on:** FW-03, FW-06
 - **Covers:** FR-PW1 to FR-PW7
-- **Work:** `sensors/power.cpp`. Mains sense on DI 3, generator-failure alert, UPS shed,
+- **Work:** `sensors/power.cpp`. Mains sense on DI 3, generator-failure alert, mains-loss shutdown,
   restore recovery blocked by any safety latch, ride-through timing, enclosure temperature,
   VIN.
-- **Done when:** native tests cover a normal transfer, a generator failure, a shed, and
+- **Done when:** native tests cover a normal transfer, a generator failure, a mains-loss shutdown, and
   recovery with and without a latch.
 
 #### [ ] FW-16 Leak and anomaly detection

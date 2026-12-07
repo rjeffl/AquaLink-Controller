@@ -32,7 +32,7 @@ enum class Key : uint8_t {
   LpWarnPsi, LpAlarmPsi, LpTripDebounceS, DiagRaw,
   FlowDeadbandGpm, QualifyMinGpm, PumpOnA, PumpOffA, PumpStartWindowS, SurgeEndRatio,
   PumpStartMargin, ShortCyclePerH, ShortCycleMinS, DryRunPct, MaxRunS, OverloadRatio,
-  CtPlausRisePsi, CtPlausWindowS, MainsAlertS, ShedDelayS, FreezeF,
+  CtPlausRisePsi, CtPlausWindowS, MainsAlertS, MainsLossDelayS, FreezeF,
   UnmeteredDebounceS, UnmeteredAlertS, HydrantExpireS, DecayRatePsiMin, Buzzer,
   Count
 };

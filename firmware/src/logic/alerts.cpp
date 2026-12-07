@@ -42,7 +42,7 @@ constexpr AlertInfo kInfo[kAlertCount] = {
     {"pump_dry_run", "Pump dry run", C::Info, S::Alarm, true},
     {"pump_overload", "Pump overload", C::Info, S::Alarm, true},
     {"generator_fail", "Generator fail", C::Info, S::Alarm, false},
-    {"ups_shed", "UPS shed", C::Info, S::Alarm, false},
+    {"mains_loss_shutdown", "Mains-loss shutdown", C::Info, S::Alarm, false},
     {"enclosure_freeze", "Enclosure freeze", C::Info, S::Alarm, false},
     {"unmetered_draw", "Unmetered draw", C::Info, S::Warning, true},
     {"pressure_decay", "Pressure decay", C::Info, S::Warning, true},

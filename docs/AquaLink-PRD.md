@@ -1,8 +1,8 @@
 # AquaLink — Water System Controller PRD
 
-**Version:** 0.10
+**Version:** 0.11
 **Date:** 2026-12-07
-**Supersedes:** v0.9 (2026-12-07). Earlier versions are in [`archive/`](./archive/) and git history
+**Supersedes:** v0.10 (2026-12-07). Earlier versions are in [`archive/`](./archive/) and git history
 **Status:** Draft for review
 **Review record:** [`archive/AquaLink-PRD-v0.2-review.md`](./archive/AquaLink-PRD-v0.2-review.md)
 **Hardware selection:** [`Hardware-selection-v0.4.md`](./Hardware-selection-v0.4.md),
@@ -12,6 +12,11 @@ below are not used in this document)
 **Implementation plan:** [`Implementation-plan.md`](./Implementation-plan.md)
 **MQTT and interface contract:** [`mqtt-contract.md`](./mqtt-contract.md)
 
+> **Changes from v0.10.** "UPS shed" is renamed the **mains-loss shutdown** (FR-PW4): the
+> firmware's own protective shutdown when mains stays absent past the delay, meaning the
+> generator didn't pick up. Being on UPS battery alone triggers nothing. MQTT values,
+> the alert and the config key follow (contract revision 5).
+>
 > **Changes from v0.9.** Service access once the panel is mounted (plan task IF-02).
 > - **No microSD card (D29).** The event log, outage buffer and high-rate captures go to
 >   the `storage` partition in internal flash, and come off over WiFi. HA keeps long-term
@@ -43,8 +48,8 @@ below are not used in this document)
 > - **Pump health metrics (FR-WP3, FR-WP5, FR-WP5a):** surge peak, surge duration, steady current
 >   and its deviation, each against a learned baseline.
 > - **Q9 answered:** the Viqua D4+ exposes nothing beyond the dry contact.
-> - **In manual mode, UV and the valve both wait for a command after a reboot or a UPS
->   shed (FR-V9, Q12 answered).**
+> - **In manual mode, UV and the valve both wait for a command after a reboot or a
+>   mains-loss shutdown (FR-V9, Q12 answered).**
 > - **Guided away shutdown and return move to HA (FR-HA3, FR-HA4, Q11 answered).** HA
 >   scripts run them through the ordinary UV and valve commands. Firmware keeps `auto`
 >   mode, UV restore included, but it's off in `manual`.
@@ -296,7 +301,7 @@ anything analytical lives in HA and may.**
 | UV interlock, valve fail-safe, latched faults | Firmware | None — hardware interlock persists |
 | Pressure acquisition and decay detection | Firmware | None |
 | Pump current, cycle detection, dry-run alarms | Firmware | None |
-| Mains sense and UPS shed | Firmware | None |
+| Mains sense and mains-loss shutdown | Firmware | None |
 | Flow rate and volume | Droplet → MQTT | Analytics pause; unmetered-draw state goes unknown; no safety impact |
 | Filter fouling model and service life | HA | Trend gap; no safety impact |
 | Consumption trending, drawdown history | HA | Trend gap |
@@ -580,12 +585,12 @@ Either way the valve has no power and is closed, so the outcome is fail-safe.
 **FR-V9. Control mode.** A persisted setting, `manual` (default) or `auto`, decides whether
 firmware may turn UV on or open the valve by itself.
 - **`manual`:** UV powers on and the valve opens only on an explicit command from HA or the
-  panel, the valve through the interlock. After any close (command, latch, shed, panel
-  shutdown, reboot) the valve stays closed until the next open command. Likewise, after a
-  reboot or the end of a UPS shed, UV stays off until commanded on. The accepted cost is
+  panel, the valve through the interlock. After any close (command, latch, mains-loss or
+  panel shutdown, reboot) the valve stays closed until the next open command. Likewise, after a
+  reboot or the end of a mains-loss shutdown, UV stays off until commanded on. The accepted cost is
   that any reset leaves the house without water until someone acts.
 - **`auto`:** firmware opens the valve whenever the interlock allows, and restores UV after
-  a reboot or a shed. It's kept and built, but off while the mode is `manual`.
+  a reboot or a mains-loss shutdown. It's kept and built, but off while the mode is `manual`.
 - **Protective actions are the same in both.** The mode governs only the step back on.
 - The mode is changed only at the panel or the service console (FR-DX6), confirm-guarded,
   never over MQTT. Contract §4.0 has the detail.
@@ -670,8 +675,9 @@ out. Alert with that specific meaning.
 AquaLink** — there is no non-backed outlet nearby, and HA already has visibility of other modules
 around the house. HA correlates.
 
-**FR-PW4. UPS shed.** The PST5 is a 350 VA unit intended for sub-minute bridging. On mains absence
-beyond a configurable shed delay (default 45 s, tuned to sit just past expected generator
+**FR-PW4. Mains-loss shutdown.** The PST5 is a 350 VA unit intended for sub-minute bridging.
+Running on it through the generator transfer is normal and triggers nothing. On mains absence
+beyond a configurable delay (`mains_loss_delay_s`, default 45 s, tuned to sit just past expected generator
 transfer), command the valve closed and cut UV power so the system reaches a known state before
 the UPS is exhausted. Record the reason so recovery is clean.
 
@@ -679,7 +685,7 @@ the UPS is exhausted. Record the reason so recovery is clean.
 return the valve to `auto`. A latched fault from §5.4 blocks recovery.
 
 **FR-PW6. Passive UPS health.** Time every ride-through — how long the UPS carried the load before
-mains returned or shed fired — and publish the trend. A declining ride-through is battery aging,
+mains returned or the mains-loss shutdown fired — and publish the trend. A declining ride-through is battery aging,
 which gives the advance warning that walking in on a sounding UPS alarm does not. This requires no
 additional hardware.
 
@@ -1420,7 +1426,7 @@ supply (D21, D22).
 | D3 | Firmware approach | **Closed** — custom C++ / MQTT |
 | D4 | Viqua contact sensing | **Closed** — NC to DI 2, reversed wiring order per FR-UV2; NC closed in every not-ready state, confirmed 2026-11-14 |
 | D5 | Filter exponent `n` | **Closed** — measured once at commissioning, then fixed; only `K` tracked |
-| D6 | Automatic protective action | **Closed** — alert-only, except UPS shed and the latched UV/valve faults |
+| D6 | Automatic protective action | **Closed** — alert-only, except the mains-loss shutdown and the latched UV/valve faults |
 | D7 | Pump sensing | **Closed** — CT + transducer; energy meter deferred. Path per D15 |
 | D8 | UPS telemetry | **Closed for v1** — passive ride-through timing; NUT on added hardware deferred |
 | D9 | Zen17 / Z-Wave switch | **Closed** — removed and repurposed |
@@ -1523,5 +1529,5 @@ To be completed as dependencies are fixed.
 11. ~~Whether to keep the guided away shutdown and return (FR-HA3, FR-HA4).~~ **Answered
     2026-12-06:** kept, and run in HA through the ordinary commands (§4.2).
 12. ~~In `manual` control mode, whether UV returns to its commanded state after a reset or
-    a shed ends, or waits for a command like the valve does (FR-V9).~~ **Answered
+    a mains-loss shutdown ends, or waits for a command like the valve does (FR-V9).~~ **Answered
     2026-12-06:** it waits for a command.
