@@ -76,8 +76,8 @@ pressure data only drives that alert today.
 
 ```
 Phase 1A — valve and UV (critical); removes Zen17, Z-Wave switch, Mimo2+
-  IF-01 ─► FW-01 ─┬─► FW-02, FW-03, FW-04 (pure logic) ─┐
-                  ├─► FW-05 (board) ────────────────────┼─► FW-06 integration ─► FW-07, FW-08, FW-19
+  IF-01 ─► FW-01 ─┬─► FW-02, FW-03, FW-04, FW-21 (pure logic) ─┐
+                  ├─► FW-05 (board) ───────────────────────────┼─► FW-06 integration ─► FW-07, FW-08, FW-19
                   └─► FW-10 (Modbus) ─┐                 │                          │
   BN-01 bench build ─► BN-02, BN-03, BN-04 ─────────────┘                          │
                       └──────────────┴─► BN-06 (spare MIPAN) ─────────────────┐    │
@@ -243,8 +243,9 @@ until Phase 1B.
   and DI 2 are trusted only after the branch has been live for `uv_sense_settle_s` (their
   debounce lags DI 5's); the minimum off-time also runs from boot, so `auto` restores UV
   after 300 s by default; UV commands during a mains-loss or panel shutdown are `deferred` and
-  apply when the hold ends. Not here: FR-UV5 lamp hours and `lamp_age`, and persisting the
-  UV and valve modes (the interlock exposes `persistedModes()` and a revision for FW-06).
+  apply when the hold ends. Not here: FR-UV5 lamp hours and `lamp_age` (FW-21), and
+  persisting the UV and valve modes (the interlock exposes `persistedModes()` and a revision
+  for FW-06).
 
 #### [x] FW-04 Alerts and health roll-up
 
@@ -261,6 +262,34 @@ until Phase 1B.
   Contract revision 4 fixes the §5.3 roll-up wording (an unacked alarm faults; an acked one
   still active is attention). `Now` moved to FW-02's `clock/clock.h`.
 
+#### [ ] FW-21 UV lamp hours and lamp age
+
+- **Depends on:** FW-02, FW-03, FW-04
+- **Covers:** FR-UV5; contract §3.2 (`lamp_h`, `lamp_d`, `lamp_replaced_ts`, `lamp_status`),
+  §4.4 `lamp_replaced`, §5.4 `lamp_age`
+- **Work:** `logic/lamp.cpp`, Arduino-free, fed each logic tick with the interlock's UV
+  power output and `clock::Now`. The Viqua reports nothing about its lamp, so these are
+  AquaLink's own figures (contract §3.2):
+  - **Lamp hours:** monotonic time with the AC relay on, never wall-clock time, so an NTP
+    step can't change it (§7.4).
+  - **Days since replacement:** from `lamp_replaced_ts` on the wall clock. Decide and
+    document what `lamp_d` reports when the wall clock was unknown at the replacement.
+  - **`lamp_age`:** an info alert, `warning` past `lamp_warn_d`, rising to `alarm` past
+    `lamp_alarm_d`. HA can acknowledge it; `lamp_replaced` resolves it.
+  - **`lamp_replaced`** (from `cmd/service` and the panel): zero the hours, set the
+    timestamp, persist at once.
+  - **Persistence:** a small NVS record through FW-02's backend. Commit hours on a slow
+    cadence (flash wear), and flush before an OTA reboot. Document the most an unplanned
+    reset can lose.
+  - **The lamp already installed:** decide at DP-02 how its age is entered. Either a
+    console setting for the replacement date, or accept a count from cutover.
+  - **Worth considering:** a count of lamp starts. Each UV power cycle shortens lamp life,
+    so starts belong next to hours. A new `state/uv` field needs a contract revision.
+- **Done when:** native tests cover hours accruing only while powered, a wall-clock step
+  leaving hours unchanged, the warning and alarm thresholds raising `lamp_age` at the right
+  severity, `lamp_replaced` resetting and resolving it, the wall-clock-unknown case, and a
+  reboot restoring the counts within the documented loss.
+
 #### [ ] FW-05 Board additions: AC relay, relays-off-first, inputs, watchdog
 
 - **Depends on:** FW-01
@@ -272,10 +301,11 @@ until Phase 1B.
 
 #### [ ] FW-06 Task integration and simulation mode (valve path)
 
-- **Depends on:** FW-02 to FW-05
+- **Depends on:** FW-02 to FW-05, FW-21
 - **Covers:** §7.2, FR-A1, FR-DX1
-- **Work:** `main.cpp` and the five tasks with their queues, with the interlock, alerts and
-  board wired together. Modbus is absent in this build. Pump on/off comes from the Hawkeye
+- **Work:** `main.cpp` and the five tasks with their queues, with the interlock, alerts,
+  lamp tracking and board wired together. Persist the UV and valve modes when the
+  interlock's `modesRevision()` moves. Modbus is absent in this build. Pump on/off comes from the Hawkeye
   H800 on DI 4 (FR-WP2), since the Zen17 it's wired to today leaves at cutover.
   Simulation mode injects DI states so the interlock can be exercised on a bare board.
 - **Done when:** on a bare StamPLC in simulation mode, a scripted UV fault latches, holds
@@ -734,6 +764,7 @@ NUT; WellLink correlation in HA; leak sensors on DI 6–8.
 | 1A | FW-08 | Local UI | Bench |
 | 1A | FW-19 | OTA and TCP console (gates DP-02) | Bench |
 | 1B | FW-20 | BLE console | Bench |
+| 1A | FW-21 | UV lamp hours and lamp age | — |
 | 1A | BN-01 | Bench build and bring-up | Bench |
 | 1A | BN-02 | Relay state through reset | Bench |
 | 1A | BN-03 | Input dropout | Bench |
