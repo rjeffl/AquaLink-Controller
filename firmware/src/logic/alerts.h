@@ -89,6 +89,9 @@ class AlertSink {
   virtual void resolve(AlertId id, Now now) = 0;
   // The interlock only, after the panel clear resets its own latch. Removes the record.
   virtual void clearSafety(AlertId id, Now now) = 0;
+  // The interlock only, at boot: re-lists a persisted safety latch (contract §5.2).
+  // Ignored for info IDs and for an ID already listed.
+  virtual void restoreSafety(AlertId id, int64_t raised_unix_s, Now now) = 0;
 };
 
 class AlertRegistry : public AlertSink {
@@ -104,8 +107,7 @@ class AlertRegistry : public AlertSink {
   // Acks every listed info alert. Returns how many changed.
   size_t ackAllInfo(AckSource src, Now now);
 
-  // Re-lists a persisted safety latch at boot (contract §5.2). Ignored for info IDs.
-  void restoreSafety(AlertId id, int64_t raised_unix_s, Now now);
+  void restoreSafety(AlertId id, int64_t raised_unix_s, Now now) override;
 
   // Phase 2 log-only mode. False, and nothing changes, for a safety ID.
   bool setLogOnly(AlertId id, bool log_only);

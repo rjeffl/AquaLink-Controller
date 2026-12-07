@@ -219,7 +219,7 @@ until Phase 1B.
   a minute, and at most 5 min behind. `alerts::Now` is now `clock::Now`. Broker credentials
   join the local settings in FW-07.
 
-#### [ ] FW-03 UV and valve interlock state machine
+#### [x] FW-03 UV and valve interlock state machine
 
 - **Depends on:** FW-01, FW-02, FW-04 (alert interface)
 - **Covers:** FR-UV3 to FR-UV8, FR-V3 to FR-V9, FR-A6, R-LEGACY-3
@@ -234,6 +234,17 @@ until Phase 1B.
   that `manual` mode never opens the valve without a request.
   This is the safety core: tests are exhaustive and reviewed before merge. Split into two
   sessions (UV, then valve and branch) if one runs long.
+- **Result:** `logic/interlock.{h,cpp}` in `env:native`, with 48 tests in
+  `test/test_interlock` that drive a simulated Viqua, series contact, valve sense and branch
+  fuse. Latches persist through FW-02's `LatchStore` before the alert is raised; only
+  `panelClear()` clears them, and the tests try every command, ack and panel action against
+  each latch in both control modes. Choices the PRD left open: every close is immediate
+  and the dwell gates only opening; the branch latch uses `valve_fault_debounce_s`; DI 1
+  and DI 2 are trusted only after the branch has been live for `uv_sense_settle_s` (their
+  debounce lags DI 5's); the minimum off-time also runs from boot, so `auto` restores UV
+  after 300 s by default; UV commands during a shed or panel shutdown are `deferred` and
+  apply when the hold ends. Not here: FR-UV5 lamp hours and `lamp_age`, and persisting the
+  UV and valve modes (the interlock exposes `persistedModes()` and a revision for FW-06).
 
 #### [x] FW-04 Alerts and health roll-up
 
