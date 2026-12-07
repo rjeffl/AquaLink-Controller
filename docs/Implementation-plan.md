@@ -1,7 +1,7 @@
 # AquaLink — Implementation plan
 
 **Date:** 2026-12-06
-**Implements:** [PRD v0.6](./AquaLink-PRD.md)
+**Implements:** [PRD v0.7](./AquaLink-PRD.md)
 **Status:** Active. Tick each task's checkbox when it's done
 
 This plan breaks the PRD into tasks that each fit one working session. A session ends in
@@ -35,6 +35,11 @@ pressure data only drives that alert today.
 - The legacy pump current switch is a Hawkeye H800 wired to the Zen17. The Mimo2+ carries
   only the two pressure signals.
 - The panel schematic has been reviewed. The bench build is next.
+- **Once mounted, the StamPLC has no SD or USB access.** The StamPLC and AC module mount as
+  one unit on the enclosure back panel. With the AC module mated, the microSD slot can't be
+  reached, and with the back panel in the enclosure, neither can the USB port. A card, if
+  fitted, is permanent: it's never removed to read or service, so every log and capture
+  comes off over WiFi. USB is a bench-only path. IF-02 settles this before BN-01.
 - **Installed and staying in place:** both MIPAN transducers (sampled today by the Mimo2+),
   the U.S. Solid valve (2 years in service), the Viqua D4+, and the Droplet (running in HA).
 - **Pressure is verified on the bench with the spare MIPAN** (BN-06), including the loading
@@ -99,6 +104,8 @@ FW-11, FW-12) can be written in parallel and must not delay Phase 1A.
 - After FW-01: FW-02, FW-03 and FW-04 are separate modules. FW-03 uses FW-04's alert
   interface, so define that header in IF-01 or land FW-04 first.
 - BN-01 (bench build) and DP-01 (site records) need no firmware beyond FW-01.
+- IF-02 (service access, SD, OTA) must close before BN-01 assembles the panel: once the
+  AC module is mated and the back panel mounted, the SD slot and USB can't be reached.
 - HA-01 needs only IF-01.
 - Phase 1B pure logic (FW-09, FW-10) can start any time after FW-01.
 
@@ -117,7 +124,28 @@ FW-11, FW-12) can be written in parallel and must not delay Phase 1A.
   pressure on the bench.
 - **Done when:** the CCT40 variant is confirmed and the spare MIPAN is in hand.
 
-### [ ] IF-01 MQTT and module interface contract
+### [ ] IF-02 Service access with the panel mounted
+
+- **Depends on:** nothing. **Blocks BN-01:** decide before the panel is assembled
+- **Covers:** D11, D12, D29, FR-A2, FR-C5, FR-DX3, the serial console
+- **Work:** Decide, and record in the PRD:
+  - **SD card or none (D29).** With a card: an industrial-grade card installed for good;
+    logs and captures read only over WiFi (HTTP or MQTT); full and worn-out cards handled
+    in firmware, and a card failure reported as an alert, never a stop. Without one: where
+    FR-A2's outage buffer and FR-DX3's captures go instead (internal flash, or a smaller
+    RAM buffer), and how D12 changes.
+  - **Firmware updates without USB (D11, FR-C5).** OTA becomes required before DP-02, with
+    a rollback partition so a bad image boots back to the last good one, and an
+    authenticated upload.
+  - **Serial-console functions without USB.** `control_mode` (contract §4.0), calibration
+    constants (FR-C3) and the device ID move to the panel, or to a local, authenticated
+    network path that HA can't drive. Nothing that relaxes safety goes over MQTT.
+  - **Recovery if OTA and WiFi both fail:** what has to come off the wall, and whether a
+    reachable USB extension or service port is worth adding to the enclosure.
+- **Done when:** D11, D12 and D29 are closed in the PRD, and BN-01, FW-11 and FW-17 name
+  the choice.
+
+### [x] IF-01 MQTT and module interface contract
 
 - **Depends on:** nothing
 - **Covers:** §8.1, §8.2, FR-M1 to FR-M4, FR-D6, FR-D7
@@ -128,6 +156,9 @@ FW-11, FW-12) can be written in parallel and must not delay Phase 1A.
   `state/valve`, `state/health`, `cmd/uv`, `cmd/valve`, `cmd/away`), so FW-07 and HA-01 can
   ship that subset first.
 - **Done when:** the contract covers every topic in §8.1 and marks the Phase 1A subset.
+- **Result:** [`mqtt-contract.md`](./mqtt-contract.md). Phase 1A also takes `state/pump`
+  (`running` from DI 4), `cmd/service` (`ack`, `ack_info_alerts`, `lamp_replaced`) and
+  `event/command`. The alert interface for FW-03 and FW-04 is sketched in contract §5.5.
 
 ### [ ] FW-01 Repo scaffold and GateLink board layer
 
@@ -166,14 +197,16 @@ until Phase 1B.
 #### [ ] FW-03 UV and valve interlock state machine
 
 - **Depends on:** FW-01, FW-02, FW-04 (alert interface)
-- **Covers:** FR-UV3 to FR-UV8, FR-V3 to FR-V8, FR-A6, R-LEGACY-3
+- **Covers:** FR-UV3 to FR-UV8, FR-V3 to FR-V9, FR-A6, R-LEGACY-3
 - **Work:** `logic/interlock.cpp` as a pure state machine driven by DI 1, DI 2 and DI 5,
   commands, and time. UV warm-up and timeout, minimum on- and off-time, the latched UV fault,
-  UV-sense plausibility, valve states and travel time, valve modes with no force-open,
+  UV-sense plausibility, valve states, valve modes with no force-open, control mode
+  (`manual` never reopens or repowers by itself, contract §4.0),
   transition dwell, the valve circuit fault, and valve-branch loss with its suppression of
   FR-V7 and FR-UV8. Boot always starts closed. Only a panel input clears a safety latch.
 - **Done when:** native tests cover every fault, every exclusion (UV off, warming), branch
-  loss, reboot with a stored latch, and the rule that no MQTT command clears a safety latch.
+  loss, reboot with a stored latch, the rule that no MQTT command clears a safety latch, and
+  that `manual` mode never opens the valve without a request.
   This is the safety core: tests are exhaustive and reviewed before merge. Split into two
   sessions (UV, then valve and branch) if one runs long.
 
@@ -232,13 +265,14 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
 
 #### [ ] BN-01 Bench build and bring-up
 
-- **Depends on:** FW-01, the reviewed schematic
+- **Depends on:** FW-01, the reviewed schematic, IF-02 (SD fitted or not, service access)
 - **Covers:** §4.4, §6.1, §6.5, RISK-9, RISK-13, RISK-14, Q5
 - **Work:** Build the panel on the bench from the schematic, so the bench build becomes the
   installed panel: DIN layout, screw terminals for all external connections, the valve-branch
   fuse, the Grove breakout, the RS485 connector, mains segregation, labels on every terminal.
   Check power connections for shorts before first power. Flash the scaffold and exercise the
-  display, buttons, relays, DIs, INA226, LM75, RTC, SD, and the AC relay. Check whether
+  display, buttons, relays, DIs, INA226, LM75, RTC, SD (if IF-02 keeps it; fit the card
+  before mating the AC module), and the AC relay. Check whether
   GPIO.EXT is usable with the AC module on the bus header.
 - **Done when:** continuity and short checks are recorded, every peripheral responds, and
   the GPIO.EXT answer is recorded.
@@ -381,8 +415,8 @@ pressure work, but both must finish before DP-02.
 #### [ ] FW-11 Storage, logging, and time
 
 - **Depends on:** FW-06
-- **Covers:** FR-A2, FR-DX2, FR-DX5, §7.4, D12
-- **Work:** SD event log (FAT32), event buffering during MQTT loss with a summary on
+- **Covers:** FR-A2, FR-DX2, FR-DX5, §7.4, D12, D29
+- **Work:** Event log on the storage IF-02 chooses (SD as FAT32, read over WiFi only), event buffering during MQTT loss with a summary on
   reconnect, RTC with NTP, and the `store` task. Can land during Phase 1A stabilization;
   it's useful for DP-03's review.
 - **Done when:** a 30-minute broker outage produces a reconnect summary and no SD log gap.
@@ -479,15 +513,26 @@ time after FW-04.
 - **Done when:** native tests cover hydrant use, a stale Droplet, a quiet-window draw, and
   decay above baseline.
 
-#### [ ] FW-17 Guided away sequences, high-rate capture, commissioning support
+#### [ ] FW-17 High-rate capture, commissioning support
 
 - **Depends on:** FW-08, FW-11, FW-16
-- **Covers:** FR-HA3, FR-HA4, FR-DX3, FR-C4, FR-D2 (hydrant expiry)
-- **Work:** Guided away shutdown and return on the panel and over MQTT, each step confirmed.
-  Bounded high-rate SD capture on command. Hooks for the commissioning sequence: running-
-  current profile, drawdown baseline, decay baseline. The remaining §8.1 topics and commands.
-- **Done when:** a full away-and-return runs on the bench with sim inputs and presents the
-  decay result.
+- **Covers:** FR-DX3, FR-C4, FR-D2 (hydrant expiry)
+- **Work:** Bounded high-rate capture on command, to the storage IF-02 chooses and
+  downloadable over WiFi. Hooks for the commissioning sequence:
+  running-current profile, drawdown baseline, decay baseline. The remaining §8.1 topics and
+  commands. The guided away sequences are HA's (HA-08).
+- **Done when:** a capture and each commissioning hook run on the bench with sim inputs.
+
+#### [ ] HA-08 Guided away shutdown and return
+
+- **Depends on:** HA-01, FW-16 (away decay result)
+- **Covers:** FR-HA3, FR-HA4
+- **Work:** HA scripts that walk through shutdown (close the valve, UV off, prompt for the
+  pump breaker) and return (breaker confirmed, UV on, wait for ready, open the valve), each
+  step confirmed in HA, using only `cmd/uv` and `cmd/valve`. Return presents the away decay
+  result. Works in both control modes.
+- **Done when:** a full away-and-return runs against the bench unit and shows the decay
+  result, and a rejected command stops the sequence with its reason.
 
 #### [ ] BN-07 CT loading on AI4
 
@@ -605,6 +650,7 @@ NUT; WellLink correlation in HA; leak sensors on DI 6–8.
 |---|---|---|---|
 | 0 | BN-00 | Remaining parts | — |
 | 0 | IF-01 | MQTT and interface contract | — |
+| 0 | IF-02 | Service access, SD, OTA | Before panel assembly |
 | 0 | FW-01 | Repo scaffold | — |
 | 1A | FW-02 | Config and NVS | — |
 | 1A | FW-03 | UV and valve interlock | — |
@@ -633,12 +679,13 @@ NUT; WellLink correlation in HA; leak sensors on DI 6–8.
 | 2 | FW-14 | Pump analytics | — |
 | 2 | FW-15 | Power and UPS | — |
 | 2 | FW-16 | Leak and anomaly | — |
-| 2 | FW-17 | Away sequences, capture | Bench |
+| 2 | FW-17 | Capture, commissioning hooks | Bench |
 | 2 | BN-07 | CT loading | CCT40 |
 | 2 | HA-03 | Service counters, hydrant | — |
 | 2 | HA-04 | Flow leak detection | — |
 | 2 | HA-05 | Filter logging, D13 | — |
 | 2 | HA-06 | Drawdown and trending | — |
+| 2 | HA-08 | Guided away shutdown and return | Bench |
 | 2 | DP-05 | Phase 2 install | Site |
 | 2 | DP-06 | Commissioning sequence | Site |
 | 3 | HA-07 | Filter fit, service life | — |
