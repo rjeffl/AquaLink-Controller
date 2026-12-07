@@ -4,9 +4,17 @@
 **Implements:** [PRD v0.7](./AquaLink-PRD.md) §8.1, §8.2, FR-M1 to FR-M4, FR-D6, FR-D7
 **Consumers:** FW-04 (alert registry), FW-03 (interlock, through the alert interface),
 FW-07 and later comms tasks, HA-01 and later HA tasks
-**Status:** Accepted, revision 4 (2026-12-07). Later changes are numbered revisions with a
+**Status:** Accepted, revision 5 (2026-12-07). Later changes are numbered revisions with a
 note here.
 
+> **Revision 5.** "UPS shed" is renamed the **mains-loss shutdown** (PRD v0.11, FR-PW4). Nothing
+> has shipped, so there's no compatibility alias:
+> - `off_reason` and `closed_reason`: `ups_shed` → `mains_loss`.
+> - `state/power`: `shed` → `mains_loss_shutdown`; `last_ride_through_end`: `shed` →
+>   `shutdown`.
+> - Alert and Discovery entity `ups_shed` → `mains_loss_shutdown`.
+> - Config key `shed_delay_s` → `mains_loss_delay_s`.
+>
 > **Revision 4.** From FW-04 (alert registry):
 > - **Roll-up wording** (§5.3). An alarm sets `fault` while it is unacked, active or not. An
 >   acked alarm that is still active sets `attention`. Revision 3 said "active or unacked",
@@ -36,7 +44,7 @@ note here.
 >   deviation per cycle, learned baselines, and a reserved `ext` object for later metrics.
 > - **The Viqua D4+ gives one dry contact and nothing else** (§3.2). Lamp data is
 >   AquaLink's own count. `lamp_replaced_ts` is added; filter dates stay in HA (§3.2, §4.4).
-> - **Manual recovery:** after a reboot or a UPS shed, UV and the valve both wait for a
+> - **Manual recovery:** after a reboot or a mains-loss shutdown, UV and the valve both wait for a
   command (§4.0).
 - **Guided away shutdown and return stay, in HA** (§7). HA runs them as scripts through
   `cmd/uv` and `cmd/valve`. Firmware has no sequence of its own, so `away_shutdown` is gone
@@ -256,7 +264,7 @@ ever powered outside AquaLink's relay.
 | `warmup_remaining_s` | integer or `null` | 1A | Seconds left of the FR-UV3 timeout while `warming`, else `null` |
 | `pending` | `on` \| `off` \| `null` | 1A | A change held by FR-UV4 minimum on- or off-time |
 | `pending_s` | integer or `null` | 1A | Seconds until `pending` takes effect |
-| `off_reason` | `boot` \| `command` \| `ups_shed` \| `panel_shutdown` \| `null` | 1A | Why power is off. `null` while on. HA's away sequence shows as `command` |
+| `off_reason` | `boot` \| `command` \| `mains_loss` \| `panel_shutdown` \| `null` | 1A | Why power is off. `null` while on. HA's away sequence shows as `command` |
 | `fault_latched` | boolean | 1A | FR-UV6 latch, including the FR-UV3 timeout |
 | `sense_fault_latched` | boolean | 1A | FR-UV8 latch |
 | `lamp_h` | number, 0.1 h | 1A | Lamp hours since the last `lamp_replaced` (FR-UV5) |
@@ -275,7 +283,7 @@ Deadband: `lamp_h` changes alone don't trigger a publish; the heartbeat carries 
 | `relay` | boolean | 1A | Relay 1 energized |
 | `v12` | boolean or `null` | 1A | Debounced DI 1: 12 V at the valve |
 | `branch` | boolean | 1A | Debounced DI 5: valve branch live after the fuse |
-| `closed_reason` | `boot` \| `command` \| `no_request` \| `uv_not_ready` \| `uv_fault` \| `valve_fault` \| `branch_lost` \| `ups_shed` \| `panel_shutdown` \| `null` | 1A | Why firmware holds the valve closed. `null` while open. With several, the first in this list order. `no_request`: `manual` control mode, and no open request is in force since the last close |
+| `closed_reason` | `boot` \| `command` \| `no_request` \| `uv_not_ready` \| `uv_fault` \| `valve_fault` \| `branch_lost` \| `mains_loss` \| `panel_shutdown` \| `null` | 1A | Why firmware holds the valve closed. `null` while open. With several, the first in this list order. `no_request`: `manual` control mode, and no open request is in force since the last close |
 | `dwell_s` | integer or `null` | 1A | Seconds until FR-V6 allows the next transition |
 | `circuit_fault_latched` | boolean | 1A | FR-V7 latch |
 | `branch_fault_latched` | boolean | 1A | FR-V8 latch |
@@ -338,9 +346,9 @@ Phase 2 fills `interval`. In 1B it's `null`.
 |---|---|---|
 | `mains` | boolean or `null` | Debounced DI 3 |
 | `mains_absent_s` | integer or `null` | Seconds since mains dropped, `null` while present |
-| `shed` | boolean | FR-PW4 shed in force |
+| `mains_loss_shutdown` | boolean | FR-PW4 mains-loss shutdown in force |
 | `last_ride_through_s` | integer or `null` | FR-PW6: duration of the last ride-through |
-| `last_ride_through_end` | `restored` \| `shed` \| `null` | How it ended |
+| `last_ride_through_end` | `restored` \| `shutdown` \| `null` | How it ended |
 | `ride_throughs` | integer | Count since commissioning. HA keeps the trend |
 | `enclosure_f` | number, 0.1 °F | LM75 |
 | `vin_v` | number, 0.01 V | INA226 bus voltage (FR-PW7) |
@@ -396,23 +404,23 @@ through the Zen17, and the Viqua contact keeps it safe.
 
 | | `manual` (default) | `auto` |
 |---|---|---|
-| UV on | Only on a `cmd/uv on` or a panel enable | Whenever no shed or shutdown holds it off |
+| UV on | Only on a `cmd/uv on` or a panel enable | Whenever no mains-loss or panel shutdown holds it off |
 | Valve open | Only on a `cmd/valve open_request` or a panel enable, and only through the interlock | Whenever the interlock allows |
-| After a reboot or a UPS shed | UV off and valve closed until commanded | UV back on; valve opens when UV is ready |
+| After a reboot or a mains-loss shutdown | UV off and valve closed until commanded | UV back on; valve opens when UV is ready |
 | After firmware closes the valve or turns UV off | Stays that way until the next command | Reopens or repowers when the cause clears |
 
-- **`auto` is kept and fully built**, including UV restore after a reboot or shed. It's off
+- **`auto` is kept and fully built**, including UV restore after a reboot or mains-loss shutdown. It's off
   while the mode is `manual`, and that's the default.
-- **Protective actions run the same in both modes.** The interlock, the latches, UPS shed and
+- **Protective actions run the same in both modes.** The interlock, the latches, the mains-loss shutdown and
   panel shutdown close the valve and turn UV off whatever the mode. Only the step back on is
   different.
 - **In `manual`, an open request is one-shot.** It's `deferred` while only UV warm-up or
   the dwell holds it, and the valve opens when they clear. That matches today, where the
   Zen17 powers the circuit and the valve opens when the Viqua contact closes. Any close
-  cancels the request: a command, a latch, a shed, a panel shutdown, a reboot. The valve then
+  cancels the request: a command, a latch, a mains-loss or panel shutdown, a reboot. The valve then
   stays closed until a new request.
-- **Boot and shed recovery in `manual`** (decided 2026-12-06). After a reboot, and when a
-  UPS shed ends, UV stays off and the valve stays closed until each gets a new command.
+- **Boot and mains-loss recovery in `manual`** (decided 2026-12-06). After a reboot, and when a
+  mains-loss shutdown ends, UV stays off and the valve stays closed until each gets a new command.
   Whenever firmware turns UV off in `manual`, its mode becomes `off`, so `state/uv` and
   HA's switch show what will happen. The accepted cost: after any reset the house has no
   water until someone turns UV on and requests the valve, then waits out the warm-up.
@@ -429,7 +437,7 @@ through the Zen17, and the Viqua contact keeps it safe.
 | Payload | Control mode | Effect |
 |---|---|---|
 | `on` | `manual` | Power UV on. Persisted |
-| `auto` | `auto` | UV is under firmware control: on, except while a UPS shed or panel shutdown holds it off, and back on after a reboot or when a shed ends. Persisted |
+| `auto` | `auto` | UV is under firmware control: on, except while a mains-loss or panel shutdown holds it off, and back on after a reboot or when either ends. Persisted |
 | `on` | `auto` | Same as `auto` |
 | `auto` | `manual` | `rejected`, `control_mode` |
 | `off` | either | Hold UV off until the next `on`/`auto` or a panel enable. Persisted |
@@ -439,7 +447,7 @@ through the Zen17, and the Viqua contact keeps it safe.
 - `on`/`auto` while a UV latch is set is accepted. UV may run; the valve stays closed until
   the panel clears the latch.
 - **Why `on` equals `auto` in `auto` mode.** The PRD defines no case where firmware turns
-  UV off that a manual "on" should override, and a manual "on" must not override UPS shed.
+  UV off that a manual "on" should override, and a manual "on" must not override the mains-loss shutdown.
 
 ### 4.2 `cmd/valve` — 1A
 
@@ -447,7 +455,7 @@ through the Zen17, and the Viqua contact keeps it safe.
 |---|---|---|---|
 | `open_request` | `manual` | `open_request` | Open once through the interlock (§4.0). `accepted` if it opens now; `deferred` if only UV warm-up or the dwell holds it; else `rejected` with the blocking reason (`interlock: uv_not_ready`, `interlock: uv_fault`, ...). Not persisted |
 | `open_request` | `auto` | `auto` | As `auto`, but answer now: `accepted` if the valve can open within its dwell, else `rejected` with the blocking reason. A rejected request leaves the mode unchanged |
-| `auto` | `auto` | `auto` | Open whenever the interlock allows: UV ready, no latch, no shed or shutdown, dwell elapsed. Persisted |
+| `auto` | `auto` | `auto` | Open whenever the interlock allows: UV ready, no latch, no mains-loss or panel shutdown, dwell elapsed. Persisted |
 | `auto` | `manual` | — | `rejected`, `control_mode` |
 | `closed` | either | `closed` | Close and stay closed (FR-V5 `force_closed`). Persisted |
 
@@ -540,7 +548,7 @@ the timer. `off` clears it.
 | `ct_plaus_rise_psi` | psi | 15 | 5–40 | 2 | FR-WP11 |
 | `ct_plaus_window_s` | s | 300 | 60–1800 | 2 | FR-WP11 |
 | `mains_alert_s` | s | 45 | 20–300 | 2 | FR-PW2 |
-| `shed_delay_s` | s | 45 | 20–300 | 2 | FR-PW4 |
+| `mains_loss_delay_s` | s | 45 | 20–300 | 2 | FR-PW4 |
 | `freeze_f` | °F | 40 | 32–60 | 2 | FR-PW7 |
 | `unmetered_debounce_s` | s | 15 | 10–120 | 2 | FR-D1 |
 | `unmetered_alert_s` | s | 1200 | 300–7200 | 2 | FR-D3 |
@@ -649,7 +657,7 @@ with `". Clear at the panel"`.
 | `pump_dry_run` | info | alarm | 2 → 3 | FR-WP8 | |
 | `pump_overload` | info | alarm | 2 → 3 | FR-WP9 | |
 | `generator_fail` | info | alarm | 2 | FR-PW2 | Mains absent past `mains_alert_s` |
-| `ups_shed` | info | alarm | 2 | FR-PW4 | Shed fired |
+| `mains_loss_shutdown` | info | alarm | 2 | FR-PW4 | Mains absent past `mains_loss_delay_s`: valve closed, UV off |
 | `enclosure_freeze` | info | alarm | 2 | FR-PW7 | Below `freeze_f` |
 | `unmetered_draw` | info | warning | 2 → 3 | FR-D3 | Escalation conditions |
 | `pressure_decay` | info | warning | 2 → 3 | FR-D4 | |
@@ -681,7 +689,7 @@ enum class AlertId : uint8_t {
   LowPressure, PressureSwitchTripped,
   // 2
   CtFault, PumpStartDegraded, PumpShortCycle, PumpDryRun, PumpOverload,
-  GeneratorFail, UpsShed, EnclosureFreeze, UnmeteredDraw, PressureDecay, AwayDecay,
+  GeneratorFail, MainsLossShutdown, EnclosureFreeze, UnmeteredDraw, PressureDecay, AwayDecay,
   Count
 };
 
@@ -848,7 +856,7 @@ components. HA adds them and keeps the existing ones.
 | `pump_steady_deviation` | sensor | `current` / A | `state/pump` `last_cycle.steady_dev_a` | R/O | 2 | `state_class: measurement` |
 | `pump_baseline` | sensor | — | `state/pump` `baseline.cycles_learned` | R/O | 2 | diag; `json_attr_t` = `baseline` |
 | `mains` | binary_sensor | `power` | `state/power` `mains` | R/O | 2 | FR-M2 |
-| `ups_shed` | binary_sensor | `problem` | `state/power` `shed` | R/O | 2 | |
+| `mains_loss_shutdown` | binary_sensor | `problem` | `state/power` `mains_loss_shutdown` | R/O | 2 | |
 | `ride_through` | sensor | `duration` / s | `state/power` `last_ride_through_s` | R/O | 2 | |
 | `enclosure_temp` | sensor | `temperature` / °F | `state/power` `enclosure_f` | R/O | 2 | |
 | `supply_voltage` | sensor | `voltage` / V | `state/power` `vin_v` | R/O | 2 | diag |
@@ -872,7 +880,7 @@ All are closed. Item 7 belongs to IF-02 and changes no topic or payload.
 1. ~~**Guided away shutdown and return (FR-HA3, FR-HA4).**~~ Decided 2026-12-06: kept, and
    run by HA as scripts through the ordinary commands, with each step confirmed in HA. No
    `cmd/service` actions are needed. The panel keeps its own shutdown and enable (FR-UI4).
-2. ~~**Boot and shed recovery in `manual` (§4.0).**~~ Decided 2026-12-06: UV and the valve
+2. ~~**Boot and mains-loss recovery in `manual` (§4.0).**~~ Decided 2026-12-06: UV and the valve
    both wait for a command.
 3. ~~**Config ranges** in §4.6.~~ Decided 2026-12-07: frozen as v1, and changed only
    through a numbered revision.

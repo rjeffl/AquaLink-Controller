@@ -123,7 +123,7 @@ That's all 8, with none spare. Leak sensors would need an Opta digital expansion
 
 | Item | Fit | Notes |
 |---|---|---|
-| Mains sense, UPS shed, ride-through (FR-PW1–6) | ✅ | Plain DI and timing |
+| Mains sense, mains-loss shutdown, ride-through (FR-PW1–6) | ✅ | Plain DI and timing |
 | Enclosure temperature and supply voltage (FR-PW7) | ⚠️ | No LM75 or INA226, and no exposed I²C. VIN goes on a base input through a divider. Temperature can be a thermistor or a 0–10 V transmitter on a spare Waveshare channel |
 | Local display (FR-UI1, FR-UI2) | ❌ | See "Losing the display" |
 | Panel shutdown and enable (FR-UI4) | ⚠️ | User button with LED feedback |

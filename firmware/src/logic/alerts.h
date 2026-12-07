@@ -31,7 +31,7 @@ enum class AlertId : uint8_t {
   LowPressure, PressureSwitchTripped,
   // 2
   CtFault, PumpStartDegraded, PumpShortCycle, PumpDryRun, PumpOverload,
-  GeneratorFail, UpsShed, EnclosureFreeze, UnmeteredDraw, PressureDecay, AwayDecay,
+  GeneratorFail, MainsLossShutdown, EnclosureFreeze, UnmeteredDraw, PressureDecay, AwayDecay,
   Count
 };
 

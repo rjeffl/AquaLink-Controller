@@ -55,7 +55,7 @@ struct Plant {
   bool     nc_open       = false;  // NC wire broken: DI 2 reads ready always
   bool     fuse_ok       = true;   // valve branch fuse
   bool     valve_wire_ok = true;   // wiring from Relay 1 to the valve
-  bool     shed          = false;
+  bool     mains_loss    = false;
   int      di2_lag_s     = 0;      // DI 2 reads "ready" this long after the branch returns
 
   bool     uv_was_on   = false;
@@ -71,7 +71,7 @@ struct Plant {
 
     Inputs in{};
     in.branch   = fuse_ok;
-    in.ups_shed = shed;
+    in.mains_loss = mains_loss;
     const bool ready = o.uv_power && lamp_ok && t - uv_on_at >= warm_s;
     if (!fuse_ok) {
       in.v12       = false;
@@ -509,7 +509,7 @@ void test_open_request_deferred_by_dwell() {
 
 void test_any_close_cancels_the_request() {
   // Each protective close, then the cause goes away: the valve stays closed until asked.
-  enum Cause { kLampFault, kShed, kShutdown, kBranchBlip, kUvOff };
+  enum Cause { kLampFault, kMainsLoss, kShutdown, kBranchBlip, kUvOff };
   for (int cause = kLampFault; cause <= kUvOff; ++cause) {
     Rig r;
     r.boot();
@@ -521,10 +521,10 @@ void test_any_close_cancels_the_request() {
         r.plant.lamp_ok = true;
         r.ilk.panelClear(r.now());
         break;
-      case kShed:
-        r.plant.shed = true;
+      case kMainsLoss:
+        r.plant.mains_loss = true;
         r.run(2);
-        r.plant.shed = false;
+        r.plant.mains_loss = false;
         break;
       case kShutdown:
         r.ilk.panelShutdown(r.now());
@@ -607,10 +607,10 @@ void test_control_mode_change_changes_nothing_physical() {
   TEST_ASSERT_TRUE(r.uv());
   TEST_ASSERT_TRUE(r.uvv().mode == UvMode::On);
   TEST_ASSERT_TRUE(r.vv().mode == ValveMode::OpenRequest);
-  // Now one-shot: a shed ends it, and nothing reopens after.
-  r.plant.shed = true;
+  // Now one-shot: a mains-loss shutdown ends it, and nothing reopens after.
+  r.plant.mains_loss = true;
   r.run(2);
-  r.plant.shed = false;
+  r.plant.mains_loss = false;
   r.run(3000);
   TEST_ASSERT_FALSE(r.valve());
   TEST_ASSERT_FALSE(r.uv());
@@ -618,23 +618,23 @@ void test_control_mode_change_changes_nothing_physical() {
 }
 
 // =========================================================================================
-// Shed and panel shutdown
+// Mains-loss and panel shutdown
 // =========================================================================================
 
-void test_shed_is_immediate_and_bypasses_min_on() {
+void test_mains_loss_is_immediate_and_bypasses_min_on() {
   Rig r(ControlMode::Auto);
   r.boot({UvMode::Auto, ValveMode::Auto});
   r.until([&] { return r.valve(); }, 1000);
-  r.plant.shed = true;
+  r.plant.mains_loss = true;
   r.run(1);
   TEST_ASSERT_FALSE(r.uv());
   TEST_ASSERT_FALSE(r.valve());
-  TEST_ASSERT_TRUE(r.uvv().off_reason == UvOffReason::UpsShed);
+  TEST_ASSERT_TRUE(r.uvv().off_reason == UvOffReason::MainsLoss);
   TEST_ASSERT_TRUE(r.vv().closed_reason == ClosedReason::UvNotReady);  // first in list order
-  r.plant.shed = false;
+  r.plant.mains_loss = false;
   uint32_t end = r.t;
   uint32_t on  = r.until([&] { return r.uv(); }, 1000);
-  TEST_ASSERT_EQUAL_UINT32(end + 300, on);  // min off from the shed
+  TEST_ASSERT_EQUAL_UINT32(end + 300, on);  // min off from the shutdown
   r.until([&] { return r.valve(); }, 500);
 }
 
@@ -926,7 +926,7 @@ int main(int, char**) {
   RUN_TEST(test_auto_mode_reopens_when_cause_clears);
   RUN_TEST(test_auto_open_request_answers_now);
   RUN_TEST(test_control_mode_change_changes_nothing_physical);
-  RUN_TEST(test_shed_is_immediate_and_bypasses_min_on);
+  RUN_TEST(test_mains_loss_is_immediate_and_bypasses_min_on);
   RUN_TEST(test_panel_shutdown_and_enable_manual);
   RUN_TEST(test_panel_shutdown_and_enable_auto);
   RUN_TEST(test_panel_enable_with_latch_keeps_valve_closed);
