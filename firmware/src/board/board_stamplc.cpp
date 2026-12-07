@@ -10,6 +10,8 @@
 
 #include <M5StamPLC.h>
 #include <SD.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
 #include <SPI.h>
 #include <Wire.h>
 
@@ -18,6 +20,7 @@
 #include <cstring>
 
 #include "board_pins.h"
+#include "log/log.h"
 #include "spi_bus.h"
 
 namespace aqualink {
@@ -39,8 +42,36 @@ constexpr uint8_t  kIn5To8Bits = 0xF0;  // P1_4-P1_7, the pins IN5-IN8 read thro
 constexpr uint32_t kI2cHz      = 400000;
 constexpr uint8_t  kRelayBits  = 0x0F;
 
-bool     g_sd_up     = false;
-EarlyOff g_early_off = EarlyOff::Ok;
+// The AC module's expander, PI4IOE5V6408 (M5StamPLC_AC.cpp). REL_EN is P2; P5-P7 are the
+// module's status light, left at their reset default (high impedance, dark). Registers
+// from the PI4IOE5V6408 datasheet, as M5Unified's PI4IOE5V6408_Class uses them.
+constexpr uint8_t kAcExpander = 0x44;
+constexpr uint8_t kAcRegId    = 0x01;  // device ID and control; reads nonzero
+constexpr uint8_t kAcRegDir   = 0x03;  // 1 = output
+constexpr uint8_t kAcRegOut   = 0x05;  // output latch
+constexpr uint8_t kAcRegHiZ   = 0x07;  // 1 = high impedance
+constexpr uint8_t kAcRelayBit = 0x04;  // P2, REL_EN
+
+const char* kTag = "board";
+
+bool          g_sd_up     = false;
+EarlyOffReport g_early_off = {EarlyOff::Ok, EarlyOff::Ok};
+bool          g_ac_up     = false;
+
+// PRD §7.2: one task owns the internal I2C bus. setup() holds it until the `io` task
+// claims it (FW-06). A call from any other task is refused and counted, never made.
+TaskHandle_t g_i2c_owner      = nullptr;
+uint32_t     g_i2c_violations = 0;
+
+bool i2c_mine(const char* fn) {
+  const TaskHandle_t me = xTaskGetCurrentTaskHandle();
+  if (g_i2c_owner == nullptr || g_i2c_owner == me) return true;
+  if (g_i2c_violations++ % 100 == 0) {
+    LOG_E(kTag, "i2c refused fn=%s task=%s count=%u", fn, pcTaskGetName(me),
+          static_cast<unsigned>(g_i2c_violations));
+  }
+  return false;
+}
 
 // A CPU reset in the middle of an I2C read can leave a device holding SDA low, waiting for
 // clocks that never come. the `io` task reads the expander every pass, so a watchdog
@@ -66,12 +97,24 @@ void i2c_bus_recover(int sda, int scl) {
   pinMode(scl, INPUT);
 }
 
-EarlyOff relays_off_early() {
+// Writes one register, up to three times. The early write uses the core's Wire: it runs
+// before M5StamPLC.begin() opens m5::In_I2C.
+EarlyOff early_write(uint8_t addr, uint8_t reg, uint8_t value) {
+  for (int attempt = 0; attempt < 3; ++attempt) {
+    Wire.beginTransmission(addr);
+    Wire.write(reg);
+    Wire.write(value);
+    if (Wire.endTransmission() == 0) return EarlyOff::Ok;
+  }
+  return EarlyOff::NoAck;
+}
+
+EarlyOffReport relays_off_early() {
   // The internal bus's pins, from M5StamPLC's pin_config.h.
   i2c_bus_recover(STAMPLC_PIN_I2C_INTER_SDA, STAMPLC_PIN_I2C_INTER_SCL);
   // The core's Wire, released before M5StamPLC.begin() opens the port its own way.
   if (!Wire.begin(STAMPLC_PIN_I2C_INTER_SDA, STAMPLC_PIN_I2C_INTER_SCL, kI2cHz)) {
-    return EarlyOff::BusFailed;
+    return EarlyOffReport{EarlyOff::BusFailed, EarlyOff::BusFailed};
   }
   // GPIO 3 is the LCD's reset, and it holds both IO expanders in reset too. A chip reset
   // (power-on, brownout, USB) leaves it undriven, and 0x43 and 0x59 do not answer until
@@ -86,22 +129,78 @@ EarlyOff relays_off_early() {
   // output BEFORE it writes the pin low, so the latch's reset default decides whether a
   // relay closes for one I2C transaction. It does not: no contact closed through five
   // power cycles on a logic analyzer (bench, 2026-10-07).
-  EarlyOff result = EarlyOff::NoAck;
-  for (int attempt = 0; attempt < 3 && result != EarlyOff::Ok; ++attempt) {
-    Wire.beginTransmission(kExpanderB);
-    Wire.write(kRegOutput0);
-    Wire.write(static_cast<uint8_t>(0x00));
-    if (Wire.endTransmission() == 0) result = EarlyOff::Ok;
-  }
+  EarlyOffReport r;
+  r.dc = early_write(kExpanderB, kRegOutput0, 0x00);
+  // The AC relay: the latch alone, as above. Whether a CPU reset resets this expander is
+  // not established (PRD §6.1 assumes not), so it gets the same write. After a power-on
+  // reset its pins are inputs at high impedance and REL_EN is undriven; the write changes
+  // nothing then. A module that isn't fitted (a bench without it) reads as no_ack.
+  r.ac = early_write(kAcExpander, kAcRegOut, 0x00);
   Wire.end();
-  return result;
+  return r;
 }
 
 }  // namespace
 
-EarlyOff board_relays_off_early() { return g_early_off = relays_off_early(); }
+EarlyOffReport board_relays_off_early() { return g_early_off = relays_off_early(); }
 
-EarlyOff board_early_off_result() { return g_early_off; }
+EarlyOffReport board_early_off_result() { return g_early_off; }
+
+const char* board_wire(EarlyOff r) {
+  switch (r) {
+    case EarlyOff::Ok:        return "ok";
+    case EarlyOff::BusFailed: return "bus_failed";
+    case EarlyOff::NoAck:     return "no_ack";
+  }
+  return "unknown";
+}
+
+void board_i2c_claim() {
+  g_i2c_owner = xTaskGetCurrentTaskHandle();
+  LOG_I(kTag, "i2c owner=%s", pcTaskGetName(g_i2c_owner));
+}
+
+uint32_t board_i2c_violations() { return g_i2c_violations; }
+
+bool board_ac_begin() {
+  if (!i2c_mine(__func__)) return false;
+  g_ac_up    = false;
+  uint8_t id = 0;
+  uint8_t dir = 0;
+  uint8_t hiz = 0;
+  // Latch first, then drive: the pin never outputs a stale 1 (FR-A7's write did the same).
+  const bool ok =
+      m5::In_I2C.readRegister(kAcExpander, kAcRegId, &id, 1, kI2cHz) && id != 0 &&
+      m5::In_I2C.writeRegister8(kAcExpander, kAcRegOut, 0x00, kI2cHz) &&
+      m5::In_I2C.readRegister(kAcExpander, kAcRegHiZ, &hiz, 1, kI2cHz) &&
+      m5::In_I2C.writeRegister8(kAcExpander, kAcRegHiZ,
+                                static_cast<uint8_t>(hiz & ~kAcRelayBit), kI2cHz) &&
+      m5::In_I2C.readRegister(kAcExpander, kAcRegDir, &dir, 1, kI2cHz) &&
+      m5::In_I2C.writeRegister8(kAcExpander, kAcRegDir,
+                                static_cast<uint8_t>(dir | kAcRelayBit), kI2cHz);
+  g_ac_up = ok;
+  if (ok) {
+    LOG_I(kTag, "ac_module id=0x%02x relay=off", id);
+  } else {
+    LOG_E(kTag, "ac_module not answering at 0x%02x", kAcExpander);
+  }
+  return ok;
+}
+
+bool board_write_ac_relay(bool on) {
+  if (!i2c_mine(__func__)) return false;
+  // REL_EN alone is driven; the status-light pins are high impedance, so their latch bits
+  // do nothing.
+  return m5::In_I2C.writeRegister8(kAcExpander, kAcRegOut, on ? kAcRelayBit : 0x00, kI2cHz);
+}
+
+bool board_read_ac_relay(bool* on) {
+  if (!i2c_mine(__func__)) return false;
+  uint8_t out = 0;
+  if (!m5::In_I2C.readRegister(kAcExpander, kAcRegOut, &out, 1, kI2cHz)) return false;
+  *on = (out & kAcRelayBit) != 0;
+  return true;
+}
 
 void board_begin() {
   // The global SPI gets the LCD/SD bus pins before M5StamPLC.begin(). SD.begin() would
@@ -119,11 +218,13 @@ void board_begin() {
 }
 
 bool board_write_relays(uint8_t mask) {
+  if (!i2c_mine(__func__)) return false;
   // Bits 4-7 of this latch belong to input pins, where the latch has no effect.
   return m5::In_I2C.writeRegister8(kExpanderB, kRegOutput0, mask & kRelayBits, kI2cHz);
 }
 
 bool board_read_inputs(uint8_t* raw) {
+  if (!i2c_mine(__func__)) return false;
   uint8_t port[2] = {};
   if (!m5::In_I2C.readRegister(kExpanderB, kRegInput0, port, sizeof(port), kI2cHz)) {
     return false;
@@ -133,6 +234,7 @@ bool board_read_inputs(uint8_t* raw) {
 }
 
 bool board_probe_port1(bool level, uint8_t* port1) {
+  if (!i2c_mine(__func__)) return false;
   uint8_t cfg = 0;
   uint8_t out = 0;
   if (!m5::In_I2C.readRegister(kExpanderB, kRegConfig1, &cfg, 1, kI2cHz) ||
@@ -157,6 +259,7 @@ bool board_probe_port1(bool level, uint8_t* port1) {
 }
 
 bool board_redirect_port1_inputs(uint8_t* port1) {
+  if (!i2c_mine(__func__)) return false;
   uint8_t cfg = 0;
   if (!m5::In_I2C.readRegister(kExpanderB, kRegConfig1, &cfg, 1, kI2cHz)) return false;
   // The same value the register already reads back. The write is what the pins need.
@@ -168,11 +271,13 @@ bool board_redirect_port1_inputs(uint8_t* port1) {
 }
 
 bool board_dump_expander(uint8_t (&out)[kExpanderDumpLen]) {
+  if (!i2c_mine(__func__)) return false;
   return m5::In_I2C.readRegister(kExpanderB, 0x00, out, 8, kI2cHz) &&
          m5::In_I2C.readRegister(kExpanderB, 0x10, out + 8, 4, kI2cHz);
 }
 
 uint8_t board_poll_buttons() {
+  if (!i2c_mine(__func__)) return 0;
   M5StamPLC.update();
   uint8_t pressed = 0;
   if (M5StamPLC.BtnA.wasPressed()) pressed |= 0x01;
@@ -184,6 +289,7 @@ uint8_t board_poll_buttons() {
 BoardSensors board_read_sensors() {
   // The library returns floats with no failure flag; a NaN is the only failure it can show.
   BoardSensors s;
+  if (!i2c_mine(__func__)) return s;
   const float t = M5StamPLC.getTemp();
   if (std::isfinite(t)) s.temp_c10 = static_cast<int16_t>(std::lround(t * 10.0f));
   const float v = M5StamPLC.getPowerVoltage();
@@ -196,6 +302,7 @@ BoardSensors board_read_sensors() {
 
 bool board_rtc_get(std::tm* out) {
   std::memset(out, 0, sizeof(*out));
+  if (!i2c_mine(__func__)) return false;
   M5StamPLC.getRtcTime(out);
   return out->tm_year != 0 || out->tm_mday != 0;
 }
@@ -225,7 +332,10 @@ void board_show_line(size_t row, const char* text) {
 
 void board_beep(uint16_t freq_hz, uint16_t ms) { M5StamPLC.tone(freq_hz, ms); }
 
-void board_set_backlight(bool on) { M5StamPLC.setBacklight(on); }
+void board_set_backlight(bool on) {
+  if (!i2c_mine(__func__)) return;
+  M5StamPLC.setBacklight(on);
+}
 
 bool board_sd_begin() {
   SpiLock lock;
