@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-06
 **Implements:** [PRD v0.6](./AquaLink-PRD.md)
-**Status:** Draft
+**Status:** Active. Tick each task's checkbox when it's done
 
 This plan breaks the PRD into tasks that each fit one working session. A session ends in
 one branch and one PR, or for bench and deployment work, one recorded result. Requirement
