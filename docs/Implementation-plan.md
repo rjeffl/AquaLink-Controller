@@ -159,6 +159,8 @@ FW-11, FW-12) can be written in parallel and must not delay Phase 1A.
 - **Result:** [`mqtt-contract.md`](./mqtt-contract.md). Phase 1A also takes `state/pump`
   (`running` from DI 4), `cmd/service` (`ack`, `ack_info_alerts`, `lamp_replaced`) and
   `event/command`. The alert interface for FW-03 and FW-04 is sketched in contract §5.5.
+  Revision 3 (2026-12-07) accepts the contract: espMqttClient, a broker user with an ACL,
+  and frozen config ranges (D30).
 
 ### [ ] FW-01 Repo scaffold and GateLink board layer
 
@@ -244,7 +246,8 @@ until Phase 1B.
 - **Depends on:** FW-06, IF-01
 - **Covers:** FR-A3, FR-A5, FR-HA1, FR-HA2, FR-M1 to FR-M3
 - **Work:** `comms/mqtt.cpp`, `discovery.cpp`, `commands.cpp` for the IF-01 Phase 1A
-  subset. LWT and availability, Discovery under one device, command validation that never
+  subset on espMqttClient 1.7.3 (contract §1.5), connecting as the `aqualink` broker user.
+  LWT and availability, Discovery under one device, command validation that never
   partially applies, and home/away with the stale-means-home fallback. Built so later
   phases add topics without restructuring. The network never blocks `logic`.
 - **Done when:** native tests cover command validation and Discovery JSON, and on the bench
@@ -324,7 +327,8 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
 - **Depends on:** IF-01; live data from FW-07
 - **Covers:** FR-HA1, FR-D6, FR-M3, §8.3, RISK-3 mitigation, G7
 - **Work:** Create `packages/mc_aqualink_package.yaml`. Publish home/away to `cmd/away`
-  (retained) from HA's existing presence source. Dashboard for valve, UV and health.
+  (retained) from HA's existing presence source. Add the `aqualink` Mosquitto user and the
+  contract §1.5 ACL. Dashboard for valve, UV and health.
   Notifications driven by the roll-up, with a distinct, prompt alert for a latched UV fault,
   since it means no water until someone visits the panel. Pump on/off from DI 4. List every
   Indigo alert for this subsystem and confirm each has a replacement, except the
