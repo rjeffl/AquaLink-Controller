@@ -1,8 +1,145 @@
 // SPDX-License-Identifier: MIT
 //
-// Compile-time defaults and the NVS-backed runtime configuration (FR-C1, FR-C2; contract §4.6).
+// Runtime configuration with compile-time defaults (FR-C1, FR-C2; contract §4.0, §4.6).
+// Task FW-02.
 //
-// STUB from FW-01 (PRD §7.1 layout). Built by FW-02; see docs/Implementation-plan.md.
-// Arduino-free logic goes in its own translation unit and joins env:native (FR-DX4).
+// ARDUINO-FREE: builds under env:native (FR-DX4). storage/nvs_store persists it.
+//
+// Two kinds of setting:
+// - **Tunables**: the contract §4.6 keys. Settable over `cmd/config` within the frozen v1
+//   ranges, all-or-nothing per message (FR-A5). No range lets a key disable a latch, a
+//   debounce, the interlock or the panel-only clear.
+// - **Local settings**: `control_mode`, `device_id` and pressure calibration. Set only from
+//   the panel or the service console (FR-C1, FR-DX6); no key in the tunable table reaches
+//   them. Broker credentials join this group in a later schema (FW-07).
 
 #pragma once
+
+#include <cstddef>
+#include <cstdint>
+
+namespace aqualink::config {
+
+// Bump when the persisted set of keys or the meaning of one changes, and add a migration
+// step in storage/nvs_store.cpp. `cmd/config` must carry this number (contract §4.6).
+inline constexpr uint16_t kSchema = 1;
+
+// Contract §4.6, in its order. Values index static tables; append, never reorder.
+enum class Key : uint8_t {
+  UvWarmupTimeoutS, UvMinOnS, UvMinOffS, UvSenseSettleS, LampWarnD, LampAlarmD,
+  ValveDwellS, ValveFaultDebounceS, AwayStaleS,
+  PWindowS, PDeadbandPsi, PAutozeroDwellS, PAutozeroStaleDwellS, PAutozeroN,
+  LpWarnPsi, LpAlarmPsi, LpTripDebounceS, DiagRaw,
+  FlowDeadbandGpm, QualifyMinGpm, PumpOnA, PumpOffA, PumpStartWindowS, SurgeEndRatio,
+  PumpStartMargin, ShortCyclePerH, ShortCycleMinS, DryRunPct, MaxRunS, OverloadRatio,
+  CtPlausRisePsi, CtPlausWindowS, MainsAlertS, ShedDelayS, FreezeF,
+  UnmeteredDebounceS, UnmeteredAlertS, HydrantExpireS, DecayRatePsiMin, Buzzer,
+  Count
+};
+
+inline constexpr size_t kKeyCount = static_cast<size_t>(Key::Count);
+
+enum class Type : uint8_t { Int, Real, Bool };
+
+struct KeyInfo {
+  const char* name;         // wire key, "uv_warmup_timeout_s"
+  uint8_t     store_id;     // persisted record ID, 1–63. Never reused for another meaning
+  Type        type;
+  bool        has_default;  // false: set at commissioning, unset until then
+  double      def;
+  double      min;
+  double      max;
+  bool        persisted;    // false for diag_raw
+  uint8_t     phase;        // 1 = 1A/1B, 2 = Phase 2
+};
+const KeyInfo& info(Key key);
+// Parses a wire key. False, and *out unchanged, for anything else.
+bool parse_key(const char* name, Key* out);
+// The key a store ID belongs to. False for an ID no key uses (a dropped key).
+bool key_for_store_id(uint8_t store_id, Key* out);
+
+enum class SetError : uint8_t {
+  Ok,
+  WrongType,   // not finite, not a whole number for an Int key, or not 0/1 for a Bool
+  OutOfRange,  // outside the §4.6 range
+  CrossKey,    // breaks a rule between keys: lamp_alarm_d ≥ lamp_warn_d,
+               // lp_warn_psi > lp_alarm_psi, pump_on_a > pump_off_a
+};
+const char* wire(SetError e);  // contract §4.7: "malformed" | "out_of_range" | "ok"
+
+// Range and type check of one value, without cross-key rules.
+SetError check(Key key, double value);
+
+struct Change {
+  Key    key;
+  double value;
+};
+
+enum class ControlMode : uint8_t { Manual, Auto };  // contract §4.0; default Manual
+const char* wire(ControlMode m);                    // "manual" | "auto"
+
+inline constexpr size_t kDeviceIdMax = 32;  // contract: ^[a-z0-9_-]{1,32}$
+bool valid_device_id(const char* id);
+
+// Pressure calibration (FR-C3). Room for the multi-point table; FW-09 defines how points
+// map volts to psi. n == 0: uncalibrated, and pressure stays invalid.
+inline constexpr size_t kCalChannels  = 2;  // P1, P2
+inline constexpr size_t kCalMaxPoints = 8;
+struct CalPoint {
+  float volts;
+  float psi;
+};
+struct ChannelCal {
+  uint8_t  n;
+  CalPoint pts[kCalMaxPoints];
+};
+// n ≤ kCalMaxPoints, every value finite, volts strictly rising.
+bool valid_cal(const ChannelCal& cal);
+
+class Config {
+ public:
+  Config();  // compile-time defaults
+  void reset();
+
+  // --- tunables ---
+  double   get(Key key) const { return values_[idx(key)]; }
+  uint32_t u32(Key key) const;   // Int keys; 0 if unset
+  float    real(Key key) const;  // Real keys; NaN if unset
+  bool     flag(Key key) const;  // Bool keys
+  // False only for a commissioning key never set.
+  bool     isSet(Key key) const;
+
+  // All are checked, against each other too, before any applies (FR-A5). On failure
+  // nothing changes and *bad (if given) is the index of the first change at fault.
+  SetError apply(const Change* changes, size_t n, size_t* bad = nullptr);
+  SetError set(Key key, double value);
+
+  // --- local settings (panel or console only) ---
+  ControlMode controlMode() const { return control_mode_; }
+  void        setControlMode(ControlMode m);
+  const char* deviceId() const { return device_id_; }
+  bool        setDeviceId(const char* id);
+  const ChannelCal& calibration(size_t ch) const { return cal_[ch < kCalChannels ? ch : 0]; }
+  bool              setCalibration(size_t ch, const ChannelCal& cal);
+
+  // Bumps on every change to a persisted setting. The store commits when it moves.
+  uint32_t revision() const { return revision_; }
+
+  // For the store's loader: sets a value with no cross-key check and no revision bump.
+  // False if the value fails check().
+  bool loadValue(Key key, double value);
+  // Resets any pair that breaks a cross-key rule to its defaults. Returns pairs reset.
+  size_t repairCrossKeys();
+
+ private:
+  static size_t idx(Key k) { return static_cast<size_t>(k); }
+  static SetError crossCheck(const double* v);
+
+  double      values_[kKeyCount];
+  ControlMode control_mode_;
+  char        device_id_[kDeviceIdMax + 1];
+  ChannelCal  cal_[kCalChannels];
+  uint32_t    revision_ = 0;
+};
+
+}  // namespace aqualink::config

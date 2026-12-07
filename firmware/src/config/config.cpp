@@ -1,0 +1,249 @@
+// SPDX-License-Identifier: MIT
+//
+// Runtime configuration (FR-C1; contract §4.6). Task FW-02. Arduino-free.
+
+#include "config/config.h"
+
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+
+namespace aqualink::config {
+namespace {
+
+constexpr double kUnset = NAN;
+
+using T = Type;
+
+// Contract §4.6, frozen v1 ranges (revision 3). Indexed by Key. store_id never changes.
+// name, store_id, type, has_default, default, min, max, persisted, phase
+const KeyInfo kKeys[kKeyCount] = {
+    {"uv_warmup_timeout_s", 1, T::Int, true, 300, 60, 900, true, 1},
+    {"uv_min_on_s", 2, T::Int, true, 900, 0, 3600, true, 1},
+    {"uv_min_off_s", 3, T::Int, true, 300, 60, 3600, true, 1},
+    {"uv_sense_settle_s", 4, T::Int, true, 5, 2, 60, true, 1},
+    {"lamp_warn_d", 5, T::Int, true, 335, 30, 730, true, 1},
+    {"lamp_alarm_d", 6, T::Int, true, 365, 30, 730, true, 1},
+    {"valve_dwell_s", 7, T::Int, true, 30, 10, 600, true, 1},
+    {"valve_fault_debounce_s", 8, T::Int, true, 5, 2, 30, true, 1},
+    {"away_stale_s", 9, T::Int, true, 1800, 900, 7200, true, 1},
+    {"p_window_s", 10, T::Int, true, 10, 2, 60, true, 1},
+    {"p_deadband_psi", 11, T::Real, true, 0.5, 0.1, 5, true, 1},
+    {"p_autozero_dwell_s", 12, T::Int, true, 60, 30, 600, true, 1},
+    {"p_autozero_stale_dwell_s", 13, T::Int, true, 180, 60, 1800, true, 1},
+    {"p_autozero_n", 14, T::Int, true, 20, 5, 100, true, 1},
+    {"lp_warn_psi", 15, T::Real, true, 15, 11, 30, true, 1},
+    {"lp_alarm_psi", 16, T::Real, true, 12, 10, 25, true, 1},
+    {"lp_trip_debounce_s", 17, T::Int, true, 60, 10, 600, true, 1},
+    {"diag_raw", 18, T::Bool, true, 0, 0, 1, false, 1},
+    {"flow_deadband_gpm", 19, T::Real, true, 0.05, 0.01, 0.5, true, 2},
+    {"qualify_min_gpm", 20, T::Real, true, 1.0, 0.2, 5, true, 2},
+    {"pump_on_a", 21, T::Real, false, kUnset, 0.5, 20, true, 2},
+    {"pump_off_a", 22, T::Real, false, kUnset, 0.5, 20, true, 2},
+    {"pump_start_window_s", 23, T::Int, true, 2, 1, 5, true, 2},
+    {"surge_end_ratio", 24, T::Real, true, 1.5, 1.1, 3, true, 2},
+    {"pump_start_margin", 25, T::Real, true, 2.0, 1.2, 5, true, 2},
+    {"short_cycle_per_h", 26, T::Int, true, 10, 2, 60, true, 2},
+    {"short_cycle_min_s", 27, T::Int, true, 30, 5, 300, true, 2},
+    {"dry_run_pct", 28, T::Int, true, 60, 20, 95, true, 2},
+    {"max_run_s", 29, T::Int, true, 900, 120, 3600, true, 2},
+    {"overload_ratio", 30, T::Real, true, 1.4, 1.1, 3, true, 2},
+    {"ct_plaus_rise_psi", 31, T::Real, true, 15, 5, 40, true, 2},
+    {"ct_plaus_window_s", 32, T::Int, true, 300, 60, 1800, true, 2},
+    {"mains_alert_s", 33, T::Int, true, 45, 20, 300, true, 2},
+    {"shed_delay_s", 34, T::Int, true, 45, 20, 300, true, 2},
+    {"freeze_f", 35, T::Int, true, 40, 32, 60, true, 2},
+    {"unmetered_debounce_s", 36, T::Int, true, 15, 10, 120, true, 2},
+    {"unmetered_alert_s", 37, T::Int, true, 1200, 300, 7200, true, 2},
+    {"hydrant_expire_s", 38, T::Int, true, 14400, 900, 43200, true, 2},
+    {"decay_rate_psi_min", 39, T::Real, false, kUnset, 0.1, 10, true, 2},
+    {"buzzer", 40, T::Bool, true, 0, 0, 1, true, 1},
+};
+
+constexpr char kDefaultDeviceId[] = "aqualink";
+
+double v(const double* values, Key k) { return values[static_cast<size_t>(k)]; }
+
+// A rule holds if either side is unset (commissioning keys).
+bool gt(double a, double b) { return std::isnan(a) || std::isnan(b) || a > b; }
+bool ge(double a, double b) { return std::isnan(a) || std::isnan(b) || a >= b; }
+
+}  // namespace
+
+const KeyInfo& info(Key key) {
+  size_t i = static_cast<size_t>(key);
+  return kKeys[i < kKeyCount ? i : 0];
+}
+
+bool parse_key(const char* name, Key* out) {
+  if (!name) return false;
+  for (size_t i = 0; i < kKeyCount; ++i) {
+    if (std::strcmp(kKeys[i].name, name) == 0) {
+      *out = static_cast<Key>(i);
+      return true;
+    }
+  }
+  return false;
+}
+
+bool key_for_store_id(uint8_t store_id, Key* out) {
+  for (size_t i = 0; i < kKeyCount; ++i) {
+    if (kKeys[i].store_id == store_id) {
+      *out = static_cast<Key>(i);
+      return true;
+    }
+  }
+  return false;
+}
+
+const char* wire(SetError e) {
+  switch (e) {
+    case SetError::Ok: return "ok";
+    case SetError::WrongType: return "malformed";
+    default: return "out_of_range";
+  }
+}
+
+const char* wire(ControlMode m) { return m == ControlMode::Auto ? "auto" : "manual"; }
+
+SetError check(Key key, double value) {
+  if (static_cast<size_t>(key) >= kKeyCount || !std::isfinite(value)) return SetError::WrongType;
+  const KeyInfo& ki = info(key);
+  switch (ki.type) {
+    case Type::Bool:
+      if (value != 0.0 && value != 1.0) return SetError::WrongType;
+      break;
+    case Type::Int:
+      if (std::floor(value) != value) return SetError::WrongType;
+      break;
+    case Type::Real: break;
+  }
+  if (value < ki.min || value > ki.max) return SetError::OutOfRange;
+  return SetError::Ok;
+}
+
+bool valid_device_id(const char* id) {
+  if (!id) return false;
+  size_t n = 0;
+  for (; id[n]; ++n) {
+    char c = id[n];
+    bool ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
+    if (!ok || n >= kDeviceIdMax) return false;
+  }
+  return n >= 1;
+}
+
+bool valid_cal(const ChannelCal& cal) {
+  if (cal.n > kCalMaxPoints) return false;
+  for (size_t i = 0; i < cal.n; ++i) {
+    if (!std::isfinite(cal.pts[i].volts) || !std::isfinite(cal.pts[i].psi)) return false;
+    if (i > 0 && !(cal.pts[i].volts > cal.pts[i - 1].volts)) return false;
+  }
+  return true;
+}
+
+Config::Config() { reset(); }
+
+void Config::reset() {
+  for (size_t i = 0; i < kKeyCount; ++i) values_[i] = kKeys[i].def;
+  control_mode_ = ControlMode::Manual;
+  std::snprintf(device_id_, sizeof device_id_, "%s", kDefaultDeviceId);
+  std::memset(cal_, 0, sizeof cal_);
+  ++revision_;
+}
+
+uint32_t Config::u32(Key key) const {
+  double x = get(key);
+  return std::isfinite(x) && x >= 0 ? static_cast<uint32_t>(x) : 0;
+}
+float Config::real(Key key) const { return static_cast<float>(get(key)); }
+bool  Config::flag(Key key) const { return get(key) != 0.0 && !std::isnan(get(key)); }
+bool  Config::isSet(Key key) const { return !std::isnan(get(key)); }
+
+SetError Config::crossCheck(const double* x) {
+  if (!ge(v(x, Key::LampAlarmD), v(x, Key::LampWarnD))) return SetError::CrossKey;
+  if (!gt(v(x, Key::LpWarnPsi), v(x, Key::LpAlarmPsi))) return SetError::CrossKey;
+  if (!gt(v(x, Key::PumpOnA), v(x, Key::PumpOffA))) return SetError::CrossKey;
+  return SetError::Ok;
+}
+
+SetError Config::apply(const Change* changes, size_t n, size_t* bad) {
+  double next[kKeyCount];
+  std::memcpy(next, values_, sizeof next);
+  bool persisted = false;
+  for (size_t i = 0; i < n; ++i) {
+    SetError e = check(changes[i].key, changes[i].value);
+    if (e != SetError::Ok) {
+      if (bad) *bad = i;
+      return e;
+    }
+    next[idx(changes[i].key)] = changes[i].value;
+    persisted |= info(changes[i].key).persisted;
+  }
+  if (crossCheck(next) != SetError::Ok) {
+    if (bad) *bad = 0;
+    return SetError::CrossKey;
+  }
+  std::memcpy(values_, next, sizeof next);
+  if (persisted && n > 0) ++revision_;
+  return SetError::Ok;
+}
+
+SetError Config::set(Key key, double value) {
+  Change c{key, value};
+  return apply(&c, 1);
+}
+
+void Config::setControlMode(ControlMode m) {
+  if (m == control_mode_) return;
+  control_mode_ = m;
+  ++revision_;
+}
+
+bool Config::setDeviceId(const char* id) {
+  if (!valid_device_id(id)) return false;
+  if (std::strcmp(id, device_id_) == 0) return true;
+  std::snprintf(device_id_, sizeof device_id_, "%s", id);
+  ++revision_;
+  return true;
+}
+
+bool Config::setCalibration(size_t ch, const ChannelCal& cal) {
+  if (ch >= kCalChannels || !valid_cal(cal)) return false;
+  ChannelCal clean{};
+  clean.n = cal.n;
+  for (size_t i = 0; i < cal.n; ++i) clean.pts[i] = cal.pts[i];
+  cal_[ch] = clean;
+  ++revision_;
+  return true;
+}
+
+bool Config::loadValue(Key key, double value) {
+  if (check(key, value) != SetError::Ok) return false;
+  values_[idx(key)] = value;
+  return true;
+}
+
+size_t Config::repairCrossKeys() {
+  struct Pair {
+    Key a, b;
+  };
+  const Pair pairs[] = {{Key::LampAlarmD, Key::LampWarnD},
+                        {Key::LpWarnPsi, Key::LpAlarmPsi},
+                        {Key::PumpOnA, Key::PumpOffA}};
+  size_t n = 0;
+  for (const Pair& p : pairs) {
+    double one[kKeyCount];
+    for (size_t i = 0; i < kKeyCount; ++i) one[i] = kKeys[i].def;  // others at defaults
+    one[idx(p.a)] = values_[idx(p.a)];
+    one[idx(p.b)] = values_[idx(p.b)];
+    if (crossCheck(one) != SetError::Ok) {
+      values_[idx(p.a)] = info(p.a).def;
+      values_[idx(p.b)] = info(p.b).def;
+      ++n;
+    }
+  }
+  return n;
+}
+
+}  // namespace aqualink::config
