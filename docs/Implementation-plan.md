@@ -162,7 +162,7 @@ FW-11, FW-12) can be written in parallel and must not delay Phase 1A.
   Revision 3 (2026-12-07) accepts the contract: espMqttClient, a broker user with an ACL,
   and frozen config ranges (D30).
 
-### [ ] FW-01 Repo scaffold and GateLink board layer
+### [x] FW-01 Repo scaffold and GateLink board layer
 
 - **Depends on:** nothing
 - **Covers:** §4.5, §7.1, FR-DX4, FR-DX5
@@ -173,6 +173,11 @@ FW-11, FW-12) can be written in parallel and must not delay Phase 1A.
   structured logging. Add a GitHub Actions workflow that builds `env:stamplc` and runs
   `env:native` tests.
 - **Done when:** both environments build in CI, and a placeholder native test passes.
+- **Result:** `firmware/`, with the board layer from GateLink commit `a20a71e`
+  (`firmware/THIRD-PARTY.md`) and `log/` (FR-DX5) as the first `env:native` module, with
+  tests. `partitions.csv` has two OTA slots from the first image, since the table can only
+  change over USB (D11, IF-02). `setup()` writes the AW9523B's relay latch off first. FW-05
+  adds the AC module. The panel's orientation is left at the library default for BN-01.
 
 ---
 

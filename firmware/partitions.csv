@@ -1,0 +1,18 @@
+# firmware/partitions.csv - AquaLink's flash layout. Task FW-01.
+#
+# Two OTA app slots from the first image. Once the panel is mounted, USB can't be reached
+# (PRD D11, D29), and a partition table changes only over USB. So the table is set now,
+# whatever IF-02 decides: with OTA, a bad image boots back to the other slot; without it,
+# ota_1 sits unused.
+#
+# The StamPLC's ESP32-S3FN8 has 8 MB. Each app slot gets 3 MB. storage (1.875 MB) is
+# reserved for IF-02: the outage buffer and captures if no SD card is fitted. coredump
+# keeps the last panic across a reset.
+#
+# Name,   Type, SubType,  Offset,   Size,     Flags
+nvs,      data, nvs,      0x9000,   0x5000,
+otadata,  data, ota,      0xE000,   0x2000,
+ota_0,    app,  ota_0,    0x10000,  0x300000,
+ota_1,    app,  ota_1,    0x310000, 0x300000,
+storage,  data, spiffs,   0x610000, 0x1E0000,
+coredump, data, coredump, 0x7F0000, 0x10000,
