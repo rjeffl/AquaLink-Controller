@@ -202,6 +202,7 @@ Snapshot Controller::snapshot(Now now) const {
   s.any_latch     = ilk_.anyLatch();
   s.shutdown_held = ilk_.shutdownHeld();
   s.control_mode  = cfg_.controlMode();
+  s.buzzer        = cfg_.flag(config::Key::Buzzer);
   s.boot_reason   = boot_reason_;
   s.di_levels     = di_.levels;
   s.di_valid      = di_.valid;

@@ -7,7 +7,7 @@
 //                                 but its own period.
 //   logic   2 Hz  core 1  prio 4  Controller: interlock, alerts, lamp. Reads the latest
 //                                 inputs, writes the outputs. Never touches the network.
-//   ui     10 Hz  core 0  prio 3  Display and the confirm guard (FR-UI3, FR-UI4).
+//   ui     10 Hz  core 0  prio 3  Pages, buzzer and the confirm guard (FR-UI1 to FR-UI4).
 //   comms  20 Hz  core 0  prio 2  The log queue to USB serial, and the serial console.
 //                                 FW-07 adds MQTT.
 //   store   1 Hz  core 0  prio 1  Throttled config commits.
@@ -15,8 +15,9 @@
 // Data moves only through queues, so no task reads another's state:
 //   io    -> logic  DiFrame       mailbox (length 1, overwritten)
 //   logic -> io     Outputs       mailbox
-//   logic -> ui, comms  Snapshot  mailbox
+//   logic -> ui, comms  Snapshot and alert list  mailboxes
 //   io    -> ui     button bits   queue
+//   comms -> ui     ui::NetView   mailbox, for the network page
 //   ui    -> logic  panel action  queue. Only the ui task writes it: the only path to
 //                                 panelClear() (FR-UI3).
 //   comms -> logic  command       queue. No command kind clears a latch.

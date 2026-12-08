@@ -319,12 +319,13 @@ void board_show(const char* const* lines, size_t count) {
   }
 }
 
-void board_show_line(size_t row, const char* text) {
+void board_show_line(size_t row, const char* text, bool alert) {
   SpiLock lock;
   auto& d = M5StamPLC.Display;
-  const int32_t y = static_cast<int32_t>(row * 16);
-  d.fillRect(0, y, d.width(), 16, TFT_BLACK);
-  d.setTextColor(TFT_WHITE, TFT_BLACK);
+  const int32_t  y  = static_cast<int32_t>(row * 16);
+  const uint16_t bg = alert ? TFT_RED : TFT_BLACK;
+  d.fillRect(0, y, d.width(), 16, bg);
+  d.setTextColor(TFT_WHITE, bg);
   d.setTextDatum(top_left);
   d.setTextSize(2);
   d.drawString(text, kInsetX, y);

@@ -8,7 +8,7 @@
 // An action takes two presses of its button within kConfirmWindowMs: the first arms it and
 // the display asks for confirmation, the second performs it. Any other button, or the
 // window running out, cancels. Buttons:
-//   A  cancel (and, in FW-08, page)
+//   A  cancel (otherwise, in ui/buttons, the next page)
 //   B  panel shutdown, or enable while a shutdown holds (FR-UI4)
 //   C  clear latched safety faults (FR-UI3), the only clear there is
 
@@ -23,7 +23,7 @@ inline constexpr uint32_t kConfirmWindowMs = 5000;
 enum class Button : uint8_t { A, B, C };
 enum class Action : uint8_t { None, ClearLatches, Shutdown, Enable };
 
-const char* prompt(Action a);  // "Clear faults? Press C again", ...
+const char* prompt(Action a);  // "C again: clear", ...; fits one panel row
 
 class ConfirmGuard {
  public:

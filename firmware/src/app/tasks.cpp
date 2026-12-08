@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //
-// The five tasks of PRD §7.2. Tasks FW-06 and FW-07. The header has the layout.
+// The five tasks of PRD §7.2. Tasks FW-06, FW-07 and FW-08. The header has the layout.
 
 #include "app/tasks.h"
 
@@ -30,7 +30,9 @@
 #include "service/console_cmd.h"
 #include "storage/nvs_backend_esp.h"
 #include "storage/nvs_store.h"
+#include "ui/buttons.h"
 #include "ui/confirm.h"
+#include "ui/display.h"
 
 #ifndef AQUALINK_SIM
 #define AQUALINK_SIM 0
@@ -79,6 +81,7 @@ QueueHandle_t q_log    = nullptr;  // LogLine
 QueueHandle_t q_mqtt   = nullptr;  // MqttRequest, comms -> logic
 QueueHandle_t q_result = nullptr;  // MqttResult, logic -> comms
 QueueHandle_t q_health = nullptr;  // comms::HealthAlerts, mailbox
+QueueHandle_t q_net    = nullptr;  // ui::NetView, mailbox, comms -> ui
 volatile uint32_t g_log_dropped = 0;
 volatile uint32_t g_comms_beat  = 0;  // millis() of the comms task's last pass
 
@@ -392,18 +395,25 @@ void logic_task(void*) {
 
 // --- ui -----------------------------------------------------------------------------------
 
+// FR-UI1 to FR-UI4. Works with the network down: presses go from io to here to logic, and
+// nothing on the way waits on comms.
 void ui_task(void*) {
   watchdog_subscribe();
-  ui::ConfirmGuard     guard;
+  ui::Panel            panel;
   controller::Snapshot snap{};
   bool                 have = false;
-  char                 lines[5][24]  = {};
-  char                 shown[5][24]  = {};
-  bool                 drawn_once    = false;
-  TickType_t           last          = xTaskGetTickCount();
+  static comms::HealthAlerts health;  // ~1.4 KB: off the stack
+  ui::NetView          net{};
+  bool                 have_net   = false;
+  ui::Screen           screen{};
+  ui::Screen           shown{};
+  bool                 drawn_once = false;
+  TickType_t           last       = xTaskGetTickCount();
 
   for (;;) {
     if (xQueuePeek(q_state, &snap, 0) == pdTRUE) have = true;
+    xQueuePeek(q_health, &health, 0);
+    if (xQueuePeek(q_net, &net, 0) == pdTRUE) have_net = true;
     const uint32_t ms = millis();
 
     uint8_t bits = 0;
@@ -411,7 +421,7 @@ void ui_task(void*) {
       static constexpr ui::Button kOrder[] = {ui::Button::A, ui::Button::B, ui::Button::C};
       for (int i = 0; i < 3; ++i) {
         if (!(bits & (1u << i))) continue;
-        const ui::Action a = guard.press(kOrder[i], ms, have && snap.shutdown_held,
+        const ui::Action a = panel.press(kOrder[i], ms, have && snap.shutdown_held,
                                          have && snap.any_latch);
         PanelAction pa;
         bool        send = true;
@@ -421,30 +431,27 @@ void ui_task(void*) {
           case ui::Action::Enable:       pa = PanelAction::Enable;   break;
           case ui::Action::None:         send = false;               break;
         }
-        if (send) xQueueSend(q_panel, &pa, 0);
+        if (send && xQueueSend(q_panel, &pa, 0) != pdTRUE) LOG_E("ui", "panel action dropped");
       }
     }
-    guard.poll(ms);
 
-    // FW-08 builds the pages; this is one status page.
-    snprintf(lines[0], sizeof lines[0], "%s %s", AQUALINK_SIM ? "AquaLink SIM" : "AquaLink",
-             have ? alerts::wire(snap.rollup) : "");
-    if (have) {
-      snprintf(lines[1], sizeof lines[1], "UV %s%s", interlock::wire(snap.uv.state),
-               snap.uv.fault_latched || snap.uv.sense_fault_latched ? " LATCH" : "");
-      snprintf(lines[2], sizeof lines[2], "Valve %s%s", interlock::wire(snap.valve.state),
-               snap.valve.circuit_fault_latched || snap.valve.branch_fault_latched ? " LATCH"
-                                                                                   : "");
-      snprintf(lines[3], sizeof lines[3], "%s %s", config::wire(snap.control_mode),
-               snap.shutdown_held ? "SHUTDOWN" : "");
-    }
-    snprintf(lines[4], sizeof lines[4], "%s", ui::prompt(guard.armed()));
-    for (size_t r = 0; r < 5; ++r) {
-      if (!drawn_once || std::strcmp(lines[r], shown[r]) != 0) {
-        board_show_line(r, lines[r]);
-        std::memcpy(shown[r], lines[r], sizeof shown[r]);
+    const ui::PanelInputs pin = have ? ui::PanelInputs{snap.rollup, snap.notify_seq, snap.buzzer}
+                                     : ui::PanelInputs{alerts::Rollup::Ok, 0, false};
+    const ui::Beep        beep = panel.poll(ms, pin);
+    if (beep == ui::Beep::Alarm) board_beep(2000, 300);
+    if (beep == ui::Beep::Chirp) board_beep(1000, 80);
+
+    const size_t   n_recs = std::min(health.count, comms::kHealthMaxAlerts);
+    const ui::View view{have ? &snap : nullptr, health.recs, n_recs, health.count,
+                        have_net ? &net : nullptr, panel.armed(), AQUALINK_SIM != 0};
+    ui::render(panel.page(), view, &screen);
+    for (size_t r = 0; r < ui::kRows; ++r) {
+      if (!drawn_once || std::strcmp(screen.line[r], shown.line[r]) != 0 ||
+          screen.alert[r] != shown.alert[r]) {
+        board_show_line(r, screen.line[r], screen.alert[r]);
       }
     }
+    shown      = screen;
     drawn_once = true;
 
     watchdog_feed();
@@ -774,6 +781,19 @@ void link_service(uint32_t ms) {
   l.force_all = false;
 }
 
+// The network page's view (FR-UI1).
+void publish_net_view() {
+  ui::NetView v{};
+  v.configured = config::net_configured(g_link.net);
+  v.wifi_up    = WiFi.status() == WL_CONNECTED;
+  v.rssi_dbm   = v.wifi_up ? static_cast<int32_t>(WiFi.RSSI()) : INT32_MIN;
+  if (v.wifi_up) snprintf(v.ip, sizeof v.ip, "%s", WiFi.localIP().toString().c_str());
+  v.mqtt_up = g_link.mqtt.connected();
+  snprintf(v.device_id, sizeof v.device_id, "%s", g_link.device_id);
+  snprintf(v.fw, sizeof v.fw, "%s", g_link.fw);
+  xQueueOverwrite(q_net, &v);
+}
+
 void comms_task(void*) {
   // Not on the task watchdog: a TCP connect or DNS lookup may block for seconds, and that
   // must not reboot the controller. logic logs a stall instead.
@@ -783,8 +803,9 @@ void comms_task(void*) {
 
   char       buf[256];
   size_t     n           = 0;
-  uint32_t   next_reload = 0;
-  TickType_t last        = xTaskGetTickCount();
+  uint32_t   next_reload   = 0;
+  uint32_t   next_net_view = 0;
+  TickType_t last          = xTaskGetTickCount();
   for (;;) {
     const uint32_t ms = millis();
     g_comms_beat      = ms;
@@ -809,6 +830,11 @@ void comms_task(void*) {
       link_reload();
     }
     link_service(ms);
+
+    if (static_cast<int32_t>(ms - next_net_view) >= 0) {
+      next_net_view = ms + 1000;
+      publish_net_view();
+    }
 
     vTaskDelayUntil(&last, pdMS_TO_TICKS(50));
   }
@@ -854,6 +880,7 @@ void start(controller::BootReason reason, int64_t rtc_unix, const char* fw) {
   q_mqtt   = xQueueCreate(8, sizeof(MqttRequest));
   q_result = xQueueCreate(8, sizeof(MqttResult));
   q_health = xQueueCreate(1, sizeof(comms::HealthAlerts));
+  q_net    = xQueueCreate(1, sizeof(ui::NetView));
 
   const interlock::Outputs off{false, false};
   xQueueOverwrite(q_out, &off);

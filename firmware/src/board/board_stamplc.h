@@ -121,9 +121,9 @@ bool board_rtc_get(std::tm* out);
 // Clears the panel and draws `count` lines from the top, under the SpiLock.
 void board_show(const char* const* lines, size_t count);
 
-// Redraws one line of the panel, row 0 at the top, and leaves the rest as it was. Under
-// the SpiLock.
-void board_show_line(size_t row, const char* text);
+// Redraws one line of the panel, row 0 at the top, and leaves the rest as it was. `alert`
+// draws it white on red (FR-UI2). Under the SpiLock.
+void board_show_line(size_t row, const char* text, bool alert = false);
 
 // Non-blocking: the buzzer runs on a LEDC timer.
 void board_beep(uint16_t freq_hz, uint16_t ms);

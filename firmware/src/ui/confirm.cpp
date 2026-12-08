@@ -8,9 +8,9 @@ namespace aqualink::ui {
 
 const char* prompt(Action a) {
   switch (a) {
-    case Action::ClearLatches: return "Clear faults? C again";
-    case Action::Shutdown:     return "Shut down? B again";
-    case Action::Enable:       return "Enable? B again";
+    case Action::ClearLatches: return "C again: clear";
+    case Action::Shutdown:     return "B again: shut down";
+    case Action::Enable:       return "B again: enable";
     case Action::None:         return "";
   }
   return "";
