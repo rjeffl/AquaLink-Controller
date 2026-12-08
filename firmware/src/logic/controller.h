@@ -69,6 +69,7 @@ struct Snapshot {
   bool                  any_latch;
   bool                  shutdown_held;
   config::ControlMode   control_mode;
+  bool                  buzzer;       // the `buzzer` setting, for the panel (FR-UI2)
   BootReason            boot_reason;
   uint8_t               di_levels;
   uint8_t               di_valid;

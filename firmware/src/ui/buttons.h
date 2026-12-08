@@ -1,8 +1,73 @@
 // SPDX-License-Identifier: MIT
 //
-// Local actions and the physical fault clear (FR-UI3, FR-UV6). The only clear for a latched safety fault.
+// The panel's behaviour: pages, the forced alert page, the buzzer, and the confirm guard
+// for the protected actions (FR-UI1 to FR-UI4, FR-UV6 clear path). Task FW-08.
 //
-// STUB from FW-01 (PRD §7.1 layout). Built by FW-08; see docs/Implementation-plan.md.
-// Arduino-free logic goes in its own translation unit and joins env:native (FR-DX4).
+// ARDUINO-FREE: builds under env:native (FR-DX4). The ui task feeds it presses and the
+// latest snapshot, sends the actions it returns to logic, and draws what display.h renders.
+//
+// Buttons:
+//   A  next page, or cancel an armed action
+//   B  panel shutdown, or enable while a shutdown holds (FR-UI4). Press twice.
+//   C  clear latched safety faults (FR-UI3). Press twice. The only clear there is.
+//
+// Pages (FR-UI1): summary, pump and tank, alerts, network. "Home" is the alert page while
+// the roll-up is `fault` and the summary otherwise.
+//   - A fault that starts, or a new alert while one holds, jumps to the alert page (FR-UI2).
+//   - With no press for kIdleReturnMs the panel goes home, so a person who pages away from
+//     a fault and walks off leaves the fault on screen.
+//
+// Buzzer (FR-UI2): off unless the `buzzer` setting is on. A new alert while the roll-up is
+// `fault` sounds the alarm now and every kAlarmRepeatMs until a button is pressed or the
+// fault clears. A new alert at `attention` chirps once. A boot with a stored latch counts
+// as new, so it sounds.
 
 #pragma once
+
+#include <cstdint>
+
+#include "logic/alerts.h"
+#include "ui/confirm.h"
+
+namespace aqualink::ui {
+
+enum class Page : uint8_t { Summary, Pump, Alerts, Network, Count };
+inline constexpr uint8_t kPageCount = static_cast<uint8_t>(Page::Count);
+
+enum class Beep : uint8_t { None, Chirp, Alarm };
+
+inline constexpr uint32_t kIdleReturnMs  = 60000;
+inline constexpr uint32_t kAlarmRepeatMs = 10000;
+
+// What poll() needs from the logic snapshot and config.
+struct PanelInputs {
+  alerts::Rollup rollup;
+  uint32_t       notify_seq;
+  bool           buzzer_enabled;
+};
+
+class Panel {
+ public:
+  // One button press. Returns the action to send to logic now, or None.
+  Action press(Button b, uint32_t now_ms, bool shutdown_held, bool any_latch);
+
+  // Each ui pass, after the presses. Returns the beep to start now, if any.
+  Beep poll(uint32_t now_ms, const PanelInputs& in);
+
+  Page   page() const { return page_; }
+  Action armed() const { return guard_.armed(); }
+  bool   alarming() const { return alarming_; }
+
+ private:
+  Page home() const { return fault_ ? Page::Alerts : Page::Summary; }
+
+  ConfirmGuard guard_;
+  Page         page_          = Page::Summary;
+  bool         fault_         = false;
+  uint32_t     seen_seq_      = 0;
+  uint32_t     last_press_ms_ = 0;
+  bool         alarming_      = false;
+  uint32_t     last_alarm_ms_ = 0;
+};
+
+}  // namespace aqualink::ui

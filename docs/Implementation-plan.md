@@ -418,7 +418,7 @@ until Phase 1B.
   Not here: FR-A2's alert buffering through an outage, which waits for the flash event
   ring (IF-02). The Mosquitto user and ACL are HA-01's.
 
-#### [ ] FW-08 Local UI
+#### [x] FW-08 Local UI
 
 - **Depends on:** FW-06
 - **Covers:** FR-UI1 to FR-UI4, FR-UV6 (clear path)
@@ -426,6 +426,33 @@ until Phase 1B.
   connected" until later phases), forced alert page on fault, buzzer config, confirm-guarded
   fault clear, and confirm-guarded panel shutdown and enable that work with the network down.
 - **Done when:** every page renders, and the clear and shutdown actions work with Wi-Fi off.
+- **Result:** The native tests pass (`test/test_ui`, 21 cases); the bench check on the
+  panel is still to do. The pure parts are Arduino-free:
+  - `ui/buttons`: the `Panel` class. A pages (or cancels an armed action), B twice shuts
+    down or enables, C twice clears latches, using FW-06's `ui/confirm`. No sequence of A
+    and B presses produces a clear. A fault that starts, or a new alert while one holds,
+    jumps to the alert page. After 60 s with no press the panel returns home: the alert page
+    while the roll-up is `fault`, else the summary.
+  - Buzzer, `buzzer` setting (default off): a new alert at `fault` sounds now and every
+    10 s until a button press or the fault clears. A new alert at `attention` chirps once. A
+    boot with a stored latch counts as new.
+  - `ui/display`: four pages of 8 rows by 19 characters: summary, pump and lamp, alerts,
+    network. The last row prompts or shows what each button does. Rows can be drawn white
+    on red: the header at `fault`, latched rows, and an armed prompt. Pressure and tank show
+    "no sensor" until FW-12.
+  The ui task gets the alert list from logic's `q_health` mailbox and a network view from
+  comms in a new mailbox, `q_net`, published once a second. Presses go io → ui → logic, and
+  none of that path waits on comms, so the clear and shutdown work with Wi-Fi down.
+  Choices made:
+  - **Latches on the alert page** show in red rather than as a word: titles run to 19
+    characters.
+  - **Prompts** were shortened to fit a row: "C again: clear", "B again: shut down".
+  - **Panel orientation:** 8 × 19 assumes landscape at the board layer's 12×16 font; the
+    bench check confirms it.
+  To run the done-when on a bare board: flash `stamplc_sim` with Wi-Fi unset or out of
+  range, page through with A, raise a latch (`sim lamp bad`, `uv on`, about 10 min), and
+  check the alert page takes the screen. Then C twice clears it, B twice shuts down, and B
+  twice enables.
 
 #### [ ] FW-19 OTA and TCP service console
 

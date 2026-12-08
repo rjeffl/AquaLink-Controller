@@ -1,0 +1,388 @@
+// SPDX-License-Identifier: MIT
+//
+// FW-08: the panel's confirm guard, pages, forced alert page, buzzer, and page rendering.
+// The clear is reachable only as C, then C again within 5 s, with a latch present.
+
+#include <unity.h>
+
+#include <cstdio>
+#include <cstring>
+#include <initializer_list>
+
+#include "logic/alerts.h"
+#include "logic/controller.h"
+#include "ui/buttons.h"
+#include "ui/confirm.h"
+#include "ui/display.h"
+
+using namespace aqualink;
+using alerts::Rollup;
+using ui::Action;
+using ui::Beep;
+using ui::Button;
+using ui::Page;
+using ui::Panel;
+using ui::PanelInputs;
+
+void setUp() {}
+void tearDown() {}
+
+// --- confirm guard --------------------------------------------------------------------------
+
+void test_clear_needs_c_twice_with_a_latch() {
+  ui::ConfirmGuard g;
+  TEST_ASSERT_EQUAL(Action::None, g.press(Button::C, 0, false, false));
+  TEST_ASSERT_EQUAL(Action::None, g.armed());
+  TEST_ASSERT_EQUAL(Action::None, g.press(Button::C, 100, false, true));
+  TEST_ASSERT_EQUAL(Action::ClearLatches, g.armed());
+  TEST_ASSERT_EQUAL(Action::ClearLatches, g.press(Button::C, 200, false, true));
+  TEST_ASSERT_EQUAL(Action::None, g.armed());
+}
+
+void test_other_button_or_timeout_cancels() {
+  ui::ConfirmGuard g;
+  g.press(Button::C, 0, false, true);
+  TEST_ASSERT_EQUAL(Action::None, g.press(Button::A, 100, false, true));
+  TEST_ASSERT_EQUAL(Action::None, g.armed());
+
+  g.press(Button::C, 1000, false, true);
+  g.poll(1000 + ui::kConfirmWindowMs);
+  TEST_ASSERT_EQUAL(Action::None, g.armed());
+  // The late second press arms again rather than clearing.
+  TEST_ASSERT_EQUAL(Action::None, g.press(Button::C, 1000 + ui::kConfirmWindowMs, false, true));
+  TEST_ASSERT_EQUAL(Action::ClearLatches, g.armed());
+}
+
+void test_b_shuts_down_or_enables() {
+  ui::ConfirmGuard g;
+  g.press(Button::B, 0, false, false);
+  TEST_ASSERT_EQUAL(Action::Shutdown, g.press(Button::B, 10, false, false));
+  g.press(Button::B, 20, true, false);
+  TEST_ASSERT_EQUAL(Action::Enable, g.press(Button::B, 30, true, false));
+}
+
+// --- pages and the forced alert page --------------------------------------------------------
+
+PanelInputs in(Rollup r, uint32_t seq, bool buzzer = false) { return PanelInputs{r, seq, buzzer}; }
+
+void test_a_pages_round() {
+  Panel p;
+  TEST_ASSERT_EQUAL(Page::Summary, p.page());
+  p.press(Button::A, 0, false, false);
+  TEST_ASSERT_EQUAL(Page::Pump, p.page());
+  p.press(Button::A, 1, false, false);
+  TEST_ASSERT_EQUAL(Page::Alerts, p.page());
+  p.press(Button::A, 2, false, false);
+  TEST_ASSERT_EQUAL(Page::Network, p.page());
+  p.press(Button::A, 3, false, false);
+  TEST_ASSERT_EQUAL(Page::Summary, p.page());
+}
+
+void test_a_cancels_without_paging() {
+  Panel p;
+  p.press(Button::B, 0, false, false);
+  TEST_ASSERT_EQUAL(Action::Shutdown, p.armed());
+  TEST_ASSERT_EQUAL(Action::None, p.press(Button::A, 100, false, false));
+  TEST_ASSERT_EQUAL(Action::None, p.armed());
+  TEST_ASSERT_EQUAL(Page::Summary, p.page());
+}
+
+void test_panel_clear_only_from_c_twice() {
+  Panel p;
+  // No sequence of A and B presses produces a clear.
+  const Button seq[] = {Button::A, Button::B, Button::A, Button::B, Button::B, Button::A};
+  uint32_t     t     = 0;
+  for (Button b : seq) TEST_ASSERT_NOT_EQUAL(Action::ClearLatches, p.press(b, t += 100, false, true));
+  p.press(Button::A, t += 100, false, true);  // cancel anything armed
+  TEST_ASSERT_EQUAL(Action::None, p.press(Button::C, t += 100, false, true));
+  TEST_ASSERT_EQUAL(Action::ClearLatches, p.press(Button::C, t += 100, false, true));
+}
+
+void test_fault_forces_alert_page() {
+  Panel p;
+  p.poll(0, in(Rollup::Ok, 0));
+  p.press(Button::A, 100, false, false);  // to Pump
+  p.poll(200, in(Rollup::Fault, 1));
+  TEST_ASSERT_EQUAL(Page::Alerts, p.page());
+
+  // Paging away holds while the person is pressing...
+  p.press(Button::A, 300, false, true);
+  p.poll(400, in(Rollup::Fault, 1));
+  TEST_ASSERT_EQUAL(Page::Network, p.page());
+  // ...until a new alert arrives,
+  p.poll(500, in(Rollup::Fault, 2));
+  TEST_ASSERT_EQUAL(Page::Alerts, p.page());
+  // or the panel sits idle.
+  p.press(Button::A, 600, false, true);
+  p.poll(600 + ui::kIdleReturnMs - 1, in(Rollup::Fault, 2));
+  TEST_ASSERT_EQUAL(Page::Network, p.page());
+  p.poll(600 + ui::kIdleReturnMs, in(Rollup::Fault, 2));
+  TEST_ASSERT_EQUAL(Page::Alerts, p.page());
+}
+
+void test_attention_does_not_force() {
+  Panel p;
+  p.press(Button::A, 0, false, false);
+  p.poll(100, in(Rollup::Attention, 1));
+  TEST_ASSERT_EQUAL(Page::Pump, p.page());
+  p.poll(ui::kIdleReturnMs, in(Rollup::Attention, 1));
+  TEST_ASSERT_EQUAL(Page::Summary, p.page());
+}
+
+void test_idle_counts_from_last_press() {
+  Panel p;
+  p.poll(0, in(Rollup::Fault, 1));
+  p.press(Button::A, 1000, false, true);  // to Network
+  p.press(Button::C, 2000, false, true);  // arms, and counts as a press
+  p.poll(1000 + ui::kIdleReturnMs, in(Rollup::Fault, 1));
+  TEST_ASSERT_EQUAL(Page::Network, p.page());
+  p.poll(2000 + ui::kIdleReturnMs, in(Rollup::Fault, 1));
+  TEST_ASSERT_EQUAL(Action::None, p.armed());  // the guard's window ran out long ago
+  TEST_ASSERT_EQUAL(Page::Alerts, p.page());
+}
+
+// --- buzzer ---------------------------------------------------------------------------------
+
+void test_buzzer_off_by_default_setting() {
+  Panel p;
+  TEST_ASSERT_EQUAL(Beep::None, p.poll(0, in(Rollup::Fault, 1, false)));
+  TEST_ASSERT_EQUAL(Beep::None, p.poll(ui::kAlarmRepeatMs, in(Rollup::Fault, 1, false)));
+  TEST_ASSERT_FALSE(p.alarming());
+}
+
+void test_alarm_repeats_until_press() {
+  Panel p;
+  // A boot with a stored latch: the registry's first notify.
+  TEST_ASSERT_EQUAL(Beep::Alarm, p.poll(0, in(Rollup::Fault, 1, true)));
+  TEST_ASSERT_EQUAL(Beep::None, p.poll(ui::kAlarmRepeatMs - 1, in(Rollup::Fault, 1, true)));
+  TEST_ASSERT_EQUAL(Beep::Alarm, p.poll(ui::kAlarmRepeatMs, in(Rollup::Fault, 1, true)));
+  p.press(Button::A, ui::kAlarmRepeatMs + 1, false, true);
+  TEST_ASSERT_EQUAL(Beep::None, p.poll(3 * ui::kAlarmRepeatMs, in(Rollup::Fault, 1, true)));
+  // A new alert starts it again.
+  TEST_ASSERT_EQUAL(Beep::Alarm, p.poll(3 * ui::kAlarmRepeatMs + 1, in(Rollup::Fault, 2, true)));
+}
+
+void test_alarm_stops_when_fault_clears() {
+  Panel p;
+  p.poll(0, in(Rollup::Fault, 1, true));
+  TEST_ASSERT_EQUAL(Beep::None, p.poll(ui::kAlarmRepeatMs, in(Rollup::Ok, 1, true)));
+  TEST_ASSERT_FALSE(p.alarming());
+}
+
+void test_attention_chirps_once() {
+  Panel p;
+  p.poll(0, in(Rollup::Ok, 0, true));
+  TEST_ASSERT_EQUAL(Beep::Chirp, p.poll(100, in(Rollup::Attention, 1, true)));
+  TEST_ASSERT_EQUAL(Beep::None, p.poll(100 + ui::kAlarmRepeatMs, in(Rollup::Attention, 1, true)));
+}
+
+// --- rendering ------------------------------------------------------------------------------
+
+controller::Snapshot snap_ok() {
+  controller::Snapshot s{};
+  s.started      = true;
+  s.rollup       = Rollup::Ok;
+  s.uv.state     = interlock::UvState::Ready;
+  s.valve.state  = interlock::ValveState::Open;
+  s.pump_on      = 1;
+  s.mains        = -1;
+  s.control_mode = config::ControlMode::Auto;
+  s.lamp.lamp_h_tenths = 12345;
+  s.lamp.lamp_d  = 30;
+  s.mono_s       = 2 * 86400 + 3 * 3600 + 4 * 60;
+  return s;
+}
+
+ui::View view(const controller::Snapshot* s) {
+  ui::View v{};
+  v.snap  = s;
+  v.armed = Action::None;
+  return v;
+}
+
+void assert_fits(const ui::Screen& sc) {
+  for (size_t r = 0; r < ui::kRows; ++r) TEST_ASSERT_LESS_OR_EQUAL(ui::kCols, std::strlen(sc.line[r]));
+}
+
+void test_summary_page() {
+  const controller::Snapshot s = snap_ok();
+  ui::Screen sc;
+  ui::render(Page::Summary, view(&s), &sc);
+  assert_fits(sc);
+  TEST_ASSERT_EQUAL_STRING("AquaLink OK", sc.line[0]);
+  TEST_ASSERT_EQUAL_STRING("UV ready", sc.line[1]);
+  TEST_ASSERT_EQUAL_STRING("Valve open", sc.line[2]);
+  TEST_ASSERT_EQUAL_STRING("Pump on", sc.line[3]);
+  TEST_ASSERT_EQUAL_STRING("Pressure: no sensor", sc.line[4]);
+  TEST_ASSERT_EQUAL_STRING("Mode auto", sc.line[5]);
+  TEST_ASSERT_EQUAL_STRING("A>pg B:off", sc.line[ui::kRows - 1]);
+  TEST_ASSERT_FALSE(sc.alert[0]);
+}
+
+void test_summary_latched_and_shutdown() {
+  controller::Snapshot s = snap_ok();
+  s.rollup             = Rollup::Fault;
+  s.uv.state           = interlock::UvState::Fault;
+  s.uv.fault_latched   = true;
+  s.valve.state        = interlock::ValveState::Closed;
+  s.any_latch          = true;
+  s.shutdown_held      = true;
+  ui::View v           = view(&s);
+  v.sim                = true;
+  ui::Screen sc;
+  ui::render(Page::Summary, v, &sc);
+  assert_fits(sc);
+  TEST_ASSERT_EQUAL_STRING("AquaLink SIM FAULT", sc.line[0]);
+  TEST_ASSERT_TRUE(sc.alert[0]);
+  TEST_ASSERT_EQUAL_STRING("UV fault LATCH", sc.line[1]);
+  TEST_ASSERT_TRUE(sc.alert[1]);
+  TEST_ASSERT_EQUAL_STRING("SHUTDOWN (panel)", sc.line[6]);
+  TEST_ASSERT_EQUAL_STRING("A>pg B:on C:clear", sc.line[ui::kRows - 1]);
+}
+
+void test_armed_prompt_row() {
+  const controller::Snapshot s = snap_ok();
+  ui::View v = view(&s);
+  v.armed    = Action::ClearLatches;
+  ui::Screen sc;
+  ui::render(Page::Alerts, v, &sc);
+  TEST_ASSERT_EQUAL_STRING("C again: clear", sc.line[ui::kRows - 1]);
+  TEST_ASSERT_TRUE(sc.alert[ui::kRows - 1]);
+  for (Action a : {Action::ClearLatches, Action::Shutdown, Action::Enable}) {
+    TEST_ASSERT_LESS_OR_EQUAL(ui::kCols, std::strlen(ui::prompt(a)));
+  }
+}
+
+void test_before_first_snapshot() {
+  ui::Screen sc;
+  for (uint8_t p = 0; p < ui::kPageCount; ++p) {
+    ui::render(static_cast<Page>(p), view(nullptr), &sc);
+    assert_fits(sc);
+  }
+  ui::render(Page::Summary, view(nullptr), &sc);
+  TEST_ASSERT_EQUAL_STRING("AquaLink", sc.line[0]);
+  TEST_ASSERT_EQUAL_STRING("Starting", sc.line[2]);
+}
+
+alerts::AlertRecord rec(alerts::AlertId id, alerts::Severity sev, const char* reason) {
+  alerts::AlertRecord r{};
+  r.id       = id;
+  r.severity = sev;
+  r.active   = true;
+  std::snprintf(r.reason, sizeof r.reason, "%s", reason);
+  return r;
+}
+
+void test_alerts_page() {
+  controller::Snapshot s = snap_ok();
+  s.rollup = Rollup::Fault;
+  const alerts::AlertRecord recs[] = {
+      rec(alerts::AlertId::UvFault, alerts::Severity::Alarm, "not ready after warm-up"),
+      rec(alerts::AlertId::LampAge, alerts::Severity::Warning, "11 months"),
+  };
+  ui::View v    = view(&s);
+  v.recs        = recs;
+  v.n_recs      = 2;
+  v.alert_count = 2;
+  ui::Screen sc;
+  ui::render(Page::Alerts, v, &sc);
+  assert_fits(sc);
+  TEST_ASSERT_EQUAL_STRING("Alerts FAULT", sc.line[0]);
+  TEST_ASSERT_EQUAL_STRING("!UV fault", sc.line[1]);
+  TEST_ASSERT_TRUE(sc.alert[1]);
+  TEST_ASSERT_EQUAL_STRING(" not ready after wa", sc.line[2]);
+  TEST_ASSERT_EQUAL_STRING("*UV lamp age", sc.line[3]);
+  TEST_ASSERT_FALSE(sc.alert[3]);
+  TEST_ASSERT_EQUAL_STRING("", sc.line[4]);
+}
+
+void test_alerts_page_overflow() {
+  const controller::Snapshot s = snap_ok();
+  alerts::AlertRecord recs[8];
+  for (size_t i = 0; i < 8; ++i) {
+    recs[i] = rec(static_cast<alerts::AlertId>(i), alerts::Severity::Warning, "");
+  }
+  ui::View v    = view(&s);
+  v.recs        = recs;
+  v.n_recs      = 8;
+  v.alert_count = 10;
+  ui::Screen sc;
+  ui::render(Page::Alerts, v, &sc);
+  assert_fits(sc);
+  // Rows 1-5 list five; row 6 counts the rest.
+  TEST_ASSERT_EQUAL_STRING("+5 more", sc.line[ui::kRows - 2]);
+
+  // Exactly as many as fit: no "+N more".
+  v.n_recs = v.alert_count = 6;
+  ui::render(Page::Alerts, v, &sc);
+  TEST_ASSERT_EQUAL('*', sc.line[ui::kRows - 2][0]);
+
+  v.n_recs = v.alert_count = 0;
+  ui::render(Page::Alerts, v, &sc);
+  TEST_ASSERT_EQUAL_STRING("No alerts", sc.line[1]);
+}
+
+void test_network_page() {
+  const controller::Snapshot s = snap_ok();
+  ui::NetView n{};
+  n.configured = true;
+  n.wifi_up    = true;
+  n.rssi_dbm   = -67;
+  std::snprintf(n.ip, sizeof n.ip, "192.168.1.50");
+  n.mqtt_up = false;
+  std::snprintf(n.device_id, sizeof n.device_id, "aqualink-well");
+  std::snprintf(n.fw, sizeof n.fw, "0.1.0+g1a2b3c4");
+  ui::View v = view(&s);
+  v.net      = &n;
+  ui::Screen sc;
+  ui::render(Page::Network, v, &sc);
+  assert_fits(sc);
+  TEST_ASSERT_EQUAL_STRING("WiFi up -67 dBm", sc.line[1]);
+  TEST_ASSERT_EQUAL_STRING("192.168.1.50", sc.line[2]);
+  TEST_ASSERT_EQUAL_STRING("MQTT down", sc.line[3]);
+  TEST_ASSERT_EQUAL_STRING("aqualink-well", sc.line[4]);
+  TEST_ASSERT_EQUAL_STRING("Up 2d 03:04", sc.line[6]);
+
+  n.configured = false;
+  n.wifi_up    = false;
+  ui::render(Page::Network, v, &sc);
+  TEST_ASSERT_EQUAL_STRING("WiFi not set", sc.line[1]);
+  TEST_ASSERT_EQUAL_STRING("", sc.line[2]);
+}
+
+void test_pump_page() {
+  const controller::Snapshot s = snap_ok();
+  ui::Screen sc;
+  ui::render(Page::Pump, view(&s), &sc);
+  assert_fits(sc);
+  TEST_ASSERT_EQUAL_STRING("Pump on", sc.line[1]);
+  TEST_ASSERT_EQUAL_STRING("Mains --", sc.line[2]);
+  TEST_ASSERT_EQUAL_STRING("Tank: no sensor", sc.line[3]);
+  TEST_ASSERT_EQUAL_STRING("Lamp 1234.5 h", sc.line[4]);
+}
+
+int main(int, char**) {
+  UNITY_BEGIN();
+  RUN_TEST(test_clear_needs_c_twice_with_a_latch);
+  RUN_TEST(test_other_button_or_timeout_cancels);
+  RUN_TEST(test_b_shuts_down_or_enables);
+  RUN_TEST(test_a_pages_round);
+  RUN_TEST(test_a_cancels_without_paging);
+  RUN_TEST(test_panel_clear_only_from_c_twice);
+  RUN_TEST(test_fault_forces_alert_page);
+  RUN_TEST(test_attention_does_not_force);
+  RUN_TEST(test_idle_counts_from_last_press);
+  RUN_TEST(test_buzzer_off_by_default_setting);
+  RUN_TEST(test_alarm_repeats_until_press);
+  RUN_TEST(test_alarm_stops_when_fault_clears);
+  RUN_TEST(test_attention_chirps_once);
+  RUN_TEST(test_summary_page);
+  RUN_TEST(test_summary_latched_and_shutdown);
+  RUN_TEST(test_armed_prompt_row);
+  RUN_TEST(test_before_first_snapshot);
+  RUN_TEST(test_alerts_page);
+  RUN_TEST(test_alerts_page_overflow);
+  RUN_TEST(test_network_page);
+  RUN_TEST(test_pump_page);
+  return UNITY_END();
+}
