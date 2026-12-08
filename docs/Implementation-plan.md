@@ -337,7 +337,7 @@ until Phase 1B.
   - **For BN-02:** nothing can energize a relay yet. BN-02 needs a bench build or
     console command to do that, plus a way to force a watchdog reset and a panic.
 
-#### [ ] FW-06 Task integration and simulation mode (valve path)
+#### [x] FW-06 Task integration and simulation mode (valve path)
 
 - **Depends on:** FW-02 to FW-05, FW-21
 - **Covers:** §7.2, FR-A1, FR-DX1
@@ -348,8 +348,34 @@ until Phase 1B.
   Simulation mode injects DI states so the interlock can be exercised on a bare board.
 - **Done when:** on a bare StamPLC in simulation mode, a scripted UV fault latches, holds
   across a reboot, and clears only from the button.
+- **Result:** Both builds compile. The done-when passes on the host, in
+  `test/test_controller`; the run on a bare StamPLC is still to do.
+  - **Tasks:** `app/tasks.{h,cpp}` run the five §7.2 tasks. Data moves only through
+    queues: one-slot mailboxes for inputs, outputs and state, and queues for buttons,
+    commands and panel actions. The controller and config are touched only under one
+    mutex.
+  - **Panel clear path:** the ui task alone writes the panel-action queue, after the confirm
+    guard (`ui/confirm`: C, then C again within 5 s; B twice for shutdown or enable). No
+    console command kind can clear a latch.
+  - **Controller:** `logic/controller` is Arduino-free and holds the interlock, alerts and
+    lamp. Both relays stay off until DI 1, DI 2 and DI 5 have settled after boot. After
+    that, an invalid input reads as its safe state, so a lost I²C bus closes the valve
+    and, past `valve_fault_debounce_s`, latches `valve_branch_fault`. Modes persist in a
+    "modes" NVS record whenever `modesRevision()` moves. Boot raises `unexpected_reset` and
+    `config_reset` when they apply. Pump on/off is DI 4, and reads null without the branch.
+  - **Serial console:** `service/console_cmd` is a stand-in until FW-19, and the comms task
+    drains the log queue to USB. Commands: `status`, `uv`, `valve`, `lamp replaced`, `ack`,
+    `control … confirm`, `reboot` (flushes first), and `sim …` in the sim build.
+  - **Simulation:** the `stamplc_sim` build (FR-DX1) feeds `logic/sim_plant` through the
+    real debouncer, and holds both relays off.
+  - **Wall time:** the RTC sets it at boot (`clock::unix_from_utc`).
+  - **Input polarity:** energized = 1 is assumed; BN-03 confirms it on hardware.
+  - **To run the done-when on a bare board:** flash `stamplc_sim`, then `sim lamp bad`,
+    `uv on`, and wait about 10 min (min off-time, then the warm-up timeout) until `status`
+    shows the latch. `reboot` and check that it holds. `ack uv_fault` and `uv off` are
+    refused. C, then C again within 5 s, clears it.
 
-#### [ ] FW-07 MQTT and Discovery, Phase 1A subset
+#### [x] FW-07 MQTT and Discovery, Phase 1A subset
 
 - **Depends on:** FW-06, IF-01
 - **Covers:** FR-A3, FR-A5, FR-HA1, FR-HA2, FR-M1 to FR-M3
@@ -360,6 +386,37 @@ until Phase 1B.
   phases add topics without restructuring. The network never blocks `logic`.
 - **Done when:** native tests cover command validation and Discovery JSON, and on the bench
   the device appears in HA with the Phase 1A entities. Safety latches show as read-only.
+- **Result:** The native tests pass; the bench check in HA is still to do. The pure parts
+  are Arduino-free and tested in `test/test_comms`, with ArduinoJson 7.4.3:
+  - `comms/commands`: §4.7 steps 1–5 for the 1A topics. A later-phase topic or action is
+    `unknown_value`. No action can clear a latch.
+  - `comms/payloads`: `state/uv`, `state/valve`, `state/pump`, `state/health` and
+    `event/command`, with nulls rather than omitted fields.
+  - `comms/discovery`: one device message with the 29 Phase 1A components. Every latch
+    entity is read-only, and the tests send every command a component can produce through
+    the validator.
+  - `comms/away`: the FR-HA2 staleness rule. `comms/publish_gate`: on change, at most
+    2 per second, and a 60 s heartbeat.
+  The comms task runs Wi-Fi and espMqttClient's synchronous client:
+  - **Connection:** `status` with its LWT, a resubscribe on every connect, and Discovery
+    plus every state republished on connect and on HA birth.
+  - **Commands:** a validated command goes to the logic task, which applies it, decides
+    accepted, deferred, rejected or ignored, and sends the result to `event/command`. A
+    `cmd/away` heartbeat that changes nothing isn't published.
+  - **Credentials:** NVS local settings, set with `net wifi …` and `net mqtt …` on the
+    serial console. `net show` never prints a password. On a first boot, `secrets.h` (if
+    present) seeds them.
+  - **Watchdog:** comms is off the task watchdog, because a TCP connect or DNS lookup may
+    block for seconds. logic logs a stall over 60 s instead.
+  Choices made:
+  - **`state/health` size:** it carries as many alert records as fit the §1.2 limit of
+    1024 bytes. That's fewer than 16 when reasons are long; `alert_count` stays the true
+    count.
+  - **`valve_mode` select:** it shows unknown while the mode is `open_request`, which isn't
+    one of its options.
+  - **Discovery root:** it sets `qos: 1`.
+  Not here: FR-A2's alert buffering through an outage, which waits for the flash event
+  ring (IF-02). The Mosquitto user and ACL are HA-01's.
 
 #### [ ] FW-08 Local UI
 

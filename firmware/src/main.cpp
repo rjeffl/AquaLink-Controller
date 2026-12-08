@@ -1,20 +1,23 @@
 // SPDX-License-Identifier: MIT
 //
-// AquaLink: boot, banner and the boot page. Task FW-01.
+// AquaLink: boot. Tasks FW-01, FW-05, FW-06.
 //
-// FW-01 brings the board up and logs; nothing here moves water. FW-05 adds the AC module to
-// the relays-off write, the watchdog and input debounce; FW-06 adds the five tasks (§7.2).
-// Until then loop() stands in for the `io` task: it reads and debounces the inputs at
-// 25 Hz and logs changes, with every relay held off.
+// setup() writes every relay off first (FR-A7), brings the board up, reads the RTC, arms
+// the watchdog (FR-A4) and hands over to the five tasks (app/tasks.h, PRD §7.2). The
+// Arduino loop task then ends.
 
 #include <Arduino.h>
 #include <esp_system.h>
 
+#include <ctime>
+
+#include "app/tasks.h"
 #include "board/board_stamplc.h"
-#include "board/debounce.h"
 #include "board/spi_bus.h"
 #include "board/watchdog.h"
+#include "clock/clock.h"
 #include "log/log.h"
+#include "logic/controller.h"
 
 namespace {
 
@@ -34,7 +37,20 @@ const char* reset_reason_name(esp_reset_reason_t r) {
   }
 }
 
-aqualink::debounce::Debouncer g_inputs;
+// Contract §3.1 `device.boot_reason`, simplified.
+aqualink::controller::BootReason boot_reason(esp_reset_reason_t r) {
+  using aqualink::controller::BootReason;
+  switch (r) {
+    case ESP_RST_POWERON:  return BootReason::PowerOn;
+    case ESP_RST_SW:       return BootReason::Software;
+    case ESP_RST_PANIC:    return BootReason::Panic;
+    case ESP_RST_INT_WDT:
+    case ESP_RST_TASK_WDT:
+    case ESP_RST_WDT:      return BootReason::Watchdog;
+    case ESP_RST_BROWNOUT: return BootReason::Brownout;
+    default:               return BootReason::Other;
+  }
+}
 
 uint32_t clock_ms() { return millis(); }
 
@@ -66,7 +82,7 @@ void setup() {
           aqualink::board_wire(relays_off.ac));
   }
 
-  // setup() owns the internal I2C bus until the `io` task claims it (FW-06).
+  // setup() owns the internal I2C bus until the `io` task claims it.
   aqualink::board_i2c_claim();
   aqualink::spi_bus_init();
   aqualink::board_begin();
@@ -78,49 +94,27 @@ void setup() {
     LOG_E("boot", "ac_relay=unreadable");
   }
 
-  // IN5-IN8 read 0 until their direction register is written (GateLink, 2026-10-24).
-  // DI 5 is the valve-branch sense, so write it now; FW-06 moves this into the io task.
-  uint8_t port1 = 0;
-  if (aqualink::board_redirect_port1_inputs(&port1)) {
-    LOG_I("boot", "in5_8_redirect=ok port1=0x%02x", port1);
-  } else {
-    LOG_E("boot", "in5_8_redirect=failed");
+  // The RTC keeps UTC. A reading before 2025 (backup lost) leaves the wall unknown.
+  int64_t rtc_unix = 0;
+  std::tm tm{};
+  if (aqualink::board_rtc_get(&tm)) {
+    rtc_unix = aqualink::clock::unix_from_utc(tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
+                                              tm.tm_hour, tm.tm_min, tm.tm_sec);
+    if (rtc_unix < aqualink::clock::kMinPlausibleUnix) rtc_unix = 0;
   }
 
-  static const char* const kBootPage[] = {"AquaLink", AQUALINK_VERSION, AQUALINK_GIT,
-                                          "FW-01 scaffold"};
+  static const char* const kBootPage[] = {"AquaLink", AQUALINK_VERSION, AQUALINK_GIT};
   aqualink::board_show(kBootPage, sizeof(kBootPage) / sizeof(kBootPage[0]));
 
-  // FR-A4, armed last: board_begin() takes its time on a cold boot.
+  // FR-A4, armed before the tasks start: each subscribes itself.
   aqualink::watchdog_begin();
-  aqualink::watchdog_subscribe();
+  aqualink::app::begin_log_queue();
+  aqualink::app::start(boot_reason(esp_reset_reason()), rtc_unix,
+                       AQUALINK_VERSION "+g" AQUALINK_GIT);
   LOG_I("boot", "ready");
 }
 
 void loop() {
-  static uint32_t last_sensors = 0;
-  static uint32_t seen_seq     = 0;
-  const uint32_t  now          = millis();
-
-  uint8_t raw = 0;
-  if (aqualink::board_read_inputs(&raw)) {
-    g_inputs.sample(raw);
-  } else {
-    g_inputs.readFailed();
-  }
-  if (g_inputs.changeSeq() != seen_seq) {
-    seen_seq = g_inputs.changeSeq();
-    LOG_I("io", "inputs levels=0x%02x valid=0x%02x raw=0x%02x", g_inputs.levels(),
-          g_inputs.valid(), raw);
-  }
-
-  if (now - last_sensors >= 60000) {
-    last_sensors = now;
-    const aqualink::BoardSensors s = aqualink::board_read_sensors();
-    LOG_I("board", "temp_c10=%d bus_mv=%u i2c_refused=%u", s.temp_c10, s.bus_mv,
-          static_cast<unsigned>(aqualink::board_i2c_violations()));
-  }
-
-  aqualink::watchdog_feed();
-  delay(1000 / aqualink::debounce::kIoRateHz);
+  // The five tasks do the work; the Arduino loop task has none.
+  vTaskDelete(nullptr);
 }

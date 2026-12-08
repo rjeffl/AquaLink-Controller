@@ -142,6 +142,30 @@ bool valid_cal(const ChannelCal& cal) {
   return true;
 }
 
+namespace {
+bool printable_word(const char* s, size_t cap, bool allow_empty) {
+  size_t n = 0;
+  for (; s[n] != '\0'; ++n) {
+    if (n >= cap) return false;
+    const char c = s[n];
+    if (c <= ' ' || c > '~') return false;
+  }
+  return allow_empty || n > 0;
+}
+}  // namespace
+
+bool valid_net(const NetSettings& n) {
+  return printable_word(n.wifi_ssid, kSsidMax, true) &&
+         printable_word(n.wifi_pass, kSecretMax, true) &&
+         printable_word(n.mqtt_host, kHostMax, true) && n.mqtt_port != 0 &&
+         printable_word(n.mqtt_user, kUserMax, true) &&
+         printable_word(n.mqtt_pass, kSecretMax, true);
+}
+
+bool net_configured(const NetSettings& n) {
+  return n.wifi_ssid[0] != '\0' && n.mqtt_host[0] != '\0';
+}
+
 Config::Config() { reset(); }
 
 void Config::reset() {
@@ -149,7 +173,25 @@ void Config::reset() {
   control_mode_ = ControlMode::Manual;
   std::snprintf(device_id_, sizeof device_id_, "%s", kDefaultDeviceId);
   std::memset(cal_, 0, sizeof cal_);
+  std::memset(&net_, 0, sizeof net_);
+  net_.mqtt_port = 1883;
+  std::snprintf(net_.mqtt_user, sizeof net_.mqtt_user, "%s", "aqualink");
   ++revision_;
+}
+
+bool Config::setNet(const NetSettings& n) {
+  if (!valid_net(n)) return false;
+  NetSettings clean{};
+  std::snprintf(clean.wifi_ssid, sizeof clean.wifi_ssid, "%s", n.wifi_ssid);
+  std::snprintf(clean.wifi_pass, sizeof clean.wifi_pass, "%s", n.wifi_pass);
+  std::snprintf(clean.mqtt_host, sizeof clean.mqtt_host, "%s", n.mqtt_host);
+  clean.mqtt_port = n.mqtt_port;
+  std::snprintf(clean.mqtt_user, sizeof clean.mqtt_user, "%s", n.mqtt_user);
+  std::snprintf(clean.mqtt_pass, sizeof clean.mqtt_pass, "%s", n.mqtt_pass);
+  if (std::memcmp(&clean, &net_, sizeof clean) == 0) return true;
+  net_ = clean;
+  ++revision_;
+  return true;
 }
 
 uint32_t Config::u32(Key key) const {

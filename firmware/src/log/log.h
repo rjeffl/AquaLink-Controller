@@ -9,8 +9,8 @@
 // Messages are key=value pairs where they carry values, so a console capture can be
 // grepped and parsed. A line longer than kMaxLine is cut and ends in `~`.
 //
-// FW-06 moves the sink behind a queue drained by one task, so no caller ever blocks on
-// the serial port (§7.2). Until then the device sink writes directly.
+// Once the tasks start, the device sink is a queue the comms task drains (app/tasks.cpp),
+// so no caller blocks on the serial port (§7.2). A full queue drops the line and counts it.
 
 #pragma once
 

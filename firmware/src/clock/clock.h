@@ -30,6 +30,10 @@ const char* wire(WallSource s);  // "none" | "rtc" | "ntp" | "console"
 // reads earlier than this.
 inline constexpr int64_t kMinPlausibleUnix = 1735689600;
 
+// Unix seconds for a UTC calendar time (month 1-12), for the RTC's reading. No range check;
+// setWall() rejects an implausible result.
+int64_t unix_from_utc(int year, int month, int day, int hour, int minute, int second);
+
 class Clock {
  public:
   // Feed the raw tick (milliseconds, wraps at 2^32). Call at least once per wrap period;

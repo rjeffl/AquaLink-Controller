@@ -49,4 +49,16 @@ int64_t Clock::unixS() const {
   return anchor_unix_ + static_cast<int64_t>((mono_ms_ - anchor_mono_) / 1000);
 }
 
+int64_t unix_from_utc(int year, int month, int day, int hour, int minute, int second) {
+  // Howard Hinnant's days_from_civil.
+  const int64_t  y   = static_cast<int64_t>(year) - (month <= 2 ? 1 : 0);
+  const int64_t  era = (y >= 0 ? y : y - 399) / 400;
+  const int64_t  yoe = y - era * 400;
+  const int64_t  mp  = (month + 9) % 12;
+  const int64_t  doy = (153 * mp + 2) / 5 + day - 1;
+  const int64_t  doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+  const int64_t  days = era * 146097 + doe - 719468;
+  return days * 86400 + hour * 3600 + minute * 60 + second;
+}
+
 }  // namespace aqualink::clock

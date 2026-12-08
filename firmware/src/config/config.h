@@ -81,6 +81,27 @@ const char* wire(ControlMode m);                    // "manual" | "auto"
 inline constexpr size_t kDeviceIdMax = 32;  // contract: ^[a-z0-9_-]{1,32}$
 bool valid_device_id(const char* id);
 
+// Network credentials (contract §1.5, FW-07). Local settings: set from the panel or the
+// service console, never over MQTT, never published. Printable ASCII only, no spaces in
+// the console's form, so a value is one console word.
+inline constexpr size_t kSsidMax     = 32;
+inline constexpr size_t kSecretMax   = 63;
+inline constexpr size_t kHostMax     = 48;
+inline constexpr size_t kUserMax     = 24;  // the five fit one 255-byte record
+struct NetSettings {
+  char     wifi_ssid[kSsidMax + 1];
+  char     wifi_pass[kSecretMax + 1];
+  char     mqtt_host[kHostMax + 1];
+  uint16_t mqtt_port;  // 1883 by default
+  char     mqtt_user[kUserMax + 1];
+  char     mqtt_pass[kSecretMax + 1];
+};
+// Every string within its cap and printable ASCII without spaces, and port nonzero. Any
+// string may be empty: unset, the default, leaves the network down (net_configured()).
+bool valid_net(const NetSettings& n);
+// True once Wi-Fi and the broker have been set (ssid and host non-empty).
+bool net_configured(const NetSettings& n);
+
 // Pressure calibration (FR-C3). Room for the multi-point table; FW-09 defines how points
 // map volts to psi. n == 0: uncalibrated, and pressure stays invalid.
 inline constexpr size_t kCalChannels  = 2;  // P1, P2
@@ -121,6 +142,8 @@ class Config {
   bool        setDeviceId(const char* id);
   const ChannelCal& calibration(size_t ch) const { return cal_[ch < kCalChannels ? ch : 0]; }
   bool              setCalibration(size_t ch, const ChannelCal& cal);
+  const NetSettings& net() const { return net_; }
+  bool               setNet(const NetSettings& n);
 
   // Bumps on every change to a persisted setting. The store commits when it moves.
   uint32_t revision() const { return revision_; }
@@ -139,6 +162,7 @@ class Config {
   ControlMode control_mode_;
   char        device_id_[kDeviceIdMax + 1];
   ChannelCal  cal_[kCalChannels];
+  NetSettings net_;
   uint32_t    revision_ = 0;
 };
 

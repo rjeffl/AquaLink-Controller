@@ -90,6 +90,13 @@ void test_first_set_reports_no_step_and_clear_forgets() {
   TEST_ASSERT_EQUAL_STRING("ntp", wire(WallSource::Ntp));
 }
 
+void test_unix_from_utc() {
+  TEST_ASSERT_EQUAL_INT64(0, unix_from_utc(1970, 1, 1, 0, 0, 0));
+  TEST_ASSERT_EQUAL_INT64(1735689600, unix_from_utc(2025, 1, 1, 0, 0, 0));
+  TEST_ASSERT_EQUAL_INT64(1709210096, unix_from_utc(2024, 2, 29, 12, 34, 56));
+  TEST_ASSERT_EQUAL_INT64(1798761599, unix_from_utc(2026, 12, 31, 23, 59, 59));
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_mono_counts_from_first_tick);
@@ -99,5 +106,6 @@ int main(int, char**) {
   RUN_TEST(test_wall_advances_with_mono);
   RUN_TEST(test_ntp_step_moves_wall_not_mono);
   RUN_TEST(test_first_set_reports_no_step_and_clear_forgets);
+  RUN_TEST(test_unix_from_utc);
   return UNITY_END();
 }
