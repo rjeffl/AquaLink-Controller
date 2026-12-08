@@ -1,8 +1,47 @@
 // SPDX-License-Identifier: MIT
 //
-// Inbound command handling and validation (FR-A5; contract §4).
+// Inbound MQTT command validation (FR-A5; contract §4, §4.7). Task FW-07.
 //
-// STUB from FW-01 (PRD §7.1 layout). Built by FW-07; see docs/Implementation-plan.md.
-// Arduino-free logic goes in its own translation unit and joins env:native (FR-DX4).
+// ARDUINO-FREE: builds under env:native (FR-DX4).
+//
+// validate() runs §4.7 steps 1-5 for the Phase 1A topics and never applies anything.
+// What passes goes to the logic task, which runs step 7 (control mode, interlock, safety
+// ack) and gives the final result. A topic or action from a later phase is `rejected`
+// with `unknown_value` until that phase ships (§4.7).
+//
+// No action here clears a safety latch, and none ever will (§4.4). `ack` of a safety
+// alert parses; the registry refuses it with `requires_panel`.
 
 #pragma once
+
+#include <cstddef>
+#include <cstdint>
+
+#include "logic/alerts.h"
+
+namespace aqualink::comms {
+
+inline constexpr size_t kCmdMaxBytes    = 512;   // §1.2
+inline constexpr size_t kConfigMaxBytes = 1024;  // §1.2, cmd/config (1B)
+
+enum class Action : uint8_t {
+  None,          // rejected
+  Uv,            // arg: interlock::UvCmd
+  Valve,         // arg: interlock::ValveCmd
+  Away,          // arg: 1 away, 0 home
+  Ack,           // alert
+  AckInfoAlerts,
+  LampReplaced,
+};
+
+struct Inbound {
+  Action          action = Action::None;
+  uint8_t         arg    = 0;
+  alerts::AlertId alert  = alerts::AlertId::Count;
+  const char*     code   = "";  // when action is None: "too_large" | "malformed" | "unknown_value"
+};
+
+// `rel_topic` is relative to the base, such as "cmd/uv".
+Inbound validate(const char* rel_topic, const uint8_t* payload, size_t len);
+
+}  // namespace aqualink::comms

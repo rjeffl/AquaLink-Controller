@@ -4,6 +4,7 @@
 
 #include "service/console_cmd.h"
 
+#include <cstdlib>
 #include <cstring>
 
 #include "config/config.h"
@@ -13,8 +14,8 @@ namespace aqualink::console {
 
 namespace {
 
-constexpr size_t kMaxWords = 4;
-constexpr size_t kMaxLine  = 80;
+constexpr size_t kMaxWords = 6;
+constexpr size_t kMaxLine  = 256;
 
 struct Words {
   char        buf[kMaxLine];
@@ -78,6 +79,12 @@ Command parse(const char* line) {
   const char* a = w.w[0];
   const char* b = w.n > 1 ? w.w[1] : nullptr;
   const char* d = w.n > 2 ? w.w[2] : nullptr;
+  auto copy = [](char* dst, const char* src, size_t max) {
+    if (src == nullptr) return true;
+    if (std::strlen(src) > max) return false;
+    std::strcpy(dst, src);
+    return true;
+  };
 
   if (w.n == 1) {
     if (is(a, "help"))   { c.kind = Kind::Help;   return c; }
@@ -118,6 +125,33 @@ Command parse(const char* line) {
     c.kind = Kind::Control;
     if (is(b, "manual")) { c.arg = static_cast<uint8_t>(config::ControlMode::Manual); return c; }
     if (is(b, "auto"))   { c.arg = static_cast<uint8_t>(config::ControlMode::Auto);   return c; }
+    return unknown();
+  }
+  if (is(a, "net")) {
+    if (is(b, "show") && w.n == 2) {
+      c.kind = Kind::NetShow;
+      return c;
+    }
+    if (is(b, "wifi") && (w.n == 3 || w.n == 4)) {
+      c.kind = Kind::NetWifi;
+      if (!copy(c.s1, w.w[2], config::kSsidMax) ||
+          !copy(c.s2, w.n == 4 ? w.w[3] : nullptr, config::kSecretMax)) {
+        return unknown();
+      }
+      return c;
+    }
+    if (is(b, "mqtt") && (w.n == 5 || w.n == 6)) {
+      char*      end  = nullptr;
+      const long port = std::strtol(w.w[3], &end, 10);
+      if (end == w.w[3] || *end != '\0' || port < 1 || port > 65535) return unknown();
+      c.kind = Kind::NetMqtt;
+      c.port = static_cast<uint16_t>(port);
+      if (!copy(c.s1, w.w[2], config::kHostMax) || !copy(c.s2, w.w[4], config::kUserMax) ||
+          !copy(c.s3, w.n == 6 ? w.w[5] : nullptr, config::kSecretMax)) {
+        return unknown();
+      }
+      return c;
+    }
     return unknown();
   }
   if (is(a, "sim") && w.n == 3) {

@@ -390,6 +390,52 @@ void test_reload_after_commit() {
 
 // --- latches (FR-UV7) --------------------------------------------------------------------
 
+void test_net_settings_round_trip_and_validation() {
+  Config c;
+  TEST_ASSERT_FALSE(config::net_configured(c.net()));
+  TEST_ASSERT_EQUAL_UINT16(1883, c.net().mqtt_port);
+  TEST_ASSERT_EQUAL_STRING("aqualink", c.net().mqtt_user);
+
+  config::NetSettings n = c.net();
+  std::strcpy(n.wifi_ssid, "home-net");
+  std::strcpy(n.wifi_pass, "pa$$w0rd!");
+  std::strcpy(n.mqtt_host, "192.0.2.10");
+  std::strcpy(n.mqtt_pass, "secret");
+  n.mqtt_port = 1884;
+  TEST_ASSERT_TRUE(c.setNet(n));
+  TEST_ASSERT_TRUE(config::net_configured(c.net()));
+
+  // Longest values still fit the record.
+  std::memset(n.wifi_ssid, 'S', config::kSsidMax);
+  n.wifi_ssid[config::kSsidMax] = '\0';
+  std::memset(n.wifi_pass, 'p', config::kSecretMax);
+  n.wifi_pass[config::kSecretMax] = '\0';
+  std::memset(n.mqtt_host, 'h', config::kHostMax);
+  n.mqtt_host[config::kHostMax] = '\0';
+  std::memset(n.mqtt_user, 'u', config::kUserMax);
+  n.mqtt_user[config::kUserMax] = '\0';
+  std::memset(n.mqtt_pass, 'q', config::kSecretMax);
+  n.mqtt_pass[config::kSecretMax] = '\0';
+  TEST_ASSERT_TRUE(c.setNet(n));
+
+  Config d;
+  auto   blob = encode(c);
+  auto   rep  = storage::decode_config(blob.data(), blob.size(), d, nullptr, 0);
+  TEST_ASSERT_EQUAL(0, rep.defaulted);
+  TEST_ASSERT_EQUAL_MEMORY(&c.net(), &d.net(), sizeof(config::NetSettings));
+
+  // Rejected: a space, a control character, port 0.
+  config::NetSettings bad = c.net();
+  std::strcpy(bad.wifi_ssid, "two words");
+  TEST_ASSERT_FALSE(c.setNet(bad));
+  bad = c.net();
+  bad.mqtt_pass[0] = '\t';
+  TEST_ASSERT_FALSE(c.setNet(bad));
+  bad = c.net();
+  bad.mqtt_port = 0;
+  TEST_ASSERT_FALSE(c.setNet(bad));
+}
+
 void test_latch_round_trip_across_reboot() {
   FakeNvs nvs;
   {
@@ -484,6 +530,7 @@ int main(int, char**) {
   RUN_TEST(test_flush_commits_now_and_noop_when_clean);
   RUN_TEST(test_failed_commit_stays_dirty_and_retries);
   RUN_TEST(test_reload_after_commit);
+  RUN_TEST(test_net_settings_round_trip_and_validation);
   RUN_TEST(test_latch_round_trip_across_reboot);
   RUN_TEST(test_latch_keeps_first_raised_time_and_clear_persists);
   RUN_TEST(test_latch_rejects_info_alerts);

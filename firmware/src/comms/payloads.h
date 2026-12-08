@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: MIT
+//
+// State and event payloads (contract §1.2, §3.1-§3.4, §3.9). Task FW-07.
+//
+// ARDUINO-FREE: builds under env:native (FR-DX4).
+//
+// Each builder writes one JSON object into `out` and returns its length, or 0 if it didn't
+// fit. With `compare` set it leaves out `ts`, `uptime_s` and any field whose change alone
+// doesn't publish (`lamp_h`, §3.2), so the result is the "on change" key (§1.4).
+//
+// `state/health` keeps to the §1.2 limit of 1024 bytes: it carries as many alert records
+// as fit, most severe first, and `alert_count` stays the true count.
+
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+
+#include "comms/away.h"
+#include "logic/alerts.h"
+#include "logic/controller.h"
+
+namespace aqualink::comms {
+
+inline constexpr size_t kStateMaxBytes   = 1024;  // §1.2
+inline constexpr size_t kHealthMaxAlerts = 16;    // §3.1
+
+// "2026-12-06T14:03:12Z" into out (cap ≥ 21). False, and out empty, for unix_s ≤ 0.
+bool iso8601(int64_t unix_s, char* out, size_t cap);
+
+struct DeviceInfo {
+  const char* fw;             // "0.1.0+g1a2b3c4"
+  uint16_t    config_schema;
+  int32_t     wifi_rssi;      // dBm; INT32_MIN for null
+  const char* ip;             // "" for null
+};
+
+struct HealthAlerts {
+  size_t             count;  // listed, the true count
+  alerts::AlertRecord recs[kHealthMaxAlerts];
+};
+
+struct AwayView {
+  int8_t  reported;   // -1 null, 0 home, 1 away
+  bool    effective;  // true = away
+  int64_t age_s;      // -1 null
+  int8_t  ha_online;  // -1 null
+};
+
+size_t build_uv(const controller::Snapshot& s, char* out, size_t cap, bool compare);
+size_t build_valve(const controller::Snapshot& s, char* out, size_t cap, bool compare);
+size_t build_pump(const controller::Snapshot& s, char* out, size_t cap, bool compare);
+size_t build_health(const controller::Snapshot& s, const HealthAlerts& a, const AwayView& away,
+                    const DeviceInfo& dev, char* out, size_t cap, bool compare);
+
+// §3.9. `payload` is cut to 64 bytes; `reason` "" publishes null.
+size_t build_event(const char* rel_topic, const uint8_t* payload, size_t len, const char* result,
+                   const char* reason, clock::Now now, char* out, size_t cap);
+
+}  // namespace aqualink::comms

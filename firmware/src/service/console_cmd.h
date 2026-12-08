@@ -10,6 +10,9 @@
 //   uv on|off|auto            valve open|closed|auto      (contract §4.1, §4.2)
 //   lamp replaced             ack <alert_id> | ack all    (contract §4.4)
 //   control manual|auto confirm                           (contract §4.0, confirm-guarded)
+//   net wifi <ssid> [<password>]                          (contract §1.5: local only)
+//   net mqtt <host> <port> <user> [<password>]
+//   net show                                              (never prints a password)
 //   sim lamp good|bad   sim fuse ok|blown   sim wire ok|cut   sim nc ok|open
 //   sim pump on|off     sim mains on|off                  (stamplc_sim build only)
 
@@ -26,6 +29,7 @@ enum class Kind : uint8_t {
   Unknown,  // not a command, or bad arguments
   Help, Status, Reboot,
   Uv, Valve, LampReplaced, Ack, AckAll, Control, Sim,
+  NetWifi, NetMqtt, NetShow,
 };
 
 enum class SimKnob : uint8_t { Lamp, Fuse, Wire, Nc, Pump, Mains };
@@ -36,6 +40,11 @@ struct Command {
                                  // Control: config::ControlMode; Sim: the knob's new value (1/0)
   SimKnob         knob  = SimKnob::Lamp;
   alerts::AlertId alert = alerts::AlertId::Count;
+  // NetWifi: s1 ssid, s2 password. NetMqtt: s1 host, s2 user, s3 password, port.
+  char            s1[65] = {};
+  char            s2[65] = {};
+  char            s3[65] = {};
+  uint16_t        port   = 0;
 };
 
 // Parses one line, without its newline. Case-sensitive, single spaces or more between words.
