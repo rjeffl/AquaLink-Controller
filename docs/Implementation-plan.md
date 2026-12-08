@@ -307,7 +307,7 @@ until Phase 1B.
   FW-06 calls `tick()` with `outputs().uv_power` and `flush()` before an OTA reboot; FW-07
   publishes `view()`.
 
-#### [ ] FW-05 Board additions: AC relay, relays-off-first, inputs, watchdog
+#### [x] FW-05 Board additions: AC relay, relays-off-first, inputs, watchdog
 
 - **Depends on:** FW-01
 - **Covers:** FR-A4, FR-A7, FR-DI3, FR-UV1, §7.2 I²C ownership
@@ -315,6 +315,27 @@ until Phase 1B.
   statement of `setup()` writes every relay off on both expanders and logs the result. DI
   debounce. Hardware watchdog. The `io` task is the only owner of the internal I²C bus.
 - **Done when:** builds, and BN-02 confirms the relays-off write on hardware.
+- **Result:** Builds; the hardware half is BN-02's.
+  - **Relays off first:** `board_relays_off_early()` writes the AW9523B latch, then the AC
+    expander's output latch (0x44, register 0x05), and returns a result for each.
+    `no_ack` on the AC side means the module isn't fitted.
+  - **AC relay driver:** `board_ac_begin()` checks the AC expander's ID, then sets REL_EN's
+    latch low before making it a driven output. `board_write_ac_relay()` is one register
+    write. The status light stays dark at its reset default.
+  - **Input debounce:** `board/debounce` is Arduino-free, with 9 tests in
+    `test/test_debounce`. Each input needs N agreeing reads at 25 Hz, and is invalid until
+    it settles. The counts are fixed in code, since no config key may change a debounce:
+    DI 5 needs 2 (80 ms), every other input 5 (200 ms). DI 5 is faster so that branch loss
+    is known before DI 1 and DI 2 show it. After 1 s of failed reads every input goes
+    invalid.
+  - **Watchdog:** `board/watchdog` is the IDF task watchdog, 5 s with panic. FW-06
+    subscribes each task; until then `loop()` is subscribed.
+  - **I²C ownership:** every internal-bus board call checks that it runs on the task that
+    last called `board_i2c_claim()`. It refuses and counts a call from any other task.
+  - **Stand-in `io` loop:** until FW-06, `loop()` reads and debounces the inputs at 25 Hz
+    and logs changes. Every relay stays off.
+  - **For BN-02:** nothing can energize a relay yet. BN-02 needs a bench build or
+    console command to do that, plus a way to force a watchdog reset and a panic.
 
 #### [ ] FW-06 Task integration and simulation mode (valve path)
 

@@ -6,12 +6,14 @@
 // Bench and engineering-log citations below are GateLink's, on the same board.
 //
 // FW-05 adds the AC module's expander (PI4IOE5V6408 at 0x44, REL_EN) to the boot-time
-// relays-off write (FR-A7).
+// relays-off write (FR-A7), its driver (FR-UV1), and the internal bus's owner check.
 //
 // TWO BUSES, TWO RULES.
-//   Internal I2C - the relay and input expander, the buttons' expander, INA226, LM75 and
-//     RTC. The `io` task is the only caller once tasks run (PRD §7.2). Whether M5Unified's
-//     I2C class locks is not established, so nothing else touches the bus.
+//   Internal I2C - the relay and input expander, the buttons' expander, the AC module's
+//     expander, INA226, LM75 and RTC. The `io` task is the only caller once tasks run (PRD
+//     §7.2). Whether M5Unified's I2C class locks is not established, so nothing else
+//     touches the bus: every "`io` task only" function below refuses a call from any task
+//     but the one that last called board_i2c_claim(), and counts it.
 //   SPI - the LCD and the microSD. Every call here that reaches them takes the SpiLock
 //     (spi_bus.h) itself.
 
@@ -24,22 +26,44 @@
 
 namespace aqualink {
 
-// PRD FR-A7. Writes 0 to the relay expander's output latch before anything else runs.
-// A CPU reset (watchdog, panic, software) does not reset the AW9523B, so a reset in the
-// middle of a pulse leaves the relay energized until this write. A chip reset holds the
-// expander in reset through GPIO 3, which this releases first. setup() calls this first.
+// PRD FR-A7. Writes 0 to both relay latches before anything else runs: the AW9523B's
+// (K1-K4) and the AC module expander's (REL_EN, the Viqua's power). A CPU reset (watchdog,
+// panic, software) does not reset the AW9523B, so a reset in the middle of a pulse leaves
+// the relay energized until this write. A chip reset holds the AW9523B in reset through
+// GPIO 3, which this releases first. setup() calls this first.
 enum class EarlyOff : uint8_t { Ok, BusFailed, NoAck };
-EarlyOff board_relays_off_early();
+struct EarlyOffReport {
+  EarlyOff dc;  // AW9523B at 0x59, K1-K4
+  EarlyOff ac;  // PI4IOE5V6408 at 0x44, the AC relay
+};
+EarlyOffReport board_relays_off_early();
+const char*    board_wire(EarlyOff r);  // "ok" | "bus_failed" | "no_ack"
 
 // What the boot-time write returned, for a console that attaches after the banner has gone:
 // a power-on reset with USB unplugged leaves no banner to read.
-EarlyOff board_early_off_result();
+EarlyOffReport board_early_off_result();
+
+// The calling task becomes the internal I2C bus's only user. setup() calls it before
+// board_begin(); the `io` task calls it once at its start (FW-06).
+void     board_i2c_claim();
+// Calls refused because another task held the bus. Nonzero is a bug.
+uint32_t board_i2c_violations();
 
 // SPI on the board's LCD/SD pins, then M5StamPLC.begin(): the internal I2C bus, both IO
 // expanders, the LM75, INA226 and RTC, and the panel. Then the backlight on.
 void board_begin();
 
 // ---- `io` task only ---------------------------------------------------------------------
+
+// FR-UV1. Checks the AC module answers, then makes REL_EN an output, latch first so it
+// starts low. False if the module doesn't answer; the relay functions then fail too.
+bool board_ac_begin();
+
+// The AC module relay: the Viqua's mains (FR-UV1). One I2C write. False on no acknowledge.
+bool board_write_ac_relay(bool on);
+
+// The AC relay's output latch as read back, for the boot log and BN-02.
+bool board_read_ac_relay(bool* on);
 
 // Bit n drives K(n+1). One I2C write of the whole latch, so two relays never change on
 // separate transactions. Returns false if the expander did not acknowledge.
