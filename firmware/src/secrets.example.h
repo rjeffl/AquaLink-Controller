@@ -25,5 +25,6 @@
 #define AQUALINK_MQTT_USER      "aqualink"
 #define AQUALINK_MQTT_PASSWORD  "change-me"
 
-// Service console and OTA upload password (FR-DX6, FR-C5).
+// Service console and OTA upload password (FR-DX6, FR-C5). 8 to 63 characters, no spaces.
+// Seeded only when NVS has none, and never while it's still "change-me".
 #define AQUALINK_CONSOLE_PASSWORD "change-me"

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //
-// The five tasks of PRD §7.2. Tasks FW-06, FW-07 and FW-08. The header has the layout.
+// The five tasks of PRD §7.2. Tasks FW-06, FW-07, FW-08 and FW-19. The header has the layout.
 
 #include "app/tasks.h"
 
@@ -27,7 +27,10 @@
 #include "log/log.h"
 #include "logic/alerts.h"
 #include "logic/sim_plant.h"
+#include "service/console.h"
 #include "service/console_cmd.h"
+#include "service/ota_esp.h"
+#include "service/trial_boot.h"
 #include "storage/nvs_backend_esp.h"
 #include "storage/nvs_store.h"
 #include "ui/buttons.h"
@@ -84,6 +87,8 @@ QueueHandle_t q_health = nullptr;  // comms::HealthAlerts, mailbox
 QueueHandle_t q_net    = nullptr;  // ui::NetView, mailbox, comms -> ui
 volatile uint32_t g_log_dropped = 0;
 volatile uint32_t g_comms_beat  = 0;  // millis() of the comms task's last pass
+volatile bool     g_broker_seen = false;  // comms reached the broker since boot (FR-C5)
+bool              g_trial       = false;  // this image boots on trial; logic task only
 
 // A validated MQTT command on its way to logic (§4.7 step 7), and its final result.
 struct MqttRequest {
@@ -279,6 +284,33 @@ void run_command(const console::Command& c, clock::Now now) {
       reply(msg);
       break;
     }
+    case console::Kind::DeviceId:
+      // Takes effect on the next connect: comms reloads it within 2 s and reconnects.
+      reply(g_cfg.setDeviceId(c.s1) ? "device id saved; reconnecting" : "rejected: invalid value");
+      break;
+    case console::Kind::ConsolePass:
+      reply(g_cfg.setConsolePass(c.s1) ? "console password saved" : "rejected: invalid value");
+      break;
+    case console::Kind::CalSet:
+      reply(g_cfg.setCalibration(c.arg, c.cal) ? "calibration saved" : "rejected: invalid value");
+      break;
+    case console::Kind::CalClear: {
+      const config::ChannelCal none{};
+      reply(g_cfg.setCalibration(c.arg, none) ? "calibration cleared" : "rejected");
+      break;
+    }
+    case console::Kind::CalShow:
+      for (size_t ch = 0; ch < config::kCalChannels; ++ch) {
+        const config::ChannelCal& cal = g_cfg.calibration(ch);
+        int n = snprintf(msg, sizeof msg, "p%u", static_cast<unsigned>(ch + 1));
+        if (cal.n == 0) snprintf(msg + n, sizeof msg - n, " uncalibrated");
+        for (size_t i = 0; i < cal.n && n > 0 && static_cast<size_t>(n) < sizeof msg; ++i) {
+          n += snprintf(msg + n, sizeof msg - n, " %.3f:%.1f", static_cast<double>(cal.pts[i].volts),
+                        static_cast<double>(cal.pts[i].psi));
+        }
+        reply(msg);
+      }
+      break;
     case console::Kind::Reboot:
       // Commit what's pending first, as before an OTA reboot.
       g_ctl.flush(now);
@@ -380,6 +412,28 @@ void logic_task(void*) {
     xQueueOverwrite(q_out, &out);
     xQueueOverwrite(q_state, &snap);
     xQueueOverwrite(q_health, &health);
+
+    // Trial boot after an OTA (FR-C5): good once the broker is reached, else roll back.
+    if (g_trial) {
+      switch (trial::decide(true, g_broker_seen, millis())) {
+        case trial::Verdict::MarkGood:
+          ota::mark_good();
+          g_trial = false;
+          LOG_I("logic", "ota image marked good slot=%s", ota::running_label());
+          break;
+        case trial::Verdict::RollBack:
+          LOG_E("logic", "ota trial failed: no broker in %u s; rolling back",
+                static_cast<unsigned>(trial::kTrialTimeoutMs / 1000));
+          xSemaphoreTake(g_model, portMAX_DELAY);
+          g_ctl.flush(now);
+          g_cfg_store.flush(static_cast<uint32_t>(g_clock.monoMs()));
+          xSemaphoreGive(g_model);
+          vTaskDelay(pdMS_TO_TICKS(200));  // let comms drain the line
+          ota::roll_back();
+        default:
+          break;
+      }
+    }
 
     // Comms is off the watchdog (it blocks on the network by design); say so if it stalls.
     static uint32_t warned_at = 0;
@@ -490,7 +544,7 @@ void print_status() {
   reply(m);
 }
 
-void handle_line(const char* line) {
+void handle_line(const char* line, bool net) {
   const console::Command c = console::parse(line);
   switch (c.kind) {
     case console::Kind::None:
@@ -499,9 +553,14 @@ void handle_line(const char* line) {
       reply("unknown command; try help");
       return;
     case console::Kind::Help:
-      reply("status | reboot | uv on|off|auto | valve open|closed|auto");
+      reply("status | reboot | quit | uv on|off|auto | valve open|closed|auto");
       reply("lamp replaced | ack <id> | ack all | control manual|auto confirm");
-      reply("net show | net wifi <ssid> [<pass>] | net mqtt <host> <port> <user> [<pass>]");
+      reply("net show | net wifi <ssid> [<pass>] confirm");
+      reply("net mqtt <host> <port> <user> [<pass>] confirm");
+      reply("device id <id> confirm | console password <pass> confirm");
+      reply("cal show | cal p1|p2 <volts>:<psi> ... confirm | cal p1|p2 clear confirm");
+      reply("log on|off | log level error|warn|info|debug|trace");
+      reply("ota status | ota begin <size> <sig> confirm (scripts/ota_upload.py)");
       if (AQUALINK_SIM) {
         reply("sim lamp good|bad | sim fuse ok|blown | sim wire ok|cut | sim nc ok|open");
         reply("sim pump on|off | sim mains on|off");
@@ -511,6 +570,54 @@ void handle_line(const char* line) {
     case console::Kind::Status:
       print_status();
       return;
+    case console::Kind::Quit:
+      if (net) {
+        reply("bye");
+        netcon::close_session();
+      } else {
+        reply("not a network session");
+      }
+      return;
+    case console::Kind::LogStream:
+      if (net) {
+        netcon::set_stream(c.arg != 0);
+        reply(c.arg ? "log stream on" : "log stream off");
+      } else {
+        reply("the serial console always streams");
+      }
+      return;
+    case console::Kind::LogLevel: {
+      const auto lv = static_cast<log::Level>(c.arg);
+      log::set_level(lv);
+      char m[32];
+      snprintf(m, sizeof m, "log level %c", log::level_letter(lv));
+      reply(m);
+      return;
+    }
+    case console::Kind::OtaStatus: {
+      char m[96];
+      char st[48];
+      netcon::ota_status(st, sizeof st);
+      snprintf(m, sizeof m, "running=%s trial=%d upload=%s", ota::running_label(),
+               ota::running_pending(), st);
+      reply(m);
+      return;
+    }
+    case console::Kind::OtaBegin: {
+      const char* why = "";
+      if (!net) {
+        reply("rejected: network console only");
+      } else if (netcon::ota_begin(c.size, c.sig, millis(), &why)) {
+        char m[48];
+        snprintf(m, sizeof m, "ota ready: send %u bytes", static_cast<unsigned>(c.size));
+        reply(m);
+      } else {
+        char m[80];
+        snprintf(m, sizeof m, "ota rejected: %s", why);
+        reply(m);
+      }
+      return;
+    }
     case console::Kind::Sim:
       if (!AQUALINK_SIM) {
         reply("not a simulation build (stamplc_sim)");
@@ -525,6 +632,8 @@ void handle_line(const char* line) {
   }
 }
 
+void net_line(const char* line) { handle_line(line, true); }
+
 // --- comms: Wi-Fi and MQTT (contract §1) ------------------------------------------------
 
 struct Link {
@@ -534,6 +643,7 @@ struct Link {
   char                 base[48]   = {};  // "aqualink/<id>/"
   char                 will[64]   = {};
   char                 fw[48]     = {};
+  char                 console_pass[config::kConsolePassMax + 1] = {};
   uint32_t             away_stale_s  = 1800;
   bool                 wifi_started  = false;
   uint32_t             next_try_ms   = 0;
@@ -649,6 +759,7 @@ void link_reload() {
   net = g_cfg.net();
   snprintf(id, sizeof id, "%s", g_cfg.deviceId());
   g_link.away_stale_s = g_cfg.u32(config::Key::AwayStaleS);
+  snprintf(g_link.console_pass, sizeof g_link.console_pass, "%s", g_cfg.consolePass());
   xSemaphoreGive(g_model);
   if (std::memcmp(&net, &g_link.net, sizeof net) == 0 && std::strcmp(id, g_link.device_id) == 0) {
     return;
@@ -726,6 +837,7 @@ void link_on_connected() {
   Link& l = g_link;
   char  t[96];
   LOG_I("comms", "mqtt connected host=%s", l.net.mqtt_host);
+  g_broker_seen = true;
   l.away.onConnect();
   topic(t, sizeof t, "cmd/#");
   l.mqtt.subscribe(t, 1);
@@ -811,14 +923,17 @@ void comms_task(void*) {
     g_comms_beat      = ms;
 
     LogLine l;
-    while (xQueueReceive(q_log, &l, 0) == pdTRUE) serial_write(l.text, l.len);
+    while (xQueueReceive(q_log, &l, 0) == pdTRUE) {
+      serial_write(l.text, l.len);
+      netcon::on_line(l.text, l.len);
+    }
 
     while (Serial.available() > 0) {
       const int ch = Serial.read();
       if (ch < 0) break;
       if (ch == '\n') {
         buf[n] = '\0';
-        handle_line(buf);
+        handle_line(buf, false);
         n = 0;
       } else if (n + 1 < sizeof buf) {
         buf[n++] = static_cast<char>(ch);
@@ -830,6 +945,17 @@ void comms_task(void*) {
       link_reload();
     }
     link_service(ms);
+
+    // The network console (FR-DX6), independent of the broker.
+    if (WiFi.status() == WL_CONNECTED) {
+      if (netcon::service(ms, g_link.console_pass, net_line) == netcon::Event::OtaDone) {
+        console::Command rb;
+        rb.kind = console::Kind::Reboot;  // logic commits what's pending, then restarts
+        xQueueSend(q_cmd, &rb, portMAX_DELAY);
+      }
+    } else {
+      netcon::stop();
+    }
 
     if (static_cast<int32_t>(ms - next_net_view) >= 0) {
       next_net_view = ms + 1000;
@@ -906,7 +1032,16 @@ void start(controller::BootReason reason, int64_t rtc_unix, const char* fw) {
     snprintf(n.mqtt_pass, sizeof n.mqtt_pass, "%s", AQUALINK_MQTT_PASSWORD);
     LOG_I("app", "net seeded from secrets.h ok=%d", g_cfg.setNet(n));
   }
+#ifdef AQUALINK_CONSOLE_PASSWORD
+  // The template's placeholder would be a known password: never seed it.
+  if (g_cfg.consolePass()[0] == '\0' && std::strcmp(AQUALINK_CONSOLE_PASSWORD, "change-me") != 0) {
+    LOG_I("app", "console password seeded from secrets.h ok=%d",
+          g_cfg.setConsolePass(AQUALINK_CONSOLE_PASSWORD));
+  }
 #endif
+#endif
+  g_trial = ota::running_pending();
+  LOG_I("app", "slot=%s trial=%d", ota::running_label(), g_trial);
   LOG_I("app", "config %s schema=%u", storage::wire(rep.status),
         static_cast<unsigned>(rep.stored_schema));
   g_ctl.begin(reason, rep, g_clock.now());

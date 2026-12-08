@@ -16,3 +16,39 @@ pio test -e native                                   # host tests (FR-DX4)
 - `THIRD-PARTY.md` records the GateLink board layer's source commit and license.
 - `src/secrets.example.h` is the template for bench-provisioning credentials. Copy it to
   `src/secrets.h` (git-ignored). Credentials live in NVS; the build works without the file.
+
+## Service console and OTA (FW-19)
+
+The network console listens on TCP port 2323, one session at a time. It asks for the
+console password, then takes the serial console's commands (`help` lists them). Three
+wrong passwords lock it for 30 s, doubling to 15 min. It can't clear a latched safety
+fault: only the panel's C button can.
+
+```bash
+nc <controller-ip> 2323
+```
+
+Set the console password first, over USB: `console password <password> confirm` (8 to
+63 characters, no spaces). `secrets.h` can seed it on a first boot; the template's
+`change-me` is never used.
+
+OTA images are signed with ECDSA P-256. Make the key pair once, commit the public key it
+writes to `src/service/ota_pubkey.h`, and flash that build over USB. A build without a
+public key refuses every upload.
+
+```bash
+python3 scripts/ota_keygen.py      # private key to ~/.aqualink/ota_signing_key.pem
+```
+
+Each update:
+
+```bash
+pio run -e stamplc
+python3 scripts/ota_upload.py <controller-ip>
+```
+
+The controller checks the signature before it switches slots, then reboots into the new
+image on trial. The image marks itself good once it reaches the broker. If it doesn't
+within 10 minutes, or it resets before then, the last good image boots. An update ends in
+a reboot, so treat it as a maintenance event: in `manual` mode UV and the valve wait for
+a command afterwards.

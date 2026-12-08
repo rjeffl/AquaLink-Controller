@@ -5,6 +5,7 @@
 #include <unity.h>
 
 #include "config/config.h"
+#include "log/log.h"
 #include "logic/interlock.h"
 #include "service/console_cmd.h"
 
@@ -69,7 +70,8 @@ void test_sim_knobs() {
 
 void test_nothing_parses_as_a_clear() {
   const char* tries[] = {"clear",       "clear all", "panel clear", "reset uv_fault",
-                         "ack uv_fault x", "uv clear",  "valve clear", "sim clear on"};
+                         "ack uv_fault x", "uv clear",  "valve clear", "sim clear on",
+                         "clear confirm", "panel clear confirm", "latch clear confirm"};
   for (const char* t : tries) {
     const Kind k = parse(t).kind;
     TEST_ASSERT_TRUE_MESSAGE(k == Kind::Unknown, t);
@@ -79,23 +81,92 @@ void test_nothing_parses_as_a_clear() {
 }
 
 void test_net_commands() {
-  auto c = parse("net wifi home-net s3cret!");
+  auto c = parse("net wifi home-net s3cret! confirm");
   TEST_ASSERT_EQUAL(Kind::NetWifi, c.kind);
   TEST_ASSERT_EQUAL_STRING("home-net", c.s1);
   TEST_ASSERT_EQUAL_STRING("s3cret!", c.s2);
-  TEST_ASSERT_EQUAL_STRING("", parse("net wifi open-net").s2);
-  c = parse("net mqtt 192.0.2.10 1883 aqualink pw");
+  TEST_ASSERT_EQUAL_STRING("", parse("net wifi open-net confirm").s2);
+  c = parse("net mqtt 192.0.2.10 1883 aqualink pw confirm");
   TEST_ASSERT_EQUAL(Kind::NetMqtt, c.kind);
   TEST_ASSERT_EQUAL_STRING("192.0.2.10", c.s1);
   TEST_ASSERT_EQUAL_UINT16(1883, c.port);
   TEST_ASSERT_EQUAL_STRING("aqualink", c.s2);
   TEST_ASSERT_EQUAL_STRING("pw", c.s3);
-  TEST_ASSERT_EQUAL(Kind::Unknown, parse("net mqtt host 0 user pw").kind);
-  TEST_ASSERT_EQUAL(Kind::Unknown, parse("net mqtt host 70000 user pw").kind);
-  TEST_ASSERT_EQUAL(Kind::Unknown, parse("net mqtt host 18x3 user pw").kind);
+  TEST_ASSERT_EQUAL_STRING("", parse("net mqtt host 1883 aqualink confirm").s3);
+  TEST_ASSERT_EQUAL(Kind::Unknown, parse("net mqtt host 0 user pw confirm").kind);
+  TEST_ASSERT_EQUAL(Kind::Unknown, parse("net mqtt host 70000 user pw confirm").kind);
+  TEST_ASSERT_EQUAL(Kind::Unknown, parse("net mqtt host 18x3 user pw confirm").kind);
   TEST_ASSERT_EQUAL(Kind::NetShow, parse("net show").kind);
-  std::string long_ssid = "net wifi " + std::string(33, 's');
+  std::string long_ssid = "net wifi " + std::string(33, 's') + " confirm";
   TEST_ASSERT_EQUAL(Kind::Unknown, parse(long_ssid.c_str()).kind);
+}
+
+// FW-19: credentials, device ID and the console password need `confirm` (FR-DX6).
+void test_guarded_commands_need_confirm() {
+  const char* unguarded[] = {"net wifi home-net s3cret!", "net mqtt h 1883 aqualink pw",
+                             "device id well-2", "console password longenough1",
+                             "cal p1 0.5:0 4.5:100", "cal p1 clear"};
+  for (const char* t : unguarded) TEST_ASSERT_TRUE_MESSAGE(parse(t).kind == Kind::Unknown, t);
+}
+
+void test_device_and_console_password() {
+  auto c = parse("device id well-2 confirm");
+  TEST_ASSERT_EQUAL(Kind::DeviceId, c.kind);
+  TEST_ASSERT_EQUAL_STRING("well-2", c.s1);
+  TEST_ASSERT_EQUAL(Kind::Unknown, parse("device id Well_2! confirm").kind);
+  c = parse("console password longenough1 confirm");
+  TEST_ASSERT_EQUAL(Kind::ConsolePass, c.kind);
+  TEST_ASSERT_EQUAL_STRING("longenough1", c.s1);
+  TEST_ASSERT_EQUAL(Kind::Unknown, parse("console password short confirm").kind);
+}
+
+void test_calibration() {
+  auto c = parse("cal p2 0.5:0 2.5:50 4.5:100 confirm");
+  TEST_ASSERT_EQUAL(Kind::CalSet, c.kind);
+  TEST_ASSERT_EQUAL(1, c.arg);
+  TEST_ASSERT_EQUAL(3, c.cal.n);
+  TEST_ASSERT_EQUAL_FLOAT(2.5f, c.cal.pts[1].volts);
+  TEST_ASSERT_EQUAL_FLOAT(100.0f, c.cal.pts[2].psi);
+  c = parse("cal p1 clear confirm");
+  TEST_ASSERT_EQUAL(Kind::CalClear, c.kind);
+  TEST_ASSERT_EQUAL(0, c.arg);
+  TEST_ASSERT_EQUAL(Kind::CalShow, parse("cal show").kind);
+  // Falling volts, a bad point, a bad channel, too many points.
+  TEST_ASSERT_EQUAL(Kind::Unknown, parse("cal p1 4.5:100 0.5:0 confirm").kind);
+  TEST_ASSERT_EQUAL(Kind::Unknown, parse("cal p1 0.5-0 confirm").kind);
+  TEST_ASSERT_EQUAL(Kind::Unknown, parse("cal p3 0.5:0 confirm").kind);
+  TEST_ASSERT_EQUAL(Kind::Unknown,
+                    parse("cal p1 1:1 2:2 3:3 4:4 5:5 6:6 7:7 8:8 9:9 confirm").kind);
+  TEST_ASSERT_EQUAL(Kind::CalSet, parse("cal p1 1:1 2:2 3:3 4:4 5:5 6:6 7:7 8:8 confirm").kind);
+}
+
+void test_log_and_quit() {
+  TEST_ASSERT_EQUAL(Kind::Quit, parse("quit").kind);
+  auto c = parse("log on");
+  TEST_ASSERT_EQUAL(Kind::LogStream, c.kind);
+  TEST_ASSERT_EQUAL(1, c.arg);
+  TEST_ASSERT_EQUAL(0, parse("log off").arg);
+  c = parse("log level debug");
+  TEST_ASSERT_EQUAL(Kind::LogLevel, c.kind);
+  TEST_ASSERT_EQUAL(static_cast<uint8_t>(log::Level::Debug), c.arg);
+  TEST_ASSERT_EQUAL(Kind::Unknown, parse("log level loud").kind);
+}
+
+void test_ota_begin() {
+  const std::string sig(128, 'a');
+  auto c = parse(("ota begin 1048576 " + sig + " confirm").c_str());
+  TEST_ASSERT_EQUAL(Kind::OtaBegin, c.kind);
+  TEST_ASSERT_EQUAL_UINT32(1048576, c.size);
+  TEST_ASSERT_EQUAL_HEX8(0xaa, c.sig[0]);
+  TEST_ASSERT_EQUAL_HEX8(0xaa, c.sig[63]);
+  TEST_ASSERT_EQUAL(Kind::OtaStatus, parse("ota status").kind);
+  TEST_ASSERT_EQUAL(Kind::Unknown, parse(("ota begin 1048576 " + sig).c_str()).kind);
+  TEST_ASSERT_EQUAL(Kind::Unknown, parse(("ota begin -5 " + sig + " confirm").c_str()).kind);
+  TEST_ASSERT_EQUAL(Kind::Unknown, parse(("ota begin 12x " + sig + " confirm").c_str()).kind);
+  TEST_ASSERT_EQUAL(Kind::Unknown,
+                    parse(("ota begin 1000 " + sig.substr(2) + " confirm").c_str()).kind);
+  TEST_ASSERT_EQUAL(Kind::Unknown,
+                    parse(("ota begin 1000 " + std::string(127, 'a') + "g confirm").c_str()).kind);
 }
 
 int main(int, char**) {
@@ -107,5 +178,10 @@ int main(int, char**) {
   RUN_TEST(test_sim_knobs);
   RUN_TEST(test_nothing_parses_as_a_clear);
   RUN_TEST(test_net_commands);
+  RUN_TEST(test_guarded_commands_need_confirm);
+  RUN_TEST(test_device_and_console_password);
+  RUN_TEST(test_calibration);
+  RUN_TEST(test_log_and_quit);
+  RUN_TEST(test_ota_begin);
   return UNITY_END();
 }

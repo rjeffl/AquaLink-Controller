@@ -16,3 +16,6 @@ firmware/src/secrets.h
 *.key
 *.p12
 *.der
+
+# Python
+__pycache__/

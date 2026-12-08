@@ -1,18 +1,27 @@
 // SPDX-License-Identifier: MIT
 //
-// Line commands for the USB serial console, until FW-19's network console. Task FW-06.
+// Line commands for the USB serial console and the network console (FR-DX6). Tasks FW-06
+// and FW-19.
 //
 // ARDUINO-FREE: builds under env:native (FR-DX4).
 //
 // No command clears a safety latch, and none ever will (FR-A6, FR-UI3): there is no such
-// kind below, and the panel clear travels on a queue only the ui task writes. Commands:
-//   help | status | reboot
+// kind below, and the panel clear travels on a queue only the ui task writes.
+//
+// Changes that can't be undone at a glance end in the word `confirm`, as the panel asks for
+// a second press (FR-DX6). Commands:
+//   help | status | reboot | quit
 //   uv on|off|auto            valve open|closed|auto      (contract §4.1, §4.2)
 //   lamp replaced             ack <alert_id> | ack all    (contract §4.4)
-//   control manual|auto confirm                           (contract §4.0, confirm-guarded)
-//   net wifi <ssid> [<password>]                          (contract §1.5: local only)
-//   net mqtt <host> <port> <user> [<password>]
+//   control manual|auto confirm                           (contract §4.0)
+//   net wifi <ssid> [<password>] confirm                  (contract §1.5: local only)
+//   net mqtt <host> <port> <user> [<password>] confirm
 //   net show                                              (never prints a password)
+//   device id <id> confirm                                (contract §1.1)
+//   console password <password> confirm                   (FR-DX6, FR-C5)
+//   cal p1|p2 <volts>:<psi> ... confirm | cal p1|p2 clear confirm | cal show  (FR-C3)
+//   log on|off                log level error|warn|info|debug|trace   (FR-DX5)
+//   ota begin <size> <signature hex> confirm | ota status          (FR-C5, network only)
 //   sim lamp good|bad   sim fuse ok|blown   sim wire ok|cut   sim nc ok|open
 //   sim pump on|off     sim mains on|off                  (stamplc_sim build only)
 
@@ -20,6 +29,7 @@
 
 #include <cstdint>
 
+#include "config/config.h"
 #include "logic/alerts.h"
 
 namespace aqualink::console {
@@ -30,6 +40,9 @@ enum class Kind : uint8_t {
   Help, Status, Reboot,
   Uv, Valve, LampReplaced, Ack, AckAll, Control, Sim,
   NetWifi, NetMqtt, NetShow,
+  // FW-19
+  Quit, LogStream, LogLevel, DeviceId, ConsolePass, CalSet, CalClear, CalShow,
+  OtaBegin, OtaStatus,
 };
 
 enum class SimKnob : uint8_t { Lamp, Fuse, Wire, Nc, Pump, Mains };
@@ -37,14 +50,19 @@ enum class SimKnob : uint8_t { Lamp, Fuse, Wire, Nc, Pump, Mains };
 struct Command {
   Kind            kind  = Kind::None;
   uint8_t         arg   = 0;     // Uv: interlock::UvCmd; Valve: interlock::ValveCmd;
-                                 // Control: config::ControlMode; Sim: the knob's new value (1/0)
+                                 // Control: config::ControlMode; Sim: the knob's new value (1/0);
+                                 // LogStream: 1/0; LogLevel: log::Level; CalSet/CalClear: channel
   SimKnob         knob  = SimKnob::Lamp;
   alerts::AlertId alert = alerts::AlertId::Count;
   // NetWifi: s1 ssid, s2 password. NetMqtt: s1 host, s2 user, s3 password, port.
+  // DeviceId, ConsolePass: s1.
   char            s1[65] = {};
   char            s2[65] = {};
   char            s3[65] = {};
   uint16_t        port   = 0;
+  config::ChannelCal cal{};    // CalSet
+  uint32_t        size   = 0;  // OtaBegin: image bytes
+  uint8_t         sig[64] = {};  // OtaBegin: ECDSA P-256 r||s
 };
 
 // Parses one line, without its newline. Case-sensitive, single spaces or more between words.
