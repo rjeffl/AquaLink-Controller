@@ -40,7 +40,9 @@ namespace aqualink::app {
 void begin_log_queue();
 
 // Boot: NVS, config, wall time from `rtc_unix` (0 if the RTC had nothing), the controller.
-// Then the tasks. setup() calls it last, holding the I2C bus until io claims it.
-void start(controller::BootReason reason, int64_t rtc_unix);
+// Then the tasks. setup() calls it last, holding the I2C bus until io claims it. `fw` is
+// the version and commit for Discovery and state/health ("0.1.0+g1a2b3c4"); only main.cpp
+// sees the commit define.
+void start(controller::BootReason reason, int64_t rtc_unix, const char* fw);
 
 }  // namespace aqualink::app

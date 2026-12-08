@@ -8,6 +8,8 @@
 #include "logic/interlock.h"
 #include "service/console_cmd.h"
 
+#include <string>
+
 using namespace aqualink;
 using console::Kind;
 using console::parse;
@@ -76,6 +78,26 @@ void test_nothing_parses_as_a_clear() {
   TEST_ASSERT_EQUAL(Kind::Ack, parse("ack uv_fault").kind);
 }
 
+void test_net_commands() {
+  auto c = parse("net wifi home-net s3cret!");
+  TEST_ASSERT_EQUAL(Kind::NetWifi, c.kind);
+  TEST_ASSERT_EQUAL_STRING("home-net", c.s1);
+  TEST_ASSERT_EQUAL_STRING("s3cret!", c.s2);
+  TEST_ASSERT_EQUAL_STRING("", parse("net wifi open-net").s2);
+  c = parse("net mqtt 192.0.2.10 1883 aqualink pw");
+  TEST_ASSERT_EQUAL(Kind::NetMqtt, c.kind);
+  TEST_ASSERT_EQUAL_STRING("192.0.2.10", c.s1);
+  TEST_ASSERT_EQUAL_UINT16(1883, c.port);
+  TEST_ASSERT_EQUAL_STRING("aqualink", c.s2);
+  TEST_ASSERT_EQUAL_STRING("pw", c.s3);
+  TEST_ASSERT_EQUAL(Kind::Unknown, parse("net mqtt host 0 user pw").kind);
+  TEST_ASSERT_EQUAL(Kind::Unknown, parse("net mqtt host 70000 user pw").kind);
+  TEST_ASSERT_EQUAL(Kind::Unknown, parse("net mqtt host 18x3 user pw").kind);
+  TEST_ASSERT_EQUAL(Kind::NetShow, parse("net show").kind);
+  std::string long_ssid = "net wifi " + std::string(33, 's');
+  TEST_ASSERT_EQUAL(Kind::Unknown, parse(long_ssid.c_str()).kind);
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_basic_commands);
@@ -84,5 +106,6 @@ int main(int, char**) {
   RUN_TEST(test_control_needs_confirm);
   RUN_TEST(test_sim_knobs);
   RUN_TEST(test_nothing_parses_as_a_clear);
+  RUN_TEST(test_net_commands);
   return UNITY_END();
 }

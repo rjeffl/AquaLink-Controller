@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: MIT
+//
+// Inbound MQTT command validation (contract §4.7). Task FW-07. Arduino-free.
+
+#include "comms/commands.h"
+
+#include <ArduinoJson.h>
+
+#include <cstring>
+
+#include "logic/interlock.h"
+
+namespace aqualink::comms {
+
+namespace {
+
+Inbound reject(const char* code) {
+  Inbound r;
+  r.code = code;
+  return r;
+}
+
+Inbound with(Action a, uint8_t arg = 0) {
+  Inbound r;
+  r.action = a;
+  r.arg    = arg;
+  return r;
+}
+
+// Bare-string payload: an exact, case-sensitive match (step 2).
+bool bare_is(const uint8_t* p, size_t len, const char* word) {
+  return len == std::strlen(word) && std::memcmp(p, word, len) == 0;
+}
+
+// Steps 2 and 3 for a JSON topic: a valid object, else `malformed`.
+bool parse_object(const uint8_t* p, size_t len, JsonDocument& doc) {
+  if (deserializeJson(doc, reinterpret_cast<const char*>(p), len) != DeserializationError::Ok) {
+    return false;
+  }
+  return doc.is<JsonObject>();
+}
+
+Inbound uv(const uint8_t* p, size_t len) {
+  using interlock::UvCmd;
+  if (bare_is(p, len, "on"))   return with(Action::Uv, static_cast<uint8_t>(UvCmd::On));
+  if (bare_is(p, len, "off"))  return with(Action::Uv, static_cast<uint8_t>(UvCmd::Off));
+  if (bare_is(p, len, "auto")) return with(Action::Uv, static_cast<uint8_t>(UvCmd::Auto));
+  return reject("malformed");
+}
+
+Inbound valve(const uint8_t* p, size_t len) {
+  using interlock::ValveCmd;
+  if (bare_is(p, len, "open_request")) {
+    return with(Action::Valve, static_cast<uint8_t>(ValveCmd::OpenRequest));
+  }
+  if (bare_is(p, len, "auto"))   return with(Action::Valve, static_cast<uint8_t>(ValveCmd::Auto));
+  if (bare_is(p, len, "closed")) return with(Action::Valve, static_cast<uint8_t>(ValveCmd::Closed));
+  // FR-V5: there is no `open` or force-open payload.
+  return reject("malformed");
+}
+
+Inbound away(const uint8_t* p, size_t len) {
+  JsonDocument doc;
+  if (!parse_object(p, len, doc)) return reject("malformed");
+  JsonVariantConst st = doc["state"];
+  if (!st.is<const char*>()) return reject("malformed");
+  const char* v = st.as<const char*>();
+  if (std::strcmp(v, "home") == 0) return with(Action::Away, 0);
+  if (std::strcmp(v, "away") == 0) return with(Action::Away, 1);
+  return reject("unknown_value");
+}
+
+Inbound service(const uint8_t* p, size_t len) {
+  JsonDocument doc;
+  if (!parse_object(p, len, doc)) return reject("malformed");
+  JsonVariantConst act = doc["action"];
+  if (!act.is<const char*>()) return reject("malformed");
+  const char* a = act.as<const char*>();
+  if (std::strcmp(a, "ack") == 0) {
+    JsonVariantConst id = doc["id"];
+    if (!id.is<const char*>()) return reject("malformed");
+    alerts::AlertId aid;
+    if (!alerts::parse_id(id.as<const char*>(), &aid)) return reject("unknown_value");
+    Inbound r = with(Action::Ack);
+    r.alert   = aid;
+    return r;
+  }
+  if (std::strcmp(a, "ack_info_alerts") == 0) return with(Action::AckInfoAlerts);
+  if (std::strcmp(a, "lamp_replaced") == 0) return with(Action::LampReplaced);
+  // filter_replaced and reset_baseline are Phase 2; anything else is unknown.
+  return reject("unknown_value");
+}
+
+}  // namespace
+
+Inbound validate(const char* rel_topic, const uint8_t* payload, size_t len) {
+  if (rel_topic == nullptr) return reject("unknown_value");
+  const bool config = std::strcmp(rel_topic, "cmd/config") == 0;
+  if (len > (config ? kConfigMaxBytes : kCmdMaxBytes)) return reject("too_large");
+  if (payload == nullptr && len != 0) return reject("malformed");
+  if (std::strcmp(rel_topic, "cmd/uv") == 0) return uv(payload, len);
+  if (std::strcmp(rel_topic, "cmd/valve") == 0) return valve(payload, len);
+  if (std::strcmp(rel_topic, "cmd/away") == 0) return away(payload, len);
+  if (std::strcmp(rel_topic, "cmd/service") == 0) return service(payload, len);
+  // cmd/hydrant (2), cmd/config (1B) and anything unlisted.
+  return reject("unknown_value");
+}
+
+}  // namespace aqualink::comms

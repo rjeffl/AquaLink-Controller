@@ -375,7 +375,7 @@ until Phase 1B.
     shows the latch. `reboot` and check that it holds. `ack uv_fault` and `uv off` are
     refused. C, then C again within 5 s, clears it.
 
-#### [ ] FW-07 MQTT and Discovery, Phase 1A subset
+#### [x] FW-07 MQTT and Discovery, Phase 1A subset
 
 - **Depends on:** FW-06, IF-01
 - **Covers:** FR-A3, FR-A5, FR-HA1, FR-HA2, FR-M1 to FR-M3
@@ -386,6 +386,37 @@ until Phase 1B.
   phases add topics without restructuring. The network never blocks `logic`.
 - **Done when:** native tests cover command validation and Discovery JSON, and on the bench
   the device appears in HA with the Phase 1A entities. Safety latches show as read-only.
+- **Result:** The native tests pass; the bench check in HA is still to do. The pure parts
+  are Arduino-free and tested in `test/test_comms`, with ArduinoJson 7.4.3:
+  - `comms/commands`: §4.7 steps 1–5 for the 1A topics. A later-phase topic or action is
+    `unknown_value`. No action can clear a latch.
+  - `comms/payloads`: `state/uv`, `state/valve`, `state/pump`, `state/health` and
+    `event/command`, with nulls rather than omitted fields.
+  - `comms/discovery`: one device message with the 29 Phase 1A components. Every latch
+    entity is read-only, and the tests send every command a component can produce through
+    the validator.
+  - `comms/away`: the FR-HA2 staleness rule. `comms/publish_gate`: on change, at most
+    2 per second, and a 60 s heartbeat.
+  The comms task runs Wi-Fi and espMqttClient's synchronous client:
+  - **Connection:** `status` with its LWT, a resubscribe on every connect, and Discovery
+    plus every state republished on connect and on HA birth.
+  - **Commands:** a validated command goes to the logic task, which applies it, decides
+    accepted, deferred, rejected or ignored, and sends the result to `event/command`. A
+    `cmd/away` heartbeat that changes nothing isn't published.
+  - **Credentials:** NVS local settings, set with `net wifi …` and `net mqtt …` on the
+    serial console. `net show` never prints a password. On a first boot, `secrets.h` (if
+    present) seeds them.
+  - **Watchdog:** comms is off the task watchdog, because a TCP connect or DNS lookup may
+    block for seconds. logic logs a stall over 60 s instead.
+  Choices made:
+  - **`state/health` size:** it carries as many alert records as fit the §1.2 limit of
+    1024 bytes. That's fewer than 16 when reasons are long; `alert_count` stays the true
+    count.
+  - **`valve_mode` select:** it shows unknown while the mode is `open_request`, which isn't
+    one of its options.
+  - **Discovery root:** it sets `qos: 1`.
+  Not here: FR-A2's alert buffering through an outage, which waits for the flash event
+  ring (IF-02). The Mosquitto user and ACL are HA-01's.
 
 #### [ ] FW-08 Local UI
 

@@ -109,7 +109,8 @@ void setup() {
   // FR-A4, armed before the tasks start: each subscribes itself.
   aqualink::watchdog_begin();
   aqualink::app::begin_log_queue();
-  aqualink::app::start(boot_reason(esp_reset_reason()), rtc_unix);
+  aqualink::app::start(boot_reason(esp_reset_reason()), rtc_unix,
+                       AQUALINK_VERSION "+g" AQUALINK_GIT);
   LOG_I("boot", "ready");
 }
 
