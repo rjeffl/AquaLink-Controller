@@ -102,6 +102,14 @@ bool valid_net(const NetSettings& n);
 // True once Wi-Fi and the broker have been set (ssid and host non-empty).
 bool net_configured(const NetSettings& n);
 
+// The service console and OTA upload password (FR-DX6, FR-C5, task FW-19). A local
+// setting like the credentials above. Empty, the default, keeps the network console shut:
+// it's first set over USB on the bench.
+inline constexpr size_t kConsolePassMin = 8;
+inline constexpr size_t kConsolePassMax = 63;
+// Empty, or kConsolePassMin to kConsolePassMax printable characters without spaces.
+bool valid_console_pass(const char* p);
+
 // Pressure calibration (FR-C3). Room for the multi-point table; FW-09 defines how points
 // map volts to psi. n == 0: uncalibrated, and pressure stays invalid.
 inline constexpr size_t kCalChannels  = 2;  // P1, P2
@@ -144,6 +152,8 @@ class Config {
   bool              setCalibration(size_t ch, const ChannelCal& cal);
   const NetSettings& net() const { return net_; }
   bool               setNet(const NetSettings& n);
+  const char*        consolePass() const { return console_pass_; }
+  bool               setConsolePass(const char* p);
 
   // Bumps on every change to a persisted setting. The store commits when it moves.
   uint32_t revision() const { return revision_; }
@@ -163,6 +173,7 @@ class Config {
   char        device_id_[kDeviceIdMax + 1];
   ChannelCal  cal_[kCalChannels];
   NetSettings net_;
+  char        console_pass_[kConsolePassMax + 1];
   uint32_t    revision_ = 0;
 };
 

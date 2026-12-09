@@ -436,6 +436,32 @@ void test_net_settings_round_trip_and_validation() {
   TEST_ASSERT_FALSE(c.setNet(bad));
 }
 
+// FW-19: the console password is a local setting in its own record.
+void test_console_pass_round_trip_and_validation() {
+  Config c;
+  TEST_ASSERT_EQUAL_STRING("", c.consolePass());  // unset: network console shut
+  TEST_ASSERT_FALSE(c.setConsolePass("short"));
+  TEST_ASSERT_FALSE(c.setConsolePass("has a space"));
+  TEST_ASSERT_TRUE(c.setConsolePass("correct-horse-9"));
+  const uint32_t rev = c.revision();
+  TEST_ASSERT_TRUE(c.setConsolePass("correct-horse-9"));
+  TEST_ASSERT_EQUAL_UINT32(rev, c.revision());  // unchanged: no commit
+
+  Config d;
+  auto   blob = encode(c);
+  auto   rep  = storage::decode_config(blob.data(), blob.size(), d, nullptr, 0);
+  TEST_ASSERT_EQUAL(0, rep.defaulted);
+  TEST_ASSERT_EQUAL_STRING("correct-horse-9", d.consolePass());
+
+  // The longest password with the longest other values still fits the blob.
+  char longest[config::kConsolePassMax + 1];
+  std::memset(longest, 'x', config::kConsolePassMax);
+  longest[config::kConsolePassMax] = '\0';
+  TEST_ASSERT_TRUE(c.setConsolePass(longest));
+  TEST_ASSERT_FALSE(encode(c).empty());
+  TEST_ASSERT_TRUE(c.setConsolePass(""));  // back to unset
+}
+
 void test_latch_round_trip_across_reboot() {
   FakeNvs nvs;
   {
@@ -531,6 +557,7 @@ int main(int, char**) {
   RUN_TEST(test_failed_commit_stays_dirty_and_retries);
   RUN_TEST(test_reload_after_commit);
   RUN_TEST(test_net_settings_round_trip_and_validation);
+  RUN_TEST(test_console_pass_round_trip_and_validation);
   RUN_TEST(test_latch_round_trip_across_reboot);
   RUN_TEST(test_latch_keeps_first_raised_time_and_clear_persists);
   RUN_TEST(test_latch_rejects_info_alerts);

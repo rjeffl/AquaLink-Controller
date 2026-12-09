@@ -166,6 +166,12 @@ bool net_configured(const NetSettings& n) {
   return n.wifi_ssid[0] != '\0' && n.mqtt_host[0] != '\0';
 }
 
+bool valid_console_pass(const char* p) {
+  if (p == nullptr) return false;
+  const size_t n = std::strlen(p);
+  return n == 0 || (n >= kConsolePassMin && printable_word(p, kConsolePassMax, false));
+}
+
 Config::Config() { reset(); }
 
 void Config::reset() {
@@ -174,6 +180,7 @@ void Config::reset() {
   std::snprintf(device_id_, sizeof device_id_, "%s", kDefaultDeviceId);
   std::memset(cal_, 0, sizeof cal_);
   std::memset(&net_, 0, sizeof net_);
+  std::memset(console_pass_, 0, sizeof console_pass_);
   net_.mqtt_port = 1883;
   std::snprintf(net_.mqtt_user, sizeof net_.mqtt_user, "%s", "aqualink");
   ++revision_;
@@ -190,6 +197,14 @@ bool Config::setNet(const NetSettings& n) {
   std::snprintf(clean.mqtt_pass, sizeof clean.mqtt_pass, "%s", n.mqtt_pass);
   if (std::memcmp(&clean, &net_, sizeof clean) == 0) return true;
   net_ = clean;
+  ++revision_;
+  return true;
+}
+
+bool Config::setConsolePass(const char* p) {
+  if (!valid_console_pass(p)) return false;
+  if (std::strcmp(p, console_pass_) == 0) return true;
+  std::snprintf(console_pass_, sizeof console_pass_, "%s", p);
   ++revision_;
   return true;
 }

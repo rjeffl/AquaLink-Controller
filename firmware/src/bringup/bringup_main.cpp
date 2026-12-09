@@ -344,7 +344,11 @@ void setup() {
   }
   if (off.ac != EarlyOff::Ok) ac_wait_ack();
   Serial.begin(115200);
-  Serial.setTxTimeoutMs(0);
+  // 1, not 0. In the core's HWCDC::write, 0 makes the no-progress retry counter wrap, so with
+  // a USB host plugged in but not reading the port, a write waits 1 ms at a time for good
+  // and the calling task trips the watchdog (FW-19 bench, 2026-12-09). With 1, the first
+  // stalled write marks CDC disconnected and later writes are dropped until a host reads.
+  Serial.setTxTimeoutMs(1);
   delay(200);
   log::set_clock(clock_ms);
   log::set_sink(serial_sink);

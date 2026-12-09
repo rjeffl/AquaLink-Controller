@@ -10,6 +10,7 @@
 //   101      device_id; data = the characters, no NUL
 //   102      network credentials; data = ssid, wifi pass, mqtt host, mqtt user, mqtt pass,
 //            each length u8 + characters, then mqtt port u16
+//   103      console password (FW-19); data = the characters, no NUL. Absent = unset
 //   110 + ch calibration for channel ch; data = n u8, then n × (volts f32, psi f32)
 // A reader skips IDs it doesn't know, so a dropped setting needs no migration step.
 //
@@ -43,6 +44,7 @@ constexpr size_t  kLatchLen      = 4 + 1 + 1 + 8 * kLatchCount + 4;
 constexpr uint8_t kIdControlMode = 100;
 constexpr uint8_t kIdDeviceId    = 101;
 constexpr uint8_t kIdNet         = 102;
+constexpr uint8_t kIdConsolePass = 103;
 constexpr uint8_t kIdCalBase     = 110;
 
 void put16(uint8_t* p, uint16_t v) {
@@ -160,6 +162,12 @@ size_t encode_config(const Config& cfg, uint8_t* out, size_t cap) {
     put16(net + np, n.mqtt_port);
     np += 2;
     if (np > 255 || !put_record(out, cap, &pos, kIdNet, net, np)) return 0;
+  }
+  {
+    const char* p = cfg.consolePass();
+    if (!put_record(out, cap, &pos, kIdConsolePass, reinterpret_cast<const uint8_t*>(p),
+                    std::strlen(p)))
+      return 0;
   }
   for (size_t ch = 0; ch < config::kCalChannels; ++ch) {
     const config::ChannelCal& c = cfg.calibration(ch);
@@ -283,6 +291,10 @@ LoadReport decode_config(const uint8_t* data, size_t len, Config& cfg, const Mig
         ok            = cfg.setNet(net);
       }
       if (!ok) ++r.defaulted;
+    } else if (id == kIdConsolePass) {
+      char s[config::kConsolePassMax + 1] = {};
+      if (n <= config::kConsolePassMax) std::memcpy(s, d, n);
+      if (n > config::kConsolePassMax || !cfg.setConsolePass(s)) ++r.defaulted;
     } else if (id >= kIdCalBase && id < kIdCalBase + config::kCalChannels) {
       config::ChannelCal c{};
       bool               ok = n >= 1 && d[0] <= config::kCalMaxPoints && n == 1 + 8 * d[0];

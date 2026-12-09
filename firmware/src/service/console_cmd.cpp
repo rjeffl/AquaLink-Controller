@@ -4,17 +4,20 @@
 
 #include "service/console_cmd.h"
 
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 
 #include "config/config.h"
+#include "log/log.h"
 #include "logic/interlock.h"
+#include "service/ota_update.h"
 
 namespace aqualink::console {
 
 namespace {
 
-constexpr size_t kMaxWords = 6;
+constexpr size_t kMaxWords = 12;  // cal p1 + 8 points + confirm
 constexpr size_t kMaxLine  = 256;
 
 struct Words {
@@ -69,6 +72,25 @@ bool sim_value(SimKnob k, const char* v, uint8_t* out) {
   return false;
 }
 
+// "1.25:42.5" -> a calibration point. Both parts finite.
+bool cal_point(const char* s, config::CalPoint* out) {
+  char*        end = nullptr;
+  const double v   = std::strtod(s, &end);
+  if (end == s || *end != ':') return false;
+  const char*  q   = end + 1;
+  const double psi = std::strtod(q, &end);
+  if (end == q || *end != '\0' || !std::isfinite(v) || !std::isfinite(psi)) return false;
+  out->volts = static_cast<float>(v);
+  out->psi   = static_cast<float>(psi);
+  return true;
+}
+
+bool channel(const char* s, uint8_t* out) {
+  if (is(s, "p1")) { *out = 0; return true; }
+  if (is(s, "p2")) { *out = 1; return true; }
+  return false;
+}
+
 }  // namespace
 
 Command parse(const char* line) {
@@ -90,8 +112,11 @@ Command parse(const char* line) {
     if (is(a, "help"))   { c.kind = Kind::Help;   return c; }
     if (is(a, "status")) { c.kind = Kind::Status; return c; }
     if (is(a, "reboot")) { c.kind = Kind::Reboot; return c; }
+    if (is(a, "quit"))   { c.kind = Kind::Quit;   return c; }
     return unknown();
   }
+  const char* last      = w.w[w.n - 1];
+  const bool  confirmed = is(last, "confirm");
   if (is(a, "uv") && w.n == 2) {
     c.kind = Kind::Uv;
     if (is(b, "on"))   { c.arg = static_cast<uint8_t>(interlock::UvCmd::On);   return c; }
@@ -132,24 +157,91 @@ Command parse(const char* line) {
       c.kind = Kind::NetShow;
       return c;
     }
-    if (is(b, "wifi") && (w.n == 3 || w.n == 4)) {
+    if (is(b, "wifi") && confirmed && (w.n == 4 || w.n == 5)) {
       c.kind = Kind::NetWifi;
       if (!copy(c.s1, w.w[2], config::kSsidMax) ||
-          !copy(c.s2, w.n == 4 ? w.w[3] : nullptr, config::kSecretMax)) {
+          !copy(c.s2, w.n == 5 ? w.w[3] : nullptr, config::kSecretMax)) {
         return unknown();
       }
       return c;
     }
-    if (is(b, "mqtt") && (w.n == 5 || w.n == 6)) {
+    if (is(b, "mqtt") && confirmed && (w.n == 6 || w.n == 7)) {
       char*      end  = nullptr;
       const long port = std::strtol(w.w[3], &end, 10);
       if (end == w.w[3] || *end != '\0' || port < 1 || port > 65535) return unknown();
       c.kind = Kind::NetMqtt;
       c.port = static_cast<uint16_t>(port);
       if (!copy(c.s1, w.w[2], config::kHostMax) || !copy(c.s2, w.w[4], config::kUserMax) ||
-          !copy(c.s3, w.n == 6 ? w.w[5] : nullptr, config::kSecretMax)) {
+          !copy(c.s3, w.n == 7 ? w.w[5] : nullptr, config::kSecretMax)) {
         return unknown();
       }
+      return c;
+    }
+    return unknown();
+  }
+  if (is(a, "device") && is(b, "id") && w.n == 4 && confirmed) {
+    if (!copy(c.s1, d, config::kDeviceIdMax) || !config::valid_device_id(c.s1)) return unknown();
+    c.kind = Kind::DeviceId;
+    return c;
+  }
+  if (is(a, "console") && is(b, "password") && w.n == 4 && confirmed) {
+    // At least the minimum length here; empty can't be typed, so a set password stays set.
+    if (!copy(c.s1, d, config::kConsolePassMax) || std::strlen(c.s1) < config::kConsolePassMin ||
+        !config::valid_console_pass(c.s1)) {
+      return unknown();
+    }
+    c.kind = Kind::ConsolePass;
+    return c;
+  }
+  if (is(a, "cal")) {
+    if (is(b, "show") && w.n == 2) {
+      c.kind = Kind::CalShow;
+      return c;
+    }
+    if (!channel(b, &c.arg) || !confirmed || w.n < 4) return unknown();
+    if (is(d, "clear") && w.n == 4) {
+      c.kind = Kind::CalClear;
+      return c;
+    }
+    const size_t n = w.n - 3;  // points between the channel and `confirm`
+    if (n > config::kCalMaxPoints) return unknown();
+    for (size_t i = 0; i < n; ++i) {
+      if (!cal_point(w.w[2 + i], &c.cal.pts[i])) return unknown();
+    }
+    c.cal.n = static_cast<uint8_t>(n);
+    if (!config::valid_cal(c.cal)) return unknown();
+    c.kind = Kind::CalSet;
+    return c;
+  }
+  if (is(a, "log") && w.n == 2) {
+    if (is(b, "on") || is(b, "off")) {
+      c.kind = Kind::LogStream;
+      c.arg  = is(b, "on") ? 1 : 0;
+      return c;
+    }
+    return unknown();
+  }
+  if (is(a, "log") && is(b, "level") && w.n == 3) {
+    log::Level lv;
+    if (!log::parse_level(d, &lv)) return unknown();
+    c.kind = Kind::LogLevel;
+    c.arg  = static_cast<uint8_t>(lv);
+    return c;
+  }
+  if (is(a, "ota")) {
+    if (is(b, "status") && w.n == 2) {
+      c.kind = Kind::OtaStatus;
+      return c;
+    }
+    if (is(b, "begin") && w.n == 5 && confirmed) {
+      char*               end  = nullptr;
+      const unsigned long size = std::strtoul(d, &end, 10);
+      if (end == d || *end != '\0' || d[0] == '-' || size == 0 || size > 0xFFFFFFFFul) {
+        return unknown();
+      }
+      if (!ota::parse_sig(w.w[3], c.sig)) return unknown();
+      c.kind = Kind::OtaBegin;
+      c.size = static_cast<uint32_t>(size);
       return c;
     }
     return unknown();

@@ -454,7 +454,7 @@ until Phase 1B.
   check the alert page takes the screen. Then C twice clears it, B twice shuts down, and B
   twice enables.
 
-#### [ ] FW-19 OTA and TCP service console
+#### [x] FW-19 OTA and TCP service console
 
 - **Depends on:** FW-06, FW-07. **Gates DP-02:** USB is out of reach once the panel is mounted
 - **Covers:** D11, FR-C5, FR-DX6 (TCP), FR-DX2 over the console
@@ -469,6 +469,57 @@ until Phase 1B.
 - **Done when:** on the bench, an image uploaded over WiFi boots and marks itself good; an
   unsigned image is refused; an image that never reaches the broker rolls back; and the
   console changes `control_mode` with a confirm and has no way to clear a latch.
+- **Result (2026-12-09, `docs/bench/FW-19.md`):** pass on the bench: a signed upload marks
+  itself good, a tampered one is refused, and one that can't reach the broker rolls back
+  after 10 min. The bench check found that `Serial.setTxTimeoutMs(0)` stalled the comms
+  task whenever USB was plugged in but unread; it's now 1 ms.
+- **Result:** The native tests pass; the bench check is still to do, and needs the signing
+  key made first (below). The pure parts are Arduino-free:
+  - `service/auth`: the password gate. Three wrong passwords lock the console for 30 s,
+    doubling to 15 min; a right one resets it. An unset password never matches.
+  - `service/ota_update`: the upload. It refuses before writing anything when the build
+    has no public key or the size is wrong. It hashes as the image streams into the other
+    slot, and commits only when the whole image has arrived and the ECDSA P-256 signature
+    over its SHA-256 checks out. A bad signature, a stall of 30 s or a dropped session
+    aborts and leaves the running image to boot next.
+  - `service/trial_boot`: a new image is marked good once it reaches the broker, and rolls
+    back if it hasn't within 10 min. The logic task decides, so a wedged comms task can't
+    hold off the rollback.
+  - `service/console_cmd`: `quit`, `log on|off`, `log level`, `device id`, `console
+    password`, `cal`, and `ota begin|status`. Credentials, device ID, calibration and OTA
+    need a trailing `confirm`, so `net wifi` and `net mqtt` now end in it too. Nothing
+    parses as a clear.
+  Device side:
+  - `service/console`: TCP port 2323, one session, password first, 60 s to log in and 15
+    min idle. A session sees every console reply, and the log stream after `log on`.
+    `ota begin` switches it to binary until the image has arrived; then logic commits what's
+    pending and reboots.
+  - `service/ota_esp`: `esp_ota_*` for the slot, mbedTLS for SHA-256 and ECDSA. The
+    prebuilt bootloader in framework-arduinoespressif32 3.20014 is built with
+    `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y`, so no custom bootloader is needed; the
+    bench check confirms it. `verifyRollbackLater()` returns true so the core doesn't mark
+    a new image good itself.
+  - The console password is a local setting (config record 103; no schema change). It's set
+    over USB first, or seeded from `secrets.h`, never from the template's `change-me`.
+  - `scripts/ota_keygen.py` makes the key pair: the private key goes to
+    `~/.aqualink/ota_signing_key.pem` and the public key to `src/service/ota_pubkey.h`.
+    `scripts/ota_upload.py` signs and uploads.
+  Choices made:
+  - **Password over plain TCP,** as the broker's is (contract §1.5): the LAN is trusted.
+    The lockout limits guessing.
+  - **OTA rides the console session** rather than a separate server, so one password and
+    one listener cover both.
+  - **A trial with no broker for 10 min rolls back,** even when the broker is the problem:
+    the old image is the one known to work.
+  - **No downgrade protection:** an older signed image can be uploaded on purpose.
+  To run the done-when on the bench:
+  1. Run `ota_keygen.py`, then flash a build with the public key over USB.
+  2. Set `console password`, then connect with `nc <ip> 2323`.
+  3. Upload a rebuilt image with `ota_upload.py`, then check `ota status` shows the other
+     slot and `trial=0`.
+  4. Upload with `--tamper`, which changes one byte after signing. It's refused.
+  5. Upload with the broker stopped. It rolls back after 10 min.
+  6. Over the console, `control auto confirm` works and no command clears a latch.
 
 #### [ ] FW-20 BLE service console
 

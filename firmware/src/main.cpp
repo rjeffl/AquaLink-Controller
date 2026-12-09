@@ -54,7 +54,8 @@ aqualink::controller::BootReason boot_reason(esp_reset_reason_t r) {
 
 uint32_t clock_ms() { return millis(); }
 
-// Never blocks: setTxTimeoutMs(0) below drops what a full or absent USB host can't take.
+// Never blocks for long: setTxTimeoutMs(1) below drops what a full or absent USB host can't
+// take.
 void serial_sink(const char* line, size_t len) {
   Serial.write(reinterpret_cast<const uint8_t*>(line), len);
 }
@@ -67,7 +68,11 @@ void setup() {
   const aqualink::EarlyOffReport relays_off = aqualink::board_relays_off_early();
 
   Serial.begin(115200);
-  Serial.setTxTimeoutMs(0);
+  // 1, not 0. In the core's HWCDC::write, 0 makes the no-progress retry counter wrap, so with
+  // a USB host plugged in but not reading the port, a write waits 1 ms at a time for good
+  // and the calling task trips the watchdog (FW-19 bench, 2026-12-09). With 1, the first
+  // stalled write marks CDC disconnected and later writes are dropped until a host reads.
+  Serial.setTxTimeoutMs(1);
   delay(200);  // USB CDC enumeration on a cold boot, before the first line
 
   aqualink::log::set_clock(clock_ms);
