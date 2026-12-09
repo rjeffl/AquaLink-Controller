@@ -469,6 +469,10 @@ until Phase 1B.
 - **Done when:** on the bench, an image uploaded over WiFi boots and marks itself good; an
   unsigned image is refused; an image that never reaches the broker rolls back; and the
   console changes `control_mode` with a confirm and has no way to clear a latch.
+- **Result (2026-12-09, `docs/bench/FW-19.md`):** pass on the bench: a signed upload marks
+  itself good, a tampered one is refused, and one that can't reach the broker rolls back
+  after 10 min. The bench check found that `Serial.setTxTimeoutMs(0)` stalled the comms
+  task whenever USB was plugged in but unread; it's now 1 ms.
 - **Result:** The native tests pass; the bench check is still to do, and needs the signing
   key made first (below). The pure parts are Arduino-free:
   - `service/auth`: the password gate. Three wrong passwords lock the console for 30 s,
