@@ -15,7 +15,9 @@ below are not used in this document)
 > **Changes from v0.14.** BN-01 answers Q5 and retires RISK-9: the AC module passes
 > GPIO.EXT through, so the stack is compatible, but in the panel layout the 120 V breaker
 > that feeds the AC module's line in blocks the connector. GPIO.EXT is marked unavailable
-> in §6.1, and the §6.4 fast path would need the breaker moved.
+> in §6.1, and the §6.4 fast path would need the breaker moved. BN-02 answers Q6 and
+> retires RISK-8: the AC module's expander also holds through a CPU reset, and FR-A7's
+> write opens both relays about 170–240 ms after the reset (§4.4, FR-A7).
 >
 > **Changes from v0.13.** §16 pins ArduinoJson 7.4.3 and records that espMqttClient's
 > declared AsyncTCP dependency (LGPL-3.0) is fetched and compiled but not linked: AquaLink
@@ -357,9 +359,10 @@ Known constraints that shape the design:
   acquisition goes to the Waveshare (§6.2).
 - **DI and relays sit behind I²C expanders** (AW9523B, and the AC module's PI4IOE5V6408).
   Inputs are polled, not interrupt-driven. That's acceptable for slow states.
-- **A CPU reset does not reset the AW9523B.** A watchdog or panic reset leaves the relays
-  where they were until firmware writes the latch (GateLink R-3.5j). FR-A7 covers this.
-  Assume the AC module's expander behaves the same until the bench shows otherwise.
+- **A CPU reset resets neither relay expander.** A software, panic or watchdog reset leaves
+  the AW9523B's relays and the AC module's `REL_EN` where they were until firmware writes
+  the latch (GateLink R-3.5j; BN-02). FR-A7 covers this. A chip reset (power-on, brownout,
+  USB) holds both expanders in reset through GPIO 3, which turns their relays off.
 - **The inputs have thin margin at 12 V.** The EL3H4 gets about 1.76 mA of LED current at
   12 V, and a worst-case part can read below logic high (§6.6).
 - **The INA226 reads VIN only.** Its shunt is on the host's 5 V output, not the controller's
@@ -1139,7 +1142,9 @@ logged, never partially applied.
 **FR-A7. Relays off first.** The first thing `setup()` does is write every relay off: the
 AW9523B output latch, and the AC module expander's `REL_EN`. Nothing else runs before it. An
 expander isn't reset by a CPU reset, so this write is what makes FR-A4's "valve closed" true.
-Log the write's result for a console that attaches later.
+On the bench it lands about 170 ms after a software reset and 240 ms after a panic (BN-02).
+After a chip reset the AC module's expander answers about 6 ms after GPIO 3 goes high, so
+the write retries for up to 20 ms. Log the write's result for a console that attaches later.
 
 ### 7.4 Time
 
@@ -1481,7 +1486,7 @@ supply (D21, D22).
 | RISK-5 | Droplet accuracy and drift. Calibration was run around 2026-11-10, and **it's unknown whether it applies to the MQTT stream** | Container test (FR-C6); zero-flow deadband (FR-FL4). Idle noise was unchanged before and after 11-10 (§15.1) |
 | RISK-6 | Filter model constants wrong for first ~6 months | Phase 2 runs analytics in log-only mode; no alerting until tuned |
 | RISK-7 | 12 V opto inputs misread on a low-CTR part | Dropout test (FR-DI2); buffering if needed; FR-UV8 catches a stuck "ready" |
-| RISK-8 | Relays hold through a CPU reset | FR-A7; bench-test with a forced watchdog reset while the valve is open |
+| RISK-8 | ~~Relays hold through a CPU reset~~ | **Retired 2026-12-09 (BN-02):** both expanders hold, and FR-A7's write opens both relays about 170–240 ms after a software or panic reset; after a watchdog reset, add the watchdog's timeout |
 | RISK-9 | ~~The AC module occupies the bus header GPIO.EXT needs~~ | **Retired 2026-12-09 (BN-01):** the AC module passes GPIO.EXT through. The 120 V breaker blocks it in the panel layout instead (§6.4) |
 | RISK-10 | The Waveshare's 0–10 V input loads the CCT40-203's output below its 100 kΩ minimum | Bench step 5; op-amp follower on AI4 |
 | RISK-11 | Ripple on the Grove 5 V degrades pressure readings | FR-P2 ratio and FR-P5 averaging; bench step 6 with the Waveshare; RC filter, then linear regulator, as fallbacks |
@@ -1546,7 +1551,9 @@ modified core. Anyone who ships binaries without this source should check LGPL �
 5. ~~StamPLC AC module stack compatibility with GPIO.EXT (RISK-9).~~ **Answered
    2026-12-09 (BN-01):** compatible; the AC module passes GPIO.EXT through. In the panel
    layout the 120 V breaker blocks the connector, and it isn't needed.
-6. Whether the AC module's expander, like the AW9523B, holds its output through a CPU reset.
+6. ~~Whether the AC module's expander, like the AW9523B, holds its output through a CPU
+   reset.~~ **Answered 2026-12-09 (BN-02):** yes, through software, panic, interrupt-watchdog
+   and task-watchdog resets. FR-A7's write clears it.
 7. Whether Droplet's app calibration applies to MQTT (FR-C6).
 8. Baseline drawdown for the WX-202 at 40/60, measured and compared against Amtrol's
    published figure.
