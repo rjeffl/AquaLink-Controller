@@ -502,7 +502,7 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
   `env:stamplc_bringup` tool. The AC module passes GPIO.EXT through, but the 120 V breaker
   blocks it in this layout, and it is not needed (RISK-9, Q5): for DOC-01.
 
-#### [ ] BN-02 Relay state through reset
+#### [x] BN-02 Relay state through reset
 
 - **Depends on:** BN-01, FW-05
 - **Covers:** RISK-8, Q6, FR-A7
@@ -511,6 +511,11 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
   before anything else runs.
 - **Done when:** both expanders are characterized and the relays open within a measured time
   after reset. **A failure triggers the D2 fallback review.**
+- **Result (2026-12-09, `docs/bench/BN-02.md`):** pass. Both expanders keep their latches
+  through software, panic, interrupt-watchdog and task-watchdog resets, and the early write
+  opens K1 and the AC relay about 170–240 ms after the reset (Q6, RISK-8: for DOC-01). The
+  early write now retries for up to 20 ms, because after a chip reset the AC expander
+  answers about 6 ms after GPIO 3 goes high.
 
 #### [ ] BN-03 Input dropout
 
