@@ -484,7 +484,7 @@ until Phase 1B.
 
 Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, verdict.
 
-#### [ ] BN-01 Bench build and bring-up
+#### [x] BN-01 Bench build and bring-up
 
 - **Depends on:** FW-01, the reviewed schematic, IF-02 (closed: no SD card)
 - **Covers:** §4.4, §6.1, §6.5, RISK-9, RISK-13, RISK-14, Q5
@@ -497,6 +497,10 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
   GPIO.EXT is usable with the AC module on the bus header.
 - **Done when:** continuity and short checks are recorded, every peripheral responds, and
   the GPIO.EXT answer is recorded.
+- **Result (2026-12-09, `docs/bench/BN-01.md`):** pass. All internal I2C devices, relays
+  K1–K4, the AC relay, DI 1–8 and the RTC check out with the bench-only
+  `env:stamplc_bringup` tool. GPIO.EXT is not usable with the AC module fitted and is not
+  needed (RISK-9, Q5): for DOC-01.
 
 #### [ ] BN-02 Relay state through reset
 
