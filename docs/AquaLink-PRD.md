@@ -1,8 +1,8 @@
 # AquaLink — Water System Controller PRD
 
-**Version:** 0.14
-**Date:** 2026-12-07
-**Supersedes:** v0.13 (2026-12-07). Earlier versions are in [`archive/`](./archive/) and git history
+**Version:** 0.15
+**Date:** 2026-12-09
+**Supersedes:** v0.14 (2026-12-07). Earlier versions are in [`archive/`](./archive/) and git history
 **Status:** Draft for review
 **Review record:** [`archive/AquaLink-PRD-v0.2-review.md`](./archive/AquaLink-PRD-v0.2-review.md)
 **Hardware selection:** [`Hardware-selection-v0.4.md`](./Hardware-selection-v0.4.md),
@@ -12,6 +12,11 @@ below are not used in this document)
 **Implementation plan:** [`Implementation-plan.md`](./Implementation-plan.md)
 **MQTT and interface contract:** [`mqtt-contract.md`](./mqtt-contract.md)
 
+> **Changes from v0.14.** BN-01 answers Q5 and retires RISK-9: the AC module passes
+> GPIO.EXT through, so the stack is compatible, but in the panel layout the 120 V breaker
+> that feeds the AC module's line in blocks the connector. GPIO.EXT is marked unavailable
+> in §6.1, and the §6.4 fast path would need the breaker moved.
+>
 > **Changes from v0.13.** §16 pins ArduinoJson 7.4.3 and records that espMqttClient's
 > declared AsyncTCP dependency (LGPL-3.0) is fetched and compiled but not linked: AquaLink
 > uses the synchronous client (FW-07).
@@ -830,7 +835,7 @@ correlate draw against pressure sag to characterize the system curve at specific
 | DC power terminal (+, −, C) | 12 V tap and DI common | Feeds the Waveshare and the valve branch; C is the DI common (§6.5, D25) |
 | PWR-485 | Waveshare Analog Input 8CH (B) | RS485 A/B only; power pins unused. See §6.2, §6.3 |
 | Grove port A | 5 V for P1 and P2 | Power pin only, unfiltered (§6.5, D22) |
-| GPIO.EXT | Reserved | Phase 3 fast pump-current path (§6.4). Compatibility with the AC module on the bus header is to be confirmed |
+| GPIO.EXT | Unavailable | Passed through by the AC module, but blocked by the 120 V breaker beside it in the panel layout (BN-01). Kept for the Phase 3 fast path (§6.4) only if the breaker moves |
 | Button (panel) | Physical fault clear | Required by FR-UV6 and FR-UV8 |
 
 ### 6.2 Analog front end
@@ -956,9 +961,10 @@ with a built-in burden, feeds a small conditioning board with a bias divider and
 anti-alias filter. That board drives an ESP32-S3 ADC pin on GPIO.EXT, sampled at 2 kHz or
 more, and the firmware computes RMS per half-cycle (8.3 ms per point). The ESP32 SAR ADC is
 nonlinear, but transient detection depends on timing and envelope shape, not absolute
-accuracy. Two things are needed first: GPIO.EXT must be compatible with the AC module on the
-bus header, and the conditioning board must fit the screw-terminal rule (§6.5), for example
-on a DIN carrier. GPIO.EXT and AI5 stay reserved for this path.
+accuracy. The AC module passes GPIO.EXT through (BN-01), but in the panel layout the 120 V
+breaker feeding the AC module blocks the connector, so this path needs the breaker moved
+first. The conditioning board must also fit the screw-terminal rule (§6.5), for example on
+a DIN carrier. AI5 stays reserved for this path.
 
 **Option B — deferred.** A DIN Modbus energy meter (Eastron SDM120CTM, or SDM630MCT-ETL which is
 ETL listed by Intertek and handles single-phase three-wire; IAMMETER WEM3080T is a third path
@@ -1397,7 +1403,7 @@ Prices are indicative only. Items marked **verify** have open selection criteria
 | Item | Purpose | Notes |
 |---|---|---|
 | Dwyer CCT40-203 | Pump current, Phase 2 | 0–10 V, self-powered, 10/20/50 A (set to 20 A). **Verify** 250 ms response on Dwyer's datasheet, and solid- vs split-core for the install |
-| *(Phase 3 option)* Raw CT, 30 A / 1 V, and a conditioning carrier | Fast transient path | Needs GPIO.EXT alongside the AC module |
+| *(Phase 3 option)* Raw CT, 30 A / 1 V, and a conditioning carrier | Fast transient path | Needs GPIO.EXT, which the 120 V breaker blocks in the panel layout (§6.4) |
 | *(Deferred)* Eastron SDM120CTM or SDM630MCT-ETL | Energy, power factor, kWh | Option B, §6.4. SDM630MCT-ETL is ETL listed and handles 1p3w |
 | *(Deferred alt.)* IAMMETER WEM3080T | US split-phase energy meter | Modbus RTU plus its own HA integration |
 
@@ -1476,7 +1482,7 @@ supply (D21, D22).
 | RISK-6 | Filter model constants wrong for first ~6 months | Phase 2 runs analytics in log-only mode; no alerting until tuned |
 | RISK-7 | 12 V opto inputs misread on a low-CTR part | Dropout test (FR-DI2); buffering if needed; FR-UV8 catches a stuck "ready" |
 | RISK-8 | Relays hold through a CPU reset | FR-A7; bench-test with a forced watchdog reset while the valve is open |
-| RISK-9 | The AC module occupies the bus header GPIO.EXT needs | Confirm stack compatibility before committing to the Phase 3 fast path |
+| RISK-9 | ~~The AC module occupies the bus header GPIO.EXT needs~~ | **Retired 2026-12-09 (BN-01):** the AC module passes GPIO.EXT through. The 120 V breaker blocks it in the panel layout instead (§6.4) |
 | RISK-10 | The Waveshare's 0–10 V input loads the CCT40-203's output below its 100 kΩ minimum | Bench step 5; op-amp follower on AI4 |
 | RISK-11 | Ripple on the Grove 5 V degrades pressure readings | FR-P2 ratio and FR-P5 averaging; bench step 6 with the Waveshare; RC filter, then linear regulator, as fallbacks |
 | RISK-12 | Valve inrush on the shared 12 V browns out the controller | Measure at commissioning (Q4); 750 mA slow-blow branch fuse; watch VIN on the INA226 |
@@ -1537,7 +1543,9 @@ modified core. Anyone who ships binaries without this source should check LGPL �
 3. The Waveshare's 0–10 V input impedance, against the CCT40-203's 100 kΩ minimum (RISK-10).
 4. Measured valve inrush and travel current on the shared 12 V, and confirmation of the
    750 mA branch fuse (RISK-12).
-5. StamPLC AC module stack compatibility with GPIO.EXT (RISK-9).
+5. ~~StamPLC AC module stack compatibility with GPIO.EXT (RISK-9).~~ **Answered
+   2026-12-09 (BN-01):** compatible; the AC module passes GPIO.EXT through. In the panel
+   layout the 120 V breaker blocks the connector, and it isn't needed.
 6. Whether the AC module's expander, like the AW9523B, holds its output through a CPU reset.
 7. Whether Droplet's app calibration applies to MQTT (FR-C6).
 8. Baseline drawdown for the WX-202 at 40/60, measured and compared against Amtrol's
