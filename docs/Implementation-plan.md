@@ -860,8 +860,8 @@ time after FW-04.
 
 ### Optional Phase 3 tasks
 
-Each becomes its own task when chosen: OTA (D11); the fast pump-current path (§6.4, needs a
-positive BN-01 GPIO.EXT result); an energy meter on RS485 (Option B); UPS telemetry through
+Each becomes its own task when chosen: OTA (D11); the fast pump-current path (§6.4, needs the
+120 V breaker moved off GPIO.EXT); an energy meter on RS485 (Option B); UPS telemetry through
 NUT; WellLink correlation in HA; leak sensors on DI 6–8.
 
 ---
