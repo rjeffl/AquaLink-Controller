@@ -97,10 +97,13 @@ void i2c_bus_recover(int sda, int scl) {
   pinMode(scl, INPUT);
 }
 
-// Writes one register, up to three times. The early write uses the core's Wire: it runs
-// before M5StamPLC.begin() opens m5::In_I2C.
+// Writes one register, retrying 1 ms apart for up to 20 ms. After a chip reset the AC
+// module's expander answers about 6 ms after GPIO 3 goes high, later than the AW9523B
+// (BN-02, 2026-12-09); after a CPU reset both answer on the first try. The early write uses
+// the core's Wire: it runs before M5StamPLC.begin() opens m5::In_I2C.
 EarlyOff early_write(uint8_t addr, uint8_t reg, uint8_t value) {
-  for (int attempt = 0; attempt < 3; ++attempt) {
+  for (int attempt = 0; attempt < 20; ++attempt) {
+    if (attempt) delay(1);
     Wire.beginTransmission(addr);
     Wire.write(reg);
     Wire.write(value);
@@ -131,10 +134,11 @@ EarlyOffReport relays_off_early() {
   // power cycles on a logic analyzer (bench, 2026-10-07).
   EarlyOffReport r;
   r.dc = early_write(kExpanderB, kRegOutput0, 0x00);
-  // The AC relay: the latch alone, as above. Whether a CPU reset resets this expander is
-  // not established (PRD §6.1 assumes not), so it gets the same write. After a power-on
-  // reset its pins are inputs at high impedance and REL_EN is undriven; the write changes
-  // nothing then. A module that isn't fitted (a bench without it) reads as no_ack.
+  // The AC relay: the latch alone, as above. A CPU reset (software, panic, interrupt or
+  // task watchdog) leaves this expander's latch, REL_EN included, as it was: the relay stays
+  // energized until this write (BN-02, 2026-12-09). After a chip reset GPIO 3 held it in
+  // reset, so its pins are inputs at high impedance and the write changes nothing. A module
+  // that isn't fitted (a bench without it) reads as no_ack, after the 20 ms of retries.
   r.ac = early_write(kAcExpander, kAcRegOut, 0x00);
   Wire.end();
   return r;

@@ -16,6 +16,12 @@
 
 #include <Arduino.h>
 #include <M5StamPLC.h>
+#include <esp_system.h>
+#include <esp_task_wdt.h>
+#include <esp_timer.h>
+#include <esp_attr.h>
+#include <esp32s3/rtc.h>
+#include <soc/gpio_struct.h>
 #include <Wire.h>
 
 #include <cstdio>
@@ -31,6 +37,15 @@ namespace {
 using namespace aqualink;
 
 uint32_t clock_ms() { return millis(); }
+
+void print_pre_reset();  // BN-02, below
+
+// The RTC timer keeps counting through a CPU reset; RTC_NOINIT memory keeps its contents.
+// `reset` stores the time it fired, so the next boot can report reset-to-relays-off.
+RTC_NOINIT_ATTR uint32_t g_rst_magic;
+RTC_NOINIT_ATTR uint64_t g_rst_rtc_us;
+constexpr uint32_t kRstMagic = 0xB2B2B202;
+int64_t g_reset_to_off_us = -1;
 
 void serial_sink(const char* line, size_t len) {
   Serial.write(reinterpret_cast<const uint8_t*>(line), len);
@@ -169,7 +184,9 @@ void help() {
       "  bl on|off         backlight\n"
       "  rtc YYYY-MM-DD HH:MM:SS   set the RTC (UTC)\n"
       "  gpio <pin> in|0|1 a free ESP32 pin (GPIO.EXT check)\n"
-      "  adc <pin>         read a free ADC pin in mV");
+      "  adc <pin>         read a free ADC pin in mV\n"
+      "  reset sw|panic|wdt|twdt  CPU reset with the relays as they are (BN-02)\n"
+      "  bn02              what the last boot found before the relays-off write");
 }
 
 void lcd_test() {
@@ -221,13 +238,111 @@ void handle(char* line) {
     cmd_rtc_set(buf);
   } else if (!std::strcmp(cmd, "gpio") && a && rest) cmd_gpio(atoi(a), rest);
   else if (!std::strcmp(cmd, "adc") && a) cmd_adc(atoi(a));
+  else if (!std::strcmp(cmd, "reset") && a) {
+    Serial.printf("reset %s with K=0x%X AC=%d\n", a, g_relays, g_ac);
+    Serial.flush();
+    delay(50);
+    g_rst_rtc_us = esp_rtc_get_time_us();
+    g_rst_magic  = kRstMagic;
+    if (!std::strcmp(a, "sw")) esp_restart();
+    else if (!std::strcmp(a, "panic")) abort();
+    else if (!std::strcmp(a, "wdt")) { portDISABLE_INTERRUPTS(); for (;;) {} }
+    else if (!std::strcmp(a, "twdt")) {
+      // The task watchdog as production arms it (board/watchdog.cpp): 3 s, panic on expiry.
+      esp_task_wdt_init(3, true);
+      esp_task_wdt_add(nullptr);
+      for (;;) delay(10);
+    }
+    else Serial.println("usage: reset sw|panic|wdt|twdt");
+  }
+  else if (!std::strcmp(cmd, "bn02")) print_pre_reset();
   else Serial.println("? (help)");
+}
+
+// ---- BN-02: what a reset leaves behind ------------------------------------------------
+// Read before anything writes: GPIO 3 (the expanders' reset line), whether each expander
+// answers, and its output latch. Then the normal early write, then how long the AC
+// module's expander takes to answer if it didn't.
+
+struct PreReset {
+  bool    gpio3_out_en = false, gpio3_level = false;
+  bool    b_ack = false, ac_ack = false;
+  uint8_t b_out0 = 0xFF, ac_out = 0xFF;
+  int64_t early_us = 0;          // esp_timer at the early write's return
+  int32_t ac_first_ack_ms = -1;  // after the early write; -1 = not needed or never
+};
+PreReset g_pre;
+
+bool read_reg(uint8_t addr, uint8_t reg, uint8_t* v) {
+  Wire.beginTransmission(addr);
+  Wire.write(reg);
+  if (Wire.endTransmission(false) != 0) return false;
+  if (Wire.requestFrom(addr, static_cast<uint8_t>(1)) != 1) return false;
+  *v = Wire.read();
+  return true;
+}
+
+void pre_reset_probe() {
+  g_pre.gpio3_out_en = (GPIO.enable >> STAMPLC_PIN_LCD_RST) & 1;
+  g_pre.gpio3_level  = (GPIO.out >> STAMPLC_PIN_LCD_RST) & 1;
+  if (!Wire.begin(STAMPLC_PIN_I2C_INTER_SDA, STAMPLC_PIN_I2C_INTER_SCL, 400000)) return;
+  g_pre.b_ack  = read_reg(0x59, 0x02, &g_pre.b_out0);
+  g_pre.ac_ack = read_reg(0x44, 0x05, &g_pre.ac_out);
+  Wire.end();
+}
+
+void ac_wait_ack() {
+  if (!Wire.begin(STAMPLC_PIN_I2C_INTER_SDA, STAMPLC_PIN_I2C_INTER_SCL, 400000)) return;
+  const int64_t t0 = esp_timer_get_time();
+  while (esp_timer_get_time() - t0 < 500000) {
+    Wire.beginTransmission(0x44);
+    if (Wire.endTransmission() == 0) {
+      g_pre.ac_first_ack_ms = static_cast<int32_t>((esp_timer_get_time() - t0) / 1000);
+      break;
+    }
+    delay(1);
+  }
+  Wire.end();
+}
+
+const char* reset_name(esp_reset_reason_t r) {
+  switch (r) {
+    case ESP_RST_POWERON:  return "power_on";
+    case ESP_RST_SW:       return "software";
+    case ESP_RST_PANIC:    return "panic";
+    case ESP_RST_INT_WDT:  return "interrupt_watchdog";
+    case ESP_RST_TASK_WDT: return "task_watchdog";
+    case ESP_RST_WDT:      return "other_watchdog";
+    case ESP_RST_BROWNOUT: return "brownout";
+    default:               return "other";
+  }
+}
+
+void print_pre_reset() {
+  Serial.printf("BN-02 reset=%s gpio3 out_en=%d level=%d\n", reset_name(esp_reset_reason()),
+                g_pre.gpio3_out_en, g_pre.gpio3_level);
+  Serial.printf("BN-02 before write: 0x59 %s out0=0x%02X  0x44 %s out=0x%02X\n",
+                g_pre.b_ack ? "ack" : "no_ack", g_pre.b_out0, g_pre.ac_ack ? "ack" : "no_ack",
+                g_pre.ac_out);
+  Serial.printf("BN-02 early write done at %lld us after boot; ac first ack %ld ms after\n",
+                static_cast<long long>(g_pre.early_us), static_cast<long>(g_pre.ac_first_ack_ms));
+  if (g_reset_to_off_us >= 0) {
+    Serial.printf("BN-02 reset command to relays-off write: %lld us\n",
+                  static_cast<long long>(g_reset_to_off_us));
+  }
 }
 
 }  // namespace
 
 void setup() {
+  pre_reset_probe();
   const EarlyOffReport off = board_relays_off_early();
+  g_pre.early_us = esp_timer_get_time();
+  if (g_rst_magic == kRstMagic) {
+    g_reset_to_off_us = static_cast<int64_t>(esp_rtc_get_time_us() - g_rst_rtc_us);
+    g_rst_magic = 0;
+  }
+  if (off.ac != EarlyOff::Ok) ac_wait_ack();
   Serial.begin(115200);
   Serial.setTxTimeoutMs(0);
   delay(200);
@@ -236,6 +351,7 @@ void setup() {
 
   Serial.printf("\nAquaLink BN-01 bring-up, version %s. BENCH ONLY.\n", AQUALINK_VERSION);
   Serial.printf("relays_off dc=%s ac=%s\n", board_wire(off.dc), board_wire(off.ac));
+  print_pre_reset();
 
   board_i2c_claim();
   spi_bus_init();
