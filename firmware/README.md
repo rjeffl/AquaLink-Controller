@@ -9,6 +9,10 @@ pio run -e stamplc -t upload --upload-port <port>    # flash over USB (bench)
 pio test -e native                                   # host tests (FR-DX4)
 ```
 
+- `env:stamplc_bringup` is a bench-only USB serial tool (`src/bringup/`, BN-01, BN-02). It
+  switches every relay directly, with no interlock or fault latch: flash it over USB only,
+  never sign it for OTA, and flash `env:stamplc` back before the panel leaves the bench.
+  `env:stamplc` excludes `src/bringup/`.
 - `env:native` builds only the Arduino-free files in its `build_src_filter`. Pure logic
   goes there with a test under `test/`.
 - `partitions.csv` has two OTA slots from the first image, because the table can only be
