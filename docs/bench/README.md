@@ -8,9 +8,10 @@ One file per bench task: `<task-id>.md`, such as `BN-03.md`. Tasks are defined i
 Update this section whenever the bench wiring or the image on it changes, so the next
 session starts from what's actually on the bench.
 
-**As of 2026-12-10, after BN-03:**
+**As of 2026-12-10, after FW-10:**
 
-- **Image:** `env:stamplc` with FW-19, running from `ota_1` after the FW-19 OTA tests. USB
+- **Image:** `env:stamplc` with FW-10 (branch `fw-10-modbus`), flashed over USB, running
+  from `ota_0`. USB
   at `/dev/cu.usbmodem1101`; WiFi at 192.168.2.162, TCP console on port 2323 (password set
   in NVS, same as `secrets.h`). It's on the live HA broker as the real device, and HA has
   no AquaLink automations yet.
@@ -27,6 +28,8 @@ session starts from what's actually on the bench.
   warm-up timeout. BN-05 uses a toggle switch for this.
 - **Outputs:** K1's COM fed from K4's NO, nothing on K1's NO (no dummy valve load yet, see
   BN-04), nothing on the AC relay's L out.
+- **Waveshare:** on PWR-485, commissioned (FW-10): 115200 8N1, address 1, AI1–AI4 at
+  0–10 V, firmware V2.10. Only AI3 is wired, to the Grove 5 V; it reads about 5.15 V.
 - **Not fitted:** the Waveshare's transducers (BN-06), the CT (BN-07), an SD card (D29).
 
 **Bring-up tool:** `pio run -e stamplc_bringup -t upload --upload-port <port>`, then a

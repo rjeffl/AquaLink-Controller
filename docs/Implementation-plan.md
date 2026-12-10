@@ -693,7 +693,7 @@ pressure work, but both must finish before DP-02.
 - **Done when:** native tests run synthetic traces through every path, including stale
   Modbus and an out-of-window rail.
 
-#### [ ] FW-10 Modbus master and Waveshare driver
+#### [x] FW-10 Modbus master and Waveshare driver
 
 - **Depends on:** FW-01
 - **Covers:** FR-P1, §6.2 commissioning configuration, §6.3, FR-DX2
@@ -703,6 +703,9 @@ pressure work, but both must finish before DP-02.
   output over serial and a gated MQTT topic.
 - **Done when:** frame building and freshness pass native tests, and BN-06 reads a live
   module.
+- **Result (2026-12-10, `docs/bench/FW-10.md`):** pass. AquaLink's own RTU codec, no
+  library (PRD §16). The bench module was commissioned from 9600 to 115200 by
+  `modbus commission`, and then read at 25 Hz with no errors; AI3 matches the DMM.
 
 #### [ ] FW-11 Storage, logging, and time
 
