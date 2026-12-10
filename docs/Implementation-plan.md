@@ -572,11 +572,18 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
 
 - **Depends on:** BN-01
 - **Covers:** FR-DI1, FR-DI2, RISK-7, FR-C4 (dropout record)
-- **Work:** Drive each input from an adjustable supply with sourcing wiring and record the
-  dropout voltage. DI 1, DI 2 and DI 5 gate Phase 1A; do DI 3 (with the chosen mains-sense
-  adapter) and DI 4 in the same session.
-- **Done when:** every input passes the 2× rule, or the buffering decision is made for all
-  inputs together. **A failure triggers the D2 fallback review.**
+- **Work:** Narrowed 2026-12-10 to DI 3. The 12 V inputs (DI 1, DI 2, DI 4, DI 5) take
+  GateLink's bench result on the same StamPLC input (dropout below 5.25 V, the supply's
+  floor), which already passes the 2× rule at 12 V; the rail can't sag that far without the
+  controller failing first. DI 3 runs at 5 V, where the threshold is unknown and close to
+  the drive. Sweep DI 3 from a pot across the mains-sense adapter's VBUS and record dropout
+  and pick-up at the terminal.
+- **Done when:** DI 3 has 2× margin in LED current, not voltage. The input's 6.2 kΩ shunt
+  across the LED means LED current is about (V − 2·Vf) / 6.2 kΩ, so it starts near 2 V and
+  FR-DI2's "below 2.5 V" can't be met by any part. At USB's 4.75 V minimum, 2× current
+  margin means dropout below about 3.4 V. Otherwise the mains-sense adapter changes to 12 V
+  (D27 allows either), and FR-DI2 is corrected either way. **Buffering is needed only if
+  the 12 V adapter can't be used; that triggers the D2 fallback review.**
 
 #### [ ] BN-04 Valve branch with a dummy load
 
