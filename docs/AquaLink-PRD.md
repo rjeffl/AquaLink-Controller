@@ -1,8 +1,8 @@
 # AquaLink — Water System Controller PRD
 
-**Version:** 0.16
+**Version:** 0.17
 **Date:** 2026-12-10
-**Supersedes:** v0.15 (2026-12-09). Earlier versions are in [`archive/`](./archive/) and git history
+**Supersedes:** v0.16 (2026-12-10). Earlier versions are in [`archive/`](./archive/) and git history
 **Status:** Draft for review
 **Review record:** [`archive/AquaLink-PRD-v0.2-review.md`](./archive/AquaLink-PRD-v0.2-review.md)
 **Hardware selection:** [`Hardware-selection-v0.4.md`](./Hardware-selection-v0.4.md),
@@ -12,6 +12,11 @@ below are not used in this document)
 **Implementation plan:** [`Implementation-plan.md`](./Implementation-plan.md)
 **MQTT and interface contract:** [`mqtt-contract.md`](./mqtt-contract.md)
 
+> **Changes from v0.16.** FW-10 uses no Modbus library: AquaLink's own RTU codec covers
+> the three function codes it needs (FC03, FC04, FC06) and runs in the host tests (§16).
+> The io task sends one FC04 read a pass and collects the reply on the next, so it never
+> waits on the bus (§7.2). Commissioning (§6.2) is a console command; the address stays 1.
+>
 > **Changes from v0.15.** BN-03 retires RISK-7. FR-DI2's margin is now measured in LED
 > current, not voltage, because each input's 6.2 kΩ shunt holds the LED off until about
 > 2 V at the terminal. DI 3 drops out at about 2.45 V, so a 5 V USB adapter passes with
@@ -893,7 +898,8 @@ Channel assignment:
 | AI6–8 | Spare | — | — |
 
 **Commissioning configuration:** write the range codes to `4x1000–1003`, set 115200 baud
-with no parity in `4x2000`, and set the address. The wiki's two tables disagree on the
+with no parity in `4x2000`, and keep the factory address, 1. The service console's
+`modbus commission <current baud> confirm` does this (FW-10). The wiki's two tables disagree on the
 even/odd parity codes, so use no parity. Read `4x8000` and log the firmware version.
 
 **Bench verification (RISK-1):**
@@ -1535,7 +1541,7 @@ license file; the rest are licensed when the task that adds them pins a version.
 | M5Unified 0.2.20 (pinned) | Display, buttons | MIT |
 | M5GFX 0.2.27 (pinned) | Display | MIT; bundles LovyanGFX (FreeBSD), Adafruit GFX fonts (BSD-2), TFT_eSPI fonts (FreeBSD), efont (BSD-3), IPA font (IPA Font License) |
 | Unity (PlatformIO test framework) | Host tests only, not in the image | MIT |
-| ModbusMaster or eModbus | RS485 master | TBD (ModbusMaster Apache 2.0, eModbus MIT) |
+| None: AquaLink's own RTU codec (`comms/modbus_rtu.cpp`, FW-10) | RS485 master | MIT (AquaLink's own) |
 | espMqttClient 1.7.3 (pinned) | MQTT (D30), the synchronous client | MIT |
 | AsyncTCP 3.x (espMqttClient's declared dependency) | Not linked: only the async client uses it, and AquaLink doesn't. The FW-07 build's ELF has none of its symbols | LGPL-3.0 |
 | ArduinoJson 7.4.3 (pinned) | Payloads, also in the host tests | MIT |

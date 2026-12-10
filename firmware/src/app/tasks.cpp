@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //
-// The five tasks of PRD §7.2. Tasks FW-06, FW-07, FW-08 and FW-19. The header has the layout.
+// The five tasks of PRD §7.2. Tasks FW-06, FW-07, FW-08, FW-10 and FW-19. The header has the layout.
 
 #include "app/tasks.h"
 
@@ -17,10 +17,12 @@
 
 #include "board/board_stamplc.h"
 #include "board/debounce.h"
+#include "board/rs485_esp.h"
 #include "board/watchdog.h"
 #include "comms/away.h"
 #include "comms/commands.h"
 #include "comms/discovery.h"
+#include "comms/modbus.h"
 #include "comms/payloads.h"
 #include "comms/publish_gate.h"
 #include "config/config.h"
@@ -85,6 +87,8 @@ QueueHandle_t q_mqtt   = nullptr;  // MqttRequest, comms -> logic
 QueueHandle_t q_result = nullptr;  // MqttResult, logic -> comms
 QueueHandle_t q_health = nullptr;  // comms::HealthAlerts, mailbox
 QueueHandle_t q_net    = nullptr;  // ui::NetView, mailbox, comms -> ui
+QueueHandle_t q_mb     = nullptr;  // modbus::View, mailbox, io -> comms
+QueueHandle_t q_mbcmd  = nullptr;  // uint32_t commissioning baud, comms -> io
 volatile uint32_t g_log_dropped = 0;
 volatile uint32_t g_comms_beat  = 0;  // millis() of the comms task's last pass
 volatile bool     g_broker_seen = false;  // comms reached the broker since boot (FR-C5)
@@ -140,6 +144,11 @@ void io_task(void*) {
   } else {
     LOG_E("io", "in5_8_redirect=failed");
   }
+
+  // The Waveshare on PWR-485 (FR-P1): one FC04 read a pass, collected on the next.
+  static EspRs485Port   rs485;
+  static modbus::Master mb(rs485);
+  mb.begin(millis());
 
   debounce::Debouncer di;
   sim::Plant          plant;
@@ -201,6 +210,14 @@ void io_task(void*) {
               static_cast<unsigned>(write_errors));
       }
     }
+
+    // Modbus: never waits; see comms/modbus.h.
+    uint32_t from_baud = 0;
+    if (xQueueReceive(q_mbcmd, &from_baud, 0) == pdTRUE && !mb.startCommission(from_baud)) {
+      LOG_W("modbus", "commission refused baud=%u", static_cast<unsigned>(from_baud));
+    }
+    mb.tick(millis());
+    xQueueOverwrite(q_mb, &mb.view());
 
     // Buttons: on expander A, so read here and passed on.
     const uint8_t pressed = board_poll_buttons();
@@ -544,6 +561,35 @@ void print_status() {
   reply(m);
 }
 
+void print_modbus() {
+  static modbus::View v;
+  if (xQueuePeek(q_mb, &v, 0) != pdTRUE) {
+    reply("no modbus view yet");
+    return;
+  }
+  char m[log::kMaxLine - 4];
+  snprintf(m, sizeof m,
+           "modbus baud=%u comm=%s polls=%u ok=%u timeouts=%u crc=%u exc=%u frame=%u",
+           static_cast<unsigned>(v.baud), v.comm_ok() ? "ok" : "failing",
+           static_cast<unsigned>(v.polls), static_cast<unsigned>(v.ok),
+           static_cast<unsigned>(v.timeouts), static_cast<unsigned>(v.crc),
+           static_cast<unsigned>(v.exceptions), static_cast<unsigned>(v.frames));
+  reply(m);
+  snprintf(m, sizeof m, "version=%u.%02u commission=%s %s", static_cast<unsigned>(v.version / 100),
+           static_cast<unsigned>(v.version % 100), modbus::wire(v.commission), v.commission_note);
+  reply(m);
+  if (!v.have) {
+    reply("no good read yet");
+    return;
+  }
+  for (uint8_t ch = 0; ch < modbus::ws::kChannels; ++ch) {
+    snprintf(m, sizeof m, "ai%u mv=%u age_ms=%u changes=%u", static_cast<unsigned>(ch + 1),
+             static_cast<unsigned>(v.regs[ch]), static_cast<unsigned>(v.age_ms(ch)),
+             static_cast<unsigned>(v.changes[ch]));
+    reply(m);
+  }
+}
+
 void handle_line(const char* line, bool net) {
   const console::Command c = console::parse(line);
   switch (c.kind) {
@@ -561,6 +607,7 @@ void handle_line(const char* line, bool net) {
       reply("cal show | cal p1|p2 <volts>:<psi> ... confirm | cal p1|p2 clear confirm");
       reply("log on|off | log level error|warn|info|debug|trace");
       reply("ota status | ota begin <size> <sig> confirm (scripts/ota_upload.py)");
+      reply("modbus show | modbus commission <current baud> confirm");
       if (AQUALINK_SIM) {
         reply("sim lamp good|bad | sim fuse ok|blown | sim wire ok|cut | sim nc ok|open");
         reply("sim pump on|off | sim mains on|off");
@@ -618,6 +665,21 @@ void handle_line(const char* line, bool net) {
       }
       return;
     }
+    case console::Kind::ModbusShow:
+      print_modbus();
+      return;
+    case console::Kind::ModbusCommission: {
+      const uint32_t baud = c.size;
+      if (xQueueSend(q_mbcmd, &baud, 0) != pdTRUE) {
+        reply("busy");
+        return;
+      }
+      char m[96];
+      snprintf(m, sizeof m, "commissioning from %u baud: see the log, then modbus show",
+               static_cast<unsigned>(baud));
+      reply(m);
+      return;
+    }
     case console::Kind::Sim:
       if (!AQUALINK_SIM) {
         reply("not a simulation build (stamplc_sim)");
@@ -645,6 +707,8 @@ struct Link {
   char                 fw[48]     = {};
   char                 console_pass[config::kConsolePassMax + 1] = {};
   uint32_t             away_stale_s  = 1800;
+  bool                 diag_raw      = false;  // FR-DX2
+  uint32_t             next_diag_ms  = 0;
   bool                 wifi_started  = false;
   uint32_t             next_try_ms   = 0;
   uint32_t             backoff_ms    = 2000;
@@ -759,6 +823,7 @@ void link_reload() {
   net = g_cfg.net();
   snprintf(id, sizeof id, "%s", g_cfg.deviceId());
   g_link.away_stale_s = g_cfg.u32(config::Key::AwayStaleS);
+  g_link.diag_raw     = g_cfg.flag(config::Key::DiagRaw);
   snprintf(g_link.console_pass, sizeof g_link.console_pass, "%s", g_cfg.consolePass());
   xSemaphoreGive(g_model);
   if (std::memcmp(&net, &g_link.net, sizeof net) == 0 && std::strcmp(id, g_link.device_id) == 0) {
@@ -891,6 +956,19 @@ void link_service(uint32_t ms) {
   }
   publish_states(ms);
   l.force_all = false;
+
+  // FR-DX2: 1 Hz while diag_raw is on (contract §3.10).
+  if (l.diag_raw && static_cast<int32_t>(ms - l.next_diag_ms) >= 0) {
+    l.next_diag_ms = ms + 1000;
+    static modbus::View v;
+    controller::Snapshot s{};
+    if (xQueuePeek(q_mb, &v, 0) == pdTRUE && xQueuePeek(q_state, &s, 0) == pdTRUE) {
+      const size_t n = comms::build_diag_raw(v, s.mono_s, s.unix_s, g_out, sizeof g_out);
+      char         t[96];
+      topic(t, sizeof t, "diag/raw");
+      if (n > 0) l.mqtt.publish(t, 0, false, reinterpret_cast<const uint8_t*>(g_out), n);
+    }
+  }
 }
 
 // The network page's view (FR-UI1).
@@ -1007,6 +1085,8 @@ void start(controller::BootReason reason, int64_t rtc_unix, const char* fw) {
   q_result = xQueueCreate(8, sizeof(MqttResult));
   q_health = xQueueCreate(1, sizeof(comms::HealthAlerts));
   q_net    = xQueueCreate(1, sizeof(ui::NetView));
+  q_mb     = xQueueCreate(1, sizeof(modbus::View));
+  q_mbcmd  = xQueueCreate(2, sizeof(uint32_t));
 
   const interlock::Outputs off{false, false};
   xQueueOverwrite(q_out, &off);

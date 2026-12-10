@@ -4,9 +4,13 @@
 **Implements:** [PRD v0.7](./AquaLink-PRD.md) §8.1, §8.2, FR-M1 to FR-M4, FR-D6, FR-D7
 **Consumers:** FW-04 (alert registry), FW-03 (interlock, through the alert interface),
 FW-07 and later comms tasks, HA-01 and later HA tasks
-**Status:** Accepted, revision 6 (2026-12-07). Later changes are numbered revisions with a
+**Status:** Accepted, revision 7 (2026-12-10). Later changes are numbered revisions with a
 note here.
 
+> **Revision 7.** From FW-10: `diag/raw` (§3.10) defines its fields. `sample_age_ms` is
+> the age of the stalest new sample on AI1–AI3, `modbus_errors` counts failed reads since
+> boot, and numbers are `null` before the first good read.
+>
 > **Revision 6.** From FW-21 (lamp hours and age):
 > - **`lamp_starts`** joins `state/uv` (§3.2) with a Discovery sensor: relay off-to-on
 >   transitions since the last `lamp_replaced`. Each power cycle shortens lamp life.
@@ -398,8 +402,11 @@ this topic carries no 10-minute noise.
 ### 3.10 `diag/raw` — 1B
 
 FR-DX2. Published at 1 Hz only while the `diag_raw` config key is true; it reverts to false
-at reboot. Fields: `regs` (array of 8 raw register values), `volts` (8 numbers),
-`ratio_p1`, `ratio_p2`, `sample_age_ms`, `modbus_errors`. Not part of Discovery.
+at reboot. Fields: `ts` and `uptime_s` (§1.2), `regs` (array of 8 raw register values),
+`volts` (8 numbers, from mV), `ratio_p1` and `ratio_p2` (AI1/AI3 and AI2/AI3, FR-P2),
+`sample_age_ms` (the age of the stalest new sample on AI1–AI3, FR-P1), `modbus_errors`
+(failed reads since boot). Numbers are `null` before the first good read. Not part of
+Discovery.
 
 ---
 
