@@ -343,6 +343,9 @@ void setup() {
     g_rst_magic = 0;
   }
   if (off.ac != EarlyOff::Ok) ac_wait_ack();
+  // 4 KB, not the core's 256 bytes, so a long reply goes into the ring in one call and
+  // never waits on the host (as main.cpp).
+  Serial.setTxBufferSize(4096);
   Serial.begin(115200);
   // 1, not 0. In the core's HWCDC::write, 0 makes the no-progress retry counter wrap, so with
   // a USB host plugged in but not reading the port, a write waits 1 ms at a time for good

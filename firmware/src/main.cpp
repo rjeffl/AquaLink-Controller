@@ -67,6 +67,10 @@ void setup() {
   // so this write is what makes "valve closed" true after a watchdog or panic.
   const aqualink::EarlyOffReport relays_off = aqualink::board_relays_off_early();
 
+  // 4 KB, not the core's 256 bytes, so a console reply of a dozen lines goes into the ring
+  // in one call and never waits on the host. Set before begin(), which keeps it. begin()
+  // also puts the USB interrupt on this core (1); tasks.cpp says why that matters.
+  Serial.setTxBufferSize(4096);
   Serial.begin(115200);
   // 1, not 0. In the core's HWCDC::write, 0 makes the no-progress retry counter wrap, so with
   // a USB host plugged in but not reading the port, a write waits 1 ms at a time for good
