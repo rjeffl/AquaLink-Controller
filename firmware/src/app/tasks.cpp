@@ -109,6 +109,7 @@ struct MqttResult {
   char    reason[48];
 };
 
+// Only the comms task calls this, and it must run on the USB interrupt's core: see start().
 void serial_write(const char* line, size_t len) {
   Serial.write(reinterpret_cast<const uint8_t*>(line), len);
 }
@@ -1130,7 +1131,12 @@ void start(controller::BootReason reason, int64_t rtc_unix, const char* fw) {
   spawn(io_task, "io", 4096, 5, 1);
   spawn(logic_task, "logic", 6144, 4, 1);
   spawn(ui_task, "ui", 4096, 3, 0);
-  spawn(comms_task, "comms", 8192, 2, 0);
+  // comms writes USB serial, so it runs on core 1 with the USB interrupt (setup() called
+  // Serial.begin() there). In the core's HWCDC, write() flushes the hardware FIFO without a
+  // lock; from the other core that flush can land while the interrupt is filling the FIFO,
+  // and the rest of that packet is lost. On core 0 a 2 KB burst lost about half its bytes,
+  // all accepted by write() (bench, 2026-12-10). io and logic outrank comms on this core.
+  spawn(comms_task, "comms", 8192, 2, 1);
   spawn(store_task, "store", 4096, 1, 0);
 }
 
