@@ -22,6 +22,7 @@
 //   cal p1|p2 <volts>:<psi> ... confirm | cal p1|p2 clear confirm | cal show  (FR-C3)
 //   log on|off                log level error|warn|info|debug|trace   (FR-DX5)
 //   ota begin <size> <signature hex> confirm | ota status          (FR-C5, network only)
+//   modbus show | modbus commission <current baud> confirm            (FR-DX2, PRD §6.2)
 //   sim lamp good|bad   sim fuse ok|blown   sim wire ok|cut   sim nc ok|open
 //   sim pump on|off     sim mains on|off                  (stamplc_sim build only)
 
@@ -43,6 +44,8 @@ enum class Kind : uint8_t {
   // FW-19
   Quit, LogStream, LogLevel, DeviceId, ConsolePass, CalSet, CalClear, CalShow,
   OtaBegin, OtaStatus,
+  // FW-10
+  ModbusShow, ModbusCommission,
 };
 
 enum class SimKnob : uint8_t { Lamp, Fuse, Wire, Nc, Pump, Mains };
@@ -61,7 +64,7 @@ struct Command {
   char            s3[65] = {};
   uint16_t        port   = 0;
   config::ChannelCal cal{};    // CalSet
-  uint32_t        size   = 0;  // OtaBegin: image bytes
+  uint32_t        size   = 0;  // OtaBegin: image bytes; ModbusCommission: baud
   uint8_t         sig[64] = {};  // OtaBegin: ECDSA P-256 r||s
 };
 

@@ -17,6 +17,7 @@
 #include <cstdint>
 
 #include "comms/away.h"
+#include "comms/modbus.h"
 #include "logic/alerts.h"
 #include "logic/controller.h"
 
@@ -52,6 +53,12 @@ size_t build_valve(const controller::Snapshot& s, char* out, size_t cap, bool co
 size_t build_pump(const controller::Snapshot& s, char* out, size_t cap, bool compare);
 size_t build_health(const controller::Snapshot& s, const HealthAlerts& a, const AwayView& away,
                     const DeviceInfo& dev, char* out, size_t cap, bool compare);
+
+// §3.10 `diag/raw` (FR-DX2, task FW-10): the last poll's registers, volts (0–10 V range,
+// mV), the FR-P2 ratios AI1/AI3 and AI2/AI3, the age of the stalest new sample on AI1–AI3,
+// and the failed-read count. Numbers are null before the first good read.
+size_t build_diag_raw(const modbus::View& v, uint32_t mono_s, int64_t unix_s, char* out,
+                      size_t cap);
 
 // §3.9. `payload` is cut to 64 bytes; `reason` "" publishes null.
 size_t build_event(const char* rel_topic, const uint8_t* payload, size_t len, const char* result,

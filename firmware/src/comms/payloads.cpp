@@ -153,6 +153,33 @@ size_t build_pump(const controller::Snapshot& s, char* out, size_t cap, bool com
   return emit(doc, out, cap);
 }
 
+size_t build_diag_raw(const modbus::View& v, uint32_t mono_s, int64_t unix_s, char* out,
+                      size_t cap) {
+  JsonDocument doc;
+  stamp(doc, mono_s, unix_s);
+  JsonArray regs  = doc["regs"].to<JsonArray>();
+  JsonArray volts = doc["volts"].to<JsonArray>();
+  for (uint8_t ch = 0; ch < modbus::ws::kChannels; ++ch) {
+    if (v.have) {
+      regs.add(v.regs[ch]);
+      volts.add(v.regs[ch] / 1000.0);
+    } else {
+      regs.add(nullptr);
+      volts.add(nullptr);
+    }
+  }
+  const bool rail = v.have && v.regs[2] > 0;
+  set_or_null(doc["ratio_p1"], rail, rail ? static_cast<double>(v.regs[0]) / v.regs[2] : 0.0);
+  set_or_null(doc["ratio_p2"], rail, rail ? static_cast<double>(v.regs[1]) / v.regs[2] : 0.0);
+  uint32_t age = 0;
+  for (uint8_t ch = 0; ch < 3; ++ch) {
+    if (v.age_ms(ch) > age) age = v.age_ms(ch);
+  }
+  set_or_null(doc["sample_age_ms"], v.have, age);
+  doc["modbus_errors"] = v.errors();
+  return emit(doc, out, cap);
+}
+
 size_t build_health(const controller::Snapshot& s, const HealthAlerts& a, const AwayView& away,
                     const DeviceInfo& dev, char* out, size_t cap, bool compare) {
   JsonDocument doc;

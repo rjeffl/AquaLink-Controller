@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "comms/modbus.h"
 #include "config/config.h"
 #include "log/log.h"
 #include "logic/interlock.h"
@@ -242,6 +243,24 @@ Command parse(const char* line) {
       if (!ota::parse_sig(w.w[3], c.sig)) return unknown();
       c.kind = Kind::OtaBegin;
       c.size = static_cast<uint32_t>(size);
+      return c;
+    }
+    return unknown();
+  }
+  if (is(a, "modbus")) {
+    if (is(b, "show") && w.n == 2) {
+      c.kind = Kind::ModbusShow;
+      return c;
+    }
+    // The module's current baud; it ends at 115200 (PRD §6.2, §6.3).
+    if (is(b, "commission") && w.n == 4 && confirmed) {
+      char*               end  = nullptr;
+      const unsigned long baud = std::strtoul(d, &end, 10);
+      if (end == d || *end != '\0' || d[0] == '-' || modbus::ws::baud_code(baud) < 0) {
+        return unknown();
+      }
+      c.kind = Kind::ModbusCommission;
+      c.size = static_cast<uint32_t>(baud);
       return c;
     }
     return unknown();
