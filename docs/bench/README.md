@@ -10,7 +10,7 @@ session starts from what's actually on the bench.
 
 **As of 2026-12-10, after FW-10 and the USB console fix:**
 
-- **Image:** `env:stamplc` with FW-10 and the USB console fix (branch `fw-19-usb-burst`),
+- **Image:** `env:stamplc` from `main` after PR #16 (FW-10 and the USB console fix),
   running from `ota_1` after an OTA test. USB
   at `/dev/cu.usbmodem1101`; WiFi at 192.168.2.162, TCP console on port 2323 (password set
   in NVS, same as `secrets.h`). It's on the live HA broker as the real device, and HA has
