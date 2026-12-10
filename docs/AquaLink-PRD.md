@@ -1,8 +1,8 @@
 # AquaLink — Water System Controller PRD
 
-**Version:** 0.15
-**Date:** 2026-12-09
-**Supersedes:** v0.14 (2026-12-07). Earlier versions are in [`archive/`](./archive/) and git history
+**Version:** 0.16
+**Date:** 2026-12-10
+**Supersedes:** v0.15 (2026-12-09). Earlier versions are in [`archive/`](./archive/) and git history
 **Status:** Draft for review
 **Review record:** [`archive/AquaLink-PRD-v0.2-review.md`](./archive/AquaLink-PRD-v0.2-review.md)
 **Hardware selection:** [`Hardware-selection-v0.4.md`](./Hardware-selection-v0.4.md),
@@ -12,6 +12,11 @@ below are not used in this document)
 **Implementation plan:** [`Implementation-plan.md`](./Implementation-plan.md)
 **MQTT and interface contract:** [`mqtt-contract.md`](./mqtt-contract.md)
 
+> **Changes from v0.15.** BN-03 retires RISK-7. FR-DI2's margin is now measured in LED
+> current, not voltage, because each input's 6.2 kΩ shunt holds the LED off until about
+> 2 V at the terminal. DI 3 drops out at about 2.45 V, so a 5 V USB adapter passes with
+> 6–10× margin; the 12 V inputs rest on GateLink's result (on at 5.25 V, over 3×).
+>
 > **Changes from v0.14.** BN-01 answers Q5 and retires RISK-9: the AC module passes
 > GPIO.EXT through, so the stack is compatible, but in the panel layout the 120 V breaker
 > that feeds the AC module's line in blocks the connector. GPIO.EXT is marked unavailable
@@ -682,8 +687,7 @@ module draws from the UPS, so it can't see a utility loss itself.
 - **Why generator-backed.** The sense drops during the 15–30 s transfer and returns when the
   generator picks up, which is exactly what FR-PW2 alarms on. An outlet that isn't
   generator-backed would see only utility outages (FR-PW3), and it isn't near the panel.
-- **Adapter.** A 5 V USB adapter or a 12 V adapter. A 5 V adapter must pass FR-DI2's 5 V
-  criterion on DI 3. Its 0 V ties to the DI common (FR-DI1).
+- **Adapter.** A 5 V USB adapter or a 12 V adapter. A 5 V adapter passes FR-DI2 on DI 3 (BN-03). Its 0 V ties to the DI common (FR-DI1).
 
 **FR-PW2.** Because the generator transfers within 15–30 s, mains absence beyond a configurable
 window (default 45 s) means **the generator failed to pick up**, not merely that utility power is
@@ -1067,13 +1071,16 @@ DI 2 is the safety sense.
 drives its input high. DI 1, DI 2, DI 4 and DI 5 are driven by the valve branch of the
 controller 12 V, and DI 3 by the mains-sense adapter. **The mains-sense adapter's 0 V ties to the controller's 0 V at EXCON_COM.**
 
-**FR-DI2. Margin test at commissioning.** For each input used, drive it from an adjustable
-supply and record the voltage at which it drops out. If dropout is below about 6 V (more
-than twice the margin at 12 V), direct drive is acceptable. For an input driven at 5 V,
-such as DI 3 on a USB adapter, the same 2× rule means dropout must be below about 2.5 V. Otherwise, buffer that input
-with a MOSFET or an interposing relay switching a 24 V wetting rail. That approach also
-changes FR-DI1's wiring method, so the decision covers all inputs together
-(`StamPLC-input-conditioning.md`).
+**FR-DI2. Input margin.** Drive the input from an adjustable source and record the
+terminal voltage at which it drops out. The 6.2 kΩ shunt across the LED takes its share
+first, so the LED current is about (V − 2·Vf) / 6.2 kΩ with Vf about 1.0–1.1 V. Direct
+drive is acceptable if the LED current at the lowest drive voltage is at least twice the
+current at dropout: dropout below about 7 V for a 12 V input, and below about 3.4 V for a
+5 V input at USB's 4.75 V minimum. Otherwise, buffer that input with a MOSFET or an
+interposing relay switching a 24 V wetting rail. That approach also changes FR-DI1's wiring
+method, so the decision covers all inputs together (`StamPLC-input-conditioning.md`).
+BN-03 measured DI 3 at about 2.45 V; the 12 V inputs take GateLink's result (still on at
+5.25 V). No input needs buffering.
 
 **FR-DI3.** Debounce every input in firmware. The input's RC filter (1 µs) is not a contact
 debounce.
@@ -1422,7 +1429,7 @@ Prices are indicative only. Items marked **verify** have open selection criteria
 
 | Item | Purpose | Notes |
 |---|---|---|
-| 5 V USB or 12 V DC adapter | Mains-present sense on DI 3 | Generator-backed, **non-UPS** receptacle beside the UPS. 5 V must pass FR-DI2's 2.5 V criterion |
+| 5 V USB or 12 V DC adapter | Mains-present sense on DI 3 | Generator-backed, **non-UPS** receptacle beside the UPS. 5 V passes FR-DI2 (BN-03) |
 
 ### 13.5 Retained from existing system
 
@@ -1485,7 +1492,7 @@ supply (D21, D22).
 | RISK-4 | Droplet's MQTT interface changes, or the product is discontinued | Analytics-only exposure; topic and device ID are configuration; an inline meter is the fallback |
 | RISK-5 | Droplet accuracy and drift. Calibration was run around 2026-11-10, and **it's unknown whether it applies to the MQTT stream** | Container test (FR-C6); zero-flow deadband (FR-FL4). Idle noise was unchanged before and after 11-10 (§15.1) |
 | RISK-6 | Filter model constants wrong for first ~6 months | Phase 2 runs analytics in log-only mode; no alerting until tuned |
-| RISK-7 | 12 V opto inputs misread on a low-CTR part | Dropout test (FR-DI2); buffering if needed; FR-UV8 catches a stuck "ready" |
+| RISK-7 | ~~12 V opto inputs misread on a low-CTR part~~ | **Retired 2026-12-10 (BN-03):** DI 3 drops out at about 2.45 V, 6–10× LED-current margin at 4.75 V; the 12 V inputs are still on at 5.25 V (GateLink), over 3×. FR-UV8 still catches a stuck "ready" |
 | RISK-8 | ~~Relays hold through a CPU reset~~ | **Retired 2026-12-09 (BN-02):** both expanders hold, and FR-A7's write opens both relays about 170–240 ms after a software or panic reset; after a watchdog reset, add the watchdog's timeout |
 | RISK-9 | ~~The AC module occupies the bus header GPIO.EXT needs~~ | **Retired 2026-12-09 (BN-01):** the AC module passes GPIO.EXT through. The 120 V breaker blocks it in the panel layout instead (§6.4) |
 | RISK-10 | The Waveshare's 0–10 V input loads the CCT40-203's output below its 100 kΩ minimum | Bench step 5; op-amp follower on AI4 |

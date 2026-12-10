@@ -568,7 +568,7 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
   early write now retries for up to 20 ms, because after a chip reset the AC expander
   answers about 6 ms after GPIO 3 goes high.
 
-#### [ ] BN-03 Input dropout
+#### [x] BN-03 Input dropout
 
 - **Depends on:** BN-01
 - **Covers:** FR-DI1, FR-DI2, RISK-7, FR-C4 (dropout record)
@@ -580,10 +580,13 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
   and pick-up at the terminal.
 - **Done when:** DI 3 has 2× margin in LED current, not voltage. The input's 6.2 kΩ shunt
   across the LED means LED current is about (V − 2·Vf) / 6.2 kΩ, so it starts near 2 V and
-  FR-DI2's "below 2.5 V" can't be met by any part. At USB's 4.75 V minimum, 2× current
+  a voltage ratio says little about margin. At USB's 4.75 V minimum, 2× current
   margin means dropout below about 3.4 V. Otherwise the mains-sense adapter changes to 12 V
   (D27 allows either), and FR-DI2 is corrected either way. **Buffering is needed only if
   the 12 V adapter can't be used; that triggers the D2 fallback review.**
+- **Result (2026-12-10, `docs/bench/BN-03.md`):** pass. DI 3 drops out at about 2.45 V and
+  picks up at 2.60 V, so a 5 V USB adapter has 6–10× LED-current margin at 4.75 V. FR-DI2
+  is restated in LED current and RISK-7 is retired (PRD 0.16).
 
 #### [ ] BN-04 Valve branch with a dummy load
 
