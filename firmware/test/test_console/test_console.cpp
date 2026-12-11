@@ -169,6 +169,20 @@ void test_ota_begin() {
                     parse(("ota begin 1000 " + std::string(127, 'a') + "g confirm").c_str()).kind);
 }
 
+void test_storage_commands() {
+  TEST_ASSERT_EQUAL(Kind::EventsShow, parse("events show").kind);
+  TEST_ASSERT_EQUAL_UINT32(console::kShowDefault, parse("events show").size);
+  TEST_ASSERT_EQUAL_UINT32(200, parse("log show 200").size);
+  TEST_ASSERT_EQUAL(Kind::LogShow, parse("log show all").kind);
+  TEST_ASSERT_EQUAL_UINT32(0, parse("log show all").size);
+  TEST_ASSERT_EQUAL(Kind::StorageStatus, parse("storage status").kind);
+  TEST_ASSERT_EQUAL(Kind::LogStream, parse("log on").kind);
+  for (const char* bad : {"events", "events show 0", "events show -5", "events show 5x",
+                          "events show 5 6", "log show some", "storage", "storage erase"}) {
+    TEST_ASSERT_EQUAL_MESSAGE(Kind::Unknown, parse(bad).kind, bad);
+  }
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_basic_commands);
@@ -183,5 +197,6 @@ int main(int, char**) {
   RUN_TEST(test_calibration);
   RUN_TEST(test_log_and_quit);
   RUN_TEST(test_ota_begin);
+  RUN_TEST(test_storage_commands);
   return UNITY_END();
 }

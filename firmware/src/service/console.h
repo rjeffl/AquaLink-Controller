@@ -39,6 +39,8 @@ void stop();
 // A finished log or reply line, newline included. A reply starts with "> " and goes to an
 // authenticated session; a log line goes only while `log on`.
 void on_line(const char* line, size_t len);
+// One line of a dump the session asked for, sent whether or not the log stream is on.
+void on_dump(const char* line, size_t len);
 
 void set_stream(bool on);
 // Ends the session after its pending output (`quit`).

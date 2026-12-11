@@ -71,28 +71,6 @@ void add_alert(JsonArray arr, const alerts::AlertRecord& r) {
 
 }  // namespace
 
-bool iso8601(int64_t unix_s, char* out, size_t cap) {
-  if (cap > 0) out[0] = '\0';
-  if (unix_s <= 0 || cap < 21) return false;
-  // Howard Hinnant's civil_from_days.
-  int64_t       days = unix_s / 86400;
-  const int64_t sod  = unix_s % 86400;
-  days += 719468;
-  const int64_t  era = days / 146097;
-  const unsigned doe = static_cast<unsigned>(days - era * 146097);
-  const unsigned yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-  const int64_t  y   = static_cast<int64_t>(yoe) + era * 400;
-  const unsigned doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-  const unsigned mp  = (5 * doy + 2) / 153;
-  const unsigned d   = doy - (153 * mp + 2) / 5 + 1;
-  const unsigned m   = mp < 10 ? mp + 3 : mp - 9;
-  std::snprintf(out, cap, "%04lld-%02u-%02uT%02u:%02u:%02uZ",
-                static_cast<long long>(y + (m <= 2 ? 1 : 0)), m, d,
-                static_cast<unsigned>(sod / 3600), static_cast<unsigned>(sod % 3600 / 60),
-                static_cast<unsigned>(sod % 60));
-  return true;
-}
-
 size_t build_uv(const controller::Snapshot& s, char* out, size_t cap, bool compare) {
   JsonDocument doc;
   if (!compare) stamp(doc, s.mono_s, s.unix_s);
@@ -227,6 +205,32 @@ size_t build_event(const char* rel_topic, const uint8_t* payload, size_t len, co
   doc["result"]  = result;
   enum_or_null(doc["reason"], reason);
   return emit(doc, out, cap);
+}
+
+size_t build_outage(const storage::OutageSummary& o, clock::Now now, char* out, size_t cap) {
+  JsonDocument doc;
+  stamp(doc, now.mono_s, now.unix_s);
+  char ts[24];
+  if (iso8601(o.start_unix, ts, sizeof ts)) doc["start_ts"] = ts; else doc["start_ts"] = nullptr;
+  set_or_null(doc["duration_s"], o.duration_s >= 0, o.duration_s);
+  doc["boots"]     = o.boots;
+  doc["events"]    = o.events;
+  doc["first_seq"] = o.first_seq;
+  doc["last_seq"]  = o.last_seq;
+  doc["truncated"] = o.truncated;
+  JsonArray    arr   = doc["alerts"].to<JsonArray>();
+  const size_t limit = cap < kStateMaxBytes ? cap : kStateMaxBytes;
+  for (size_t i = 0; i < alerts::kAlertCount; ++i) {
+    if (o.raises[i] == 0) continue;
+    JsonObject a = arr.add<JsonObject>();
+    a["id"]      = alerts::info(static_cast<alerts::AlertId>(i)).wire_id;
+    a["raises"]  = o.raises[i];
+    if (measureJson(doc) + 1 > limit) {
+      arr.remove(arr.size() - 1);
+      break;
+    }
+  }
+  return emit(doc, out, limit);
 }
 
 }  // namespace aqualink::comms

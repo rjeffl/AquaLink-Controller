@@ -12,6 +12,7 @@
 
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 
 namespace aqualink::clock {
@@ -33,6 +34,9 @@ inline constexpr int64_t kMinPlausibleUnix = 1735689600;
 // Unix seconds for a UTC calendar time (month 1-12), for the RTC's reading. No range check;
 // setWall() rejects an implausible result.
 int64_t unix_from_utc(int year, int month, int day, int hour, int minute, int second);
+
+// "2026-12-06T14:03:12Z" into out (cap ≥ 21). False, and out empty, for unix_s ≤ 0.
+bool iso8601(int64_t unix_s, char* out, size_t cap);
 
 class Clock {
  public:

@@ -116,6 +116,9 @@ BoardSensors board_read_sensors();
 
 bool board_rtc_get(std::tm* out);
 
+// Sets the RTC, which keeps UTC. False if it doesn't read back within 2 s of `utc` (FW-11).
+bool board_rtc_set(const std::tm& utc);
+
 // ---- any task -------------------------------------------------------------------------
 
 // Clears the panel and draws `count` lines from the top, under the SpiLock.

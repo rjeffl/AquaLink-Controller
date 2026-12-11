@@ -1,8 +1,8 @@
 # AquaLink — Water System Controller PRD
 
-**Version:** 0.17
-**Date:** 2026-12-10
-**Supersedes:** v0.16 (2026-12-10). Earlier versions are in [`archive/`](./archive/) and git history
+**Version:** 0.18
+**Date:** 2026-12-11
+**Supersedes:** v0.17 (2026-12-10). Earlier versions are in [`archive/`](./archive/) and git history
 **Status:** Draft for review
 **Review record:** [`archive/AquaLink-PRD-v0.2-review.md`](./archive/AquaLink-PRD-v0.2-review.md)
 **Hardware selection:** [`Hardware-selection-v0.4.md`](./Hardware-selection-v0.4.md),
@@ -12,6 +12,10 @@ below are not used in this document)
 **Implementation plan:** [`Implementation-plan.md`](./Implementation-plan.md)
 **MQTT and interface contract:** [`mqtt-contract.md`](./mqtt-contract.md)
 
+> **Changes from v0.17.** FW-11 builds the flash rings. FR-A2 names what an event is and the
+> `event/outage` summary; FR-DX5 says which lines the log ring keeps. Both rings have a wear
+> budget. The `store` task runs at 10 Hz (§7.2), and NTP corrects the RTC (§7.4).
+>
 > **Changes from v0.16.** FW-10 uses no Modbus library: AquaLink's own RTU codec covers
 > the three function codes it needs (FC03, FC04, FC06) and runs in the host tests (§16).
 > The io task sends one FC04 read a pass and collects the reply on the next, so it never
@@ -1136,7 +1140,7 @@ src/
 | `logic` | 2 Hz | State machines, interlocks, diagnostics, alert evaluation |
 | `comms` | event / 1 Hz | MQTT publish and subscribe, Droplet ingest, Wi-Fi supervision |
 | `ui` | 10 Hz | Display and buttons (relays and backlight go through `io`) |
-| `store` | 1/min | Throttled NVS commits, flash log writes |
+| `store` | 10 Hz | Event and log ring writes; throttled NVS commits, at most one a minute |
 
 **Hard rule:** the `logic` task never blocks on network I/O. Comms failures are observed as state
 flags.
@@ -1145,7 +1149,13 @@ flags.
 
 **FR-A1.** All protective behavior executes with Wi-Fi and MQTT down.
 **FR-A2.** On MQTT loss, continue locally, buffer events to the flash event ring (D29),
-publish a summary on reconnect — not a full replay of high-rate data.
+publish a summary on reconnect (`event/outage`) — not a full replay of high-rate data.
+Events are boots, alerts, UV and valve changes, commands, panel actions, setting changes, the
+broker link and clock steps. They're recorded whether or not the link is up, and the summary is
+worked out from the ring, so a reboot during the outage doesn't lose it. The ring holds 128 KB,
+1,300 events or more. A write cut off by power loss costs only that record. Writes are budgeted
+so that a storm can't wear out the flash; safety alerts, boots and panel actions are exempt, and
+what's left out is counted.
 **FR-A3.** MQTT LWT marks the device offline; every entity uses availability topics.
 **FR-A4.** Hardware watchdog enabled; a firmware fault reboots to safe defaults — valve closed,
 latched faults preserved.
@@ -1161,7 +1171,7 @@ the write retries for up to 20 ms. Log the write's result for a console that att
 
 ### 7.4 Time
 
-RX8130CE RTC across reboots, NTP when available. Service-life and cycle analytics track monotonic
+RX8130CE RTC across reboots, NTP when available (hourly, and each result is written to the RTC). Service-life and cycle analytics track monotonic
 elapsed time independently of wall clock so an NTP step cannot corrupt totals.
 
 ---
@@ -1185,6 +1195,7 @@ Payload fields, units, cadence, command validation and the Discovery entity list
 | `state/anomaly` | pub | unmetered draw, decay rate, low-pressure warning, Droplet freshness |
 | `state/health` | pub, retained | roll-up, active alerts, reasons |
 | `state/config` | pub | Current runtime configuration (FR-C1) |
+| `event/outage` | pub | Summary after each reconnect (FR-A2) |
 | `event/command` | pub | Result of each inbound command: accepted, deferred, rejected (FR-A5) |
 | `diag/raw` | pub | Raw diagnostics, only while enabled (FR-DX2) |
 | `cmd/uv` | sub | `on` / `off` / `auto` |
@@ -1304,7 +1315,8 @@ interlock state machine (including FR-UV8 and FR-V8), cycle analytics, diagnosti
 Droplet derivation. The `env:native` seam follows GateLink's pattern.
 **FR-DX5.** Structured logging with runtime-adjustable verbosity. A log ring in the
 `storage` partition keeps recent lines across reboots and WiFi loss, readable from the
-console.
+console. It holds 256 KB, about 2,500 lines, at info level and above; debug and trace go only to
+the live stream.
 **FR-DX6. Service console without USB.** The serial console's functions — log stream, log
 level, raw diagnostics, `control_mode`, calibration (FR-C3), device ID, broker credentials,
 and reading the log and event rings — are available over two local paths:

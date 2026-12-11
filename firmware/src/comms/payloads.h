@@ -20,14 +20,14 @@
 #include "comms/modbus.h"
 #include "logic/alerts.h"
 #include "logic/controller.h"
+#include "storage/events.h"
 
 namespace aqualink::comms {
 
 inline constexpr size_t kStateMaxBytes   = 1024;  // §1.2
 inline constexpr size_t kHealthMaxAlerts = 16;    // §3.1
 
-// "2026-12-06T14:03:12Z" into out (cap ≥ 21). False, and out empty, for unix_s ≤ 0.
-bool iso8601(int64_t unix_s, char* out, size_t cap);
+using clock::iso8601;
 
 struct DeviceInfo {
   const char* fw;             // "0.1.0+g1a2b3c4"
@@ -63,5 +63,9 @@ size_t build_diag_raw(const modbus::View& v, uint32_t mono_s, int64_t unix_s, ch
 // §3.9. `payload` is cut to 64 bytes; `reason` "" publishes null.
 size_t build_event(const char* rel_topic, const uint8_t* payload, size_t len, const char* result,
                    const char* reason, clock::Now now, char* out, size_t cap);
+
+// §3.11 `event/outage` (FR-A2): what happened while the broker was out of reach. Lists as many
+// of the alerts raised as fit, in catalog order.
+size_t build_outage(const storage::OutageSummary& o, clock::Now now, char* out, size_t cap);
 
 }  // namespace aqualink::comms

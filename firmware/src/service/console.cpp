@@ -186,6 +186,12 @@ void on_line(const char* line, size_t len) {
   if (reply || g_stream) g_client.write(reinterpret_cast<const uint8_t*>(line), len);
 }
 
+void on_dump(const char* line, size_t len) {
+  if (session_open() && g_client.connected()) {
+    g_client.write(reinterpret_cast<const uint8_t*>(line), len);
+  }
+}
+
 void set_stream(bool on) { g_stream = on; }
 void close_session() { g_closing = true; }
 bool session_open() { return g_open && g_mode != Mode::Login; }

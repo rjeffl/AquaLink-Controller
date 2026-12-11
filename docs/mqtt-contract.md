@@ -4,9 +4,13 @@
 **Implements:** [PRD v0.7](./AquaLink-PRD.md) §8.1, §8.2, FR-M1 to FR-M4, FR-D6, FR-D7
 **Consumers:** FW-04 (alert registry), FW-03 (interlock, through the alert interface),
 FW-07 and later comms tasks, HA-01 and later HA tasks
-**Status:** Accepted, revision 8 (2026-12-11). Later changes are numbered revisions with a
+**Status:** Accepted, revision 9 (2026-12-11). Later changes are numbered revisions with a
 note here.
 
+> **Revision 9.** From FW-11 (FR-A2): **`event/outage`** (§3.11) summarizes what happened
+> while the broker was out of reach, once per reconnect, with a `last_outage` Discovery
+> sensor. The ACL already allows it.
+>
 > **Revision 8.** From HA-01 (broker access, §1.5):
 > - **The broker user is `aqualink_mqtt_user`**, the login that already existed on the
 >   Mosquitto app, not `aqualink`. The client ID stays `device_id`.
@@ -142,8 +146,8 @@ Firmware publishes no volume. Gallon totals (`water`, `total_increasing`) are HA
   deadbands listed per topic. Publishing is throttled to at most 2 messages per second per
   topic, and a newer value replaces one still waiting.
 - **The network never blocks `logic`** (§7.2). A publish that can't go out is dropped,
-  except alerts, which FR-A2 buffers to the store IF-02 chooses and summarizes on
-  reconnect.
+  but the event behind it is in the flash event ring, and `event/outage` (§3.11) summarizes
+  those on reconnect (FR-A2).
 
 ### 1.5 Client and broker access
 
@@ -187,6 +191,7 @@ Firmware publishes no volume. Gallon totals (`water`, `total_increasing`) are HA
 | `state/anomaly` | pub | no | 1B partial, 2 | §3.7 |
 | `state/config` | pub | no | 1B | §3.8: current runtime configuration |
 | `event/command` | pub | no | 1A | §3.9: result of every inbound command |
+| `event/outage` | pub | no | 1A | §3.11: FR-A2 summary after each reconnect |
 | `diag/raw` | pub | no | 1B | §3.10: FR-DX2, only while enabled |
 | `cmd/uv` | sub | no | 1A | §4.1 |
 | `cmd/valve` | sub | no | 1A | §4.2 |
@@ -415,6 +420,25 @@ at reboot. Fields: `ts` and `uptime_s` (§1.2), `regs` (array of 8 raw register 
 `sample_age_ms` (the age of the stalest new sample on AI1–AI3, FR-P1), `modbus_errors`
 (failed reads since boot). Numbers are `null` before the first good read. Not part of
 Discovery.
+
+### 3.11 `event/outage` — 1A
+
+FR-A2. One message after each broker connection, covering the time since the broker last
+acknowledged one. A summary, not a replay: the events themselves stay on the device and are
+read with the console's `events show`. A reboot counts as an outage, so one follows every
+boot. Besides `ts` and `uptime_s`:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `start_ts` | string or `null` | When the link was lost. After a power loss or crash while connected, the boot that followed it |
+| `duration_s` | integer or `null` | From then to now. `null` if a reboot fell in between and the wall clock wasn't known on both sides |
+| `boots` | integer | Boots in the outage |
+| `events` | integer | Events recorded in it, not counting the link's own |
+| `first_seq`, `last_seq` | integer | Their range in the event ring |
+| `truncated` | boolean | The ring has overwritten the start, so the counts are low |
+| `alerts` | array | `{"id", "raises"}` for each alert raised in it, as many as fit §1.2. `state/health` has the current list |
+
+A message the broker doesn't acknowledge isn't lost: the next summary covers that outage too.
 
 ---
 
@@ -861,6 +885,7 @@ components. HA adds them and keeps the existing ones.
 | `away_effective` | sensor | enum | `state/health` `away.effective` | R/O | 1A | diag |
 | `wifi_rssi` | sensor | `signal_strength` / dBm | `state/health` `device.wifi_rssi` | R/O | 1A | diag |
 | `last_command` | sensor | — | `event/command` `result` | R/O | 1A | diag; `json_attr_t` = `event/command` |
+| `last_outage` | sensor | `duration` / s | `event/outage` `duration_s` | R/O | 1A | diag; `json_attr_t` = `event/outage` |
 | `p1` / `p2` | sensor | `pressure` / psi | `state/pressure` `p1.psi` / `p2.psi` | R/O | 1B | `state_class: measurement` |
 | `dp` | sensor | `pressure` / psi | `state/pressure` `dp_psi` | R/O | 1B | |
 | `dp_offset` | sensor | `pressure` / psi | `state/pressure` `dp_offset_psi` | R/O | 1B | diag |
