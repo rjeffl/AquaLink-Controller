@@ -612,7 +612,7 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
 
 ### Home Assistant
 
-#### [ ] HA-01 Package skeleton, valve and UV dashboard, alerts
+#### [x] HA-01 Package skeleton, valve and UV dashboard, alerts
 
 - **Depends on:** IF-01; live data from FW-07
 - **Covers:** FR-HA1, FR-D6, FR-M3, §8.3, RISK-3 mitigation, G7
@@ -625,7 +625,7 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
   low-pressure alert, which returns in HA-02.
 - **Done when:** every Indigo alert other than low pressure has an HA equivalent, checked off
   in the PR.
-- **Result (2026-12-11, in progress: ACL not yet applied):** `mc-home-assistant` branch
+- **Result (2026-12-11):** `mc-home-assistant` branch
   `mc-aqualink-ha-01`. The package and the admin-only `MC AquaLink` dashboard
   (`/mc-aqualink`) are live on the MC server. Notifications go to Jeff's iPhone.
   - **Home/away:** no presence source works on the MC server (both `person` entities
@@ -634,8 +634,13 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
   - **Broker user:** AquaLink keeps the existing login `aqualink_mqtt_user`; contract
     revision 8 records it. HA's own users keep `readwrite #`, which the Mosquitto app
     requires.
-  - **ACL:** drafted in `mc-home-assistant/share/mosquitto/`. It needs `/share` mounted, a
-    backup and an app restart, so it's a separate step.
+  - **ACL:** applied 2026-12-11 after full backup `67d87fd8`. The files are in
+    `mc-home-assistant/share/mosquitto/`, deployed to `/share/mosquitto/`, with the app's
+    `customize` turned on. All five broker clients reconnected (HA, govee2mqtt, AquaLink,
+    LRAN, Droplet), and a `cmd/uv` from HA reached the bench unit and its `event/command`
+    came back. Rollback: set `customize.active` to false and restart the app. Mosquitto
+    warns that the ACL file is world-readable and that a future version will refuse it;
+    `chmod 0700 /share/mosquitto/accesscontrollist` from the Terminal & SSH app fixes it.
   - **Indigo alerts** for this subsystem, from the 2026-05 Indigo database, all emails:
 
     | Indigo trigger | HA automation |
