@@ -20,6 +20,7 @@
 #include <cstring>
 
 #include "board_pins.h"
+#include "clock/clock.h"
 #include "log/log.h"
 #include "spi_bus.h"
 
@@ -309,6 +310,20 @@ bool board_rtc_get(std::tm* out) {
   if (!i2c_mine(__func__)) return false;
   M5StamPLC.getRtcTime(out);
   return out->tm_year != 0 || out->tm_mday != 0;
+}
+
+bool board_rtc_set(const std::tm& utc) {
+  if (!i2c_mine(__func__)) return false;
+  std::tm t = utc;
+  M5StamPLC.setRtcTime(&t);
+  std::tm back{};
+  if (!board_rtc_get(&back)) return false;
+  auto unix_of = [](const std::tm& m) {
+    return clock::unix_from_utc(m.tm_year + 1900, m.tm_mon + 1, m.tm_mday, m.tm_hour, m.tm_min,
+                                m.tm_sec);
+  };
+  const int64_t diff = unix_of(back) - unix_of(utc);
+  return diff >= 0 && diff <= 2;
 }
 
 void board_show(const char* const* lines, size_t count) {

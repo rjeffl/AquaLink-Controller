@@ -214,6 +214,23 @@ Command parse(const char* line) {
     c.kind = Kind::CalSet;
     return c;
   }
+  if ((is(a, "log") || is(a, "events")) && is(b, "show") && w.n <= 3) {
+    c.kind = is(a, "log") ? Kind::LogShow : Kind::EventsShow;
+    c.size = kShowDefault;
+    if (d != nullptr && !is(d, "all")) {
+      char*               end = nullptr;
+      const unsigned long n   = std::strtoul(d, &end, 10);
+      if (end == d || *end != '\0' || d[0] == '-' || n == 0 || n > 1000000) return unknown();
+      c.size = static_cast<uint32_t>(n);
+    } else if (d != nullptr) {
+      c.size = 0;
+    }
+    return c;
+  }
+  if (is(a, "storage") && is(b, "status") && w.n == 2) {
+    c.kind = Kind::StorageStatus;
+    return c;
+  }
   if (is(a, "log") && w.n == 2) {
     if (is(b, "on") || is(b, "off")) {
       c.kind = Kind::LogStream;

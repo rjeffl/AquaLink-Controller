@@ -293,7 +293,7 @@ void test_discovery() {
   TEST_ASSERT_EQUAL_STRING("aqualink/aqualink/status", doc["avty_t"]);
   JsonObjectConst cmps = doc["cmps"];
   TEST_ASSERT_EQUAL(discovery_component_count(), cmps.size());
-  TEST_ASSERT_EQUAL(29, cmps.size());  // contract §6.2, Phase 1A rows
+  TEST_ASSERT_EQUAL(30, cmps.size());  // contract §6.2, Phase 1A rows
 
   const char* keys[] = {"health", "health_reason", "alert_count", "control_mode", "uv_enable",
                         "uv_power", "uv_state", "uv_ready", "uv_fault", "uv_sense_fault",
@@ -370,6 +370,37 @@ void test_publish_gate() {
   TEST_ASSERT_TRUE(g.due(2, 600, true));     // forced
 }
 
+void test_outage_payload() {
+  storage::OutageSummary o;
+  o.any        = true;
+  o.start_unix = 1765029792;
+  o.duration_s = 1800;
+  o.boots      = 1;
+  o.events     = 9;
+  o.first_seq  = 40;
+  o.last_seq   = 49;
+  o.raises[0]  = 2;
+  char         b[kStateMaxBytes + 64];
+  JsonDocument d;
+  TEST_ASSERT_GREATER_THAN(0, build_outage(o, clock::Now{5000, 1765031592}, b, sizeof b));
+  TEST_ASSERT_FALSE(deserializeJson(d, b));
+  TEST_ASSERT_EQUAL(1800, d["duration_s"].as<int>());
+  TEST_ASSERT_EQUAL(1, d["boots"].as<int>());
+  TEST_ASSERT_EQUAL_STRING("uv_fault", d["alerts"][0]["id"]);
+  TEST_ASSERT_EQUAL(2, d["alerts"][0]["raises"].as<int>());
+  TEST_ASSERT_EQUAL(1, d["alerts"].size());
+  // Unknown times are null, and every alert at once still fits §1.2.
+  o.start_unix = 0;
+  o.duration_s = -1;
+  for (auto& r : o.raises) r = 65535;
+  const size_t n = build_outage(o, clock::Now{5000, 0}, b, sizeof b);
+  TEST_ASSERT_GREATER_THAN(0, n);
+  TEST_ASSERT_LESS_THAN(kStateMaxBytes, n);
+  TEST_ASSERT_FALSE(deserializeJson(d, b));
+  TEST_ASSERT_TRUE(d["duration_s"].isNull());
+  TEST_ASSERT_TRUE(d["start_ts"].isNull());
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_bare_string_commands);
@@ -387,5 +418,6 @@ int main(int, char**) {
   RUN_TEST(test_discovery);
   RUN_TEST(test_away_staleness);
   RUN_TEST(test_publish_gate);
+  RUN_TEST(test_outage_payload);
   return UNITY_END();
 }

@@ -7,13 +7,16 @@
 #include <Arduino.h>
 #include <WiFi.h>
 #include <espMqttClient.h>
+#include <esp_sntp.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
 #include <freertos/semphr.h>
 #include <freertos/task.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
+#include <ctime>
 
 #include "board/board_stamplc.h"
 #include "board/debounce.h"
@@ -28,11 +31,14 @@
 #include "config/config.h"
 #include "log/log.h"
 #include "logic/alerts.h"
+#include "logic/journal.h"
 #include "logic/sim_plant.h"
 #include "service/console.h"
 #include "service/console_cmd.h"
 #include "service/ota_esp.h"
 #include "service/trial_boot.h"
+#include "storage/flash_region_esp.h"
+#include "storage/flashlog.h"
 #include "storage/nvs_backend_esp.h"
 #include "storage/nvs_store.h"
 #include "ui/buttons.h"
@@ -57,6 +63,10 @@ namespace aqualink::app {
 namespace {
 
 constexpr uint8_t kValveRelayMask = 0x01;  // K1, Relay 1 (FR-V1)
+
+// SNTP over the LAN's internet access; with none, the RTC carries the time (§7.4).
+constexpr const char* kNtp1 = "pool.ntp.org";
+constexpr const char* kNtp2 = "time.cloudflare.com";
 
 // --- shared model, under g_model ----------------------------------------------------------
 storage::EspNvsBackend g_nvs;
@@ -89,6 +99,16 @@ QueueHandle_t q_health = nullptr;  // comms::HealthAlerts, mailbox
 QueueHandle_t q_net    = nullptr;  // ui::NetView, mailbox, comms -> ui
 QueueHandle_t q_mb     = nullptr;  // modbus::View, mailbox, io -> comms
 QueueHandle_t q_mbcmd  = nullptr;  // uint32_t commissioning baud, comms -> io
+QueueHandle_t q_event  = nullptr;  // storage::Event, any task -> store
+QueueHandle_t q_flog   = nullptr;  // LogLine, any task -> store, for the log ring
+QueueHandle_t q_store  = nullptr;  // StoreRequest, comms -> store
+QueueHandle_t q_outage = nullptr;  // OutageReply, store -> comms
+QueueHandle_t q_dump   = nullptr;  // DumpLine, store -> comms
+QueueHandle_t q_rtc    = nullptr;  // int64_t unix seconds, mailbox, logic -> io
+std::atomic<uint32_t> g_event_dropped{0};  // q_event was full: a gap the ring can't show
+std::atomic<uint32_t> g_flog_dropped{0};
+std::atomic<bool>     g_ntp_synced{false};   // SNTP set the system clock; logic takes it
+std::atomic<bool>     g_dump_cancel{false};  // the session that asked has gone
 volatile uint32_t g_log_dropped = 0;
 volatile uint32_t g_comms_beat  = 0;  // millis() of the comms task's last pass
 volatile bool     g_broker_seen = false;  // comms reached the broker since boot (FR-C5)
@@ -109,6 +129,26 @@ struct MqttResult {
   char    reason[48];
 };
 
+struct StoreRequest {
+  enum class What : uint8_t { Outage, ShowEvents, ShowLog, Status } what;
+  uint32_t arg;  // Outage: the link's generation; Show: entries, 0 = all
+};
+struct OutageReply {
+  uint32_t               link_gen;
+  storage::OutageSummary summary;
+};
+struct DumpLine {
+  uint8_t len;  // 0: the dump is done
+  char    text[storage::FlashLog::kMaxOut];
+};
+
+// Never blocks. Any task, and setup() before the tasks start.
+void post_event(const storage::Event& e) {
+  if (q_event == nullptr || xQueueSend(q_event, &e, 0) != pdTRUE) ++g_event_dropped;
+}
+
+journal::Journal g_journal(post_event);  // logic task only, after start()
+
 // Only the comms task calls this, and it must run on the USB interrupt's core: see start().
 void serial_write(const char* line, size_t len) {
   Serial.write(reinterpret_cast<const uint8_t*>(line), len);
@@ -123,6 +163,8 @@ void queued_sink(const char* line, size_t len) {
   l.len = static_cast<uint8_t>(len > sizeof l.text ? sizeof l.text : len);
   std::memcpy(l.text, line, l.len);
   if (xQueueSend(q_log, &l, 0) != pdTRUE) g_log_dropped = g_log_dropped + 1;
+  // Its own queue, so the log ring keeps filling while comms is stuck on the network.
+  if (storage::line_kept(l.text, l.len) && xQueueSend(q_flog, &l, 0) != pdTRUE) ++g_flog_dropped;
 }
 
 // Console replies bypass the level filter.
@@ -220,6 +262,15 @@ void io_task(void*) {
     mb.tick(millis());
     xQueueOverwrite(q_mb, &mb.view());
 
+    // NTP's time into the RTC, for the next boot without a network (§7.4).
+    int64_t rtc_unix = 0;
+    if (xQueueReceive(q_rtc, &rtc_unix, 0) == pdTRUE) {
+      const time_t t = static_cast<time_t>(rtc_unix);
+      std::tm      tm{};
+      gmtime_r(&t, &tm);
+      if (!board_rtc_set(tm)) LOG_E("io", "rtc set failed");
+    }
+
     // Buttons: on expander A, so read here and passed on.
     const uint8_t pressed = board_poll_buttons();
     if (pressed != 0) xQueueSend(q_btn, &pressed, 0);
@@ -239,23 +290,49 @@ void copy_str(char* dst, size_t cap, const char* src) {
   dst[n] = '\0';
 }
 
+// Every command that reached logic goes to the event ring with its result (FR-A2).
+void note_command(const char* from, const char* what, const char* result, const char* reason,
+                  clock::Now now) {
+  post_event(storage::make_event(storage::EventKind::Command, now, "%s %s: %s%s%s", from, what,
+                                 result, reason[0] ? " " : "", reason));
+}
+
+void note_setting(const char* what, bool ok, clock::Now now) {
+  if (ok) post_event(storage::make_event(storage::EventKind::Setting, now, "%s changed", what));
+}
+
+const char* name(interlock::UvCmd c) {
+  return c == interlock::UvCmd::On ? "uv on" : c == interlock::UvCmd::Off ? "uv off" : "uv auto";
+}
+const char* name(interlock::ValveCmd c) {
+  return c == interlock::ValveCmd::OpenRequest ? "valve open"
+         : c == interlock::ValveCmd::Closed    ? "valve closed"
+                                               : "valve auto";
+}
+
 void run_command(const console::Command& c, clock::Now now) {
   char msg[160];
+  bool ok = false;
   switch (c.kind) {
     case console::Kind::Uv: {
       const auto r = g_ctl.uvCommand(static_cast<interlock::UvCmd>(c.arg), now);
       snprintf(msg, sizeof msg, "uv %s %s", interlock::wire(r.result), r.reason);
+      note_command("console", name(static_cast<interlock::UvCmd>(c.arg)),
+                   interlock::wire(r.result), r.reason, now);
       reply(msg);
       break;
     }
     case console::Kind::Valve: {
       const auto r = g_ctl.valveCommand(static_cast<interlock::ValveCmd>(c.arg), now);
       snprintf(msg, sizeof msg, "valve %s %s", interlock::wire(r.result), r.reason);
+      note_command("console", name(static_cast<interlock::ValveCmd>(c.arg)),
+                   interlock::wire(r.result), r.reason, now);
       reply(msg);
       break;
     }
     case console::Kind::LampReplaced:
       reply(g_ctl.lampReplaced(now) ? "lamp replaced, saved" : "lamp replaced, save failed");
+      note_command("console", "lamp_replaced", "accepted", "", now);
       break;
     case console::Kind::Ack: {
       const auto r = g_ctl.ack(c.alert, alerts::AckSource::Remote, now);
@@ -289,7 +366,9 @@ void run_command(const console::Command& c, clock::Now now) {
         copy_str(n.mqtt_pass, sizeof n.mqtt_pass, c.s3);
       }
       // Never log the values: they include passwords (contract §1.5).
-      reply(g_cfg.setNet(n) ? "net saved; reconnecting" : "rejected: invalid value");
+      ok = g_cfg.setNet(n);
+      reply(ok ? "net saved; reconnecting" : "rejected: invalid value");
+      note_setting(c.kind == console::Kind::NetWifi ? "wifi" : "mqtt", ok, now);
       break;
     }
     case console::Kind::NetShow: {
@@ -304,17 +383,25 @@ void run_command(const console::Command& c, clock::Now now) {
     }
     case console::Kind::DeviceId:
       // Takes effect on the next connect: comms reloads it within 2 s and reconnects.
-      reply(g_cfg.setDeviceId(c.s1) ? "device id saved; reconnecting" : "rejected: invalid value");
+      ok = g_cfg.setDeviceId(c.s1);
+      reply(ok ? "device id saved; reconnecting" : "rejected: invalid value");
+      note_setting("device_id", ok, now);
       break;
     case console::Kind::ConsolePass:
-      reply(g_cfg.setConsolePass(c.s1) ? "console password saved" : "rejected: invalid value");
+      ok = g_cfg.setConsolePass(c.s1);
+      reply(ok ? "console password saved" : "rejected: invalid value");
+      note_setting("console_password", ok, now);
       break;
     case console::Kind::CalSet:
-      reply(g_cfg.setCalibration(c.arg, c.cal) ? "calibration saved" : "rejected: invalid value");
+      ok = g_cfg.setCalibration(c.arg, c.cal);
+      reply(ok ? "calibration saved" : "rejected: invalid value");
+      note_setting(c.arg == 0 ? "cal_p1" : "cal_p2", ok, now);
       break;
     case console::Kind::CalClear: {
       const config::ChannelCal none{};
-      reply(g_cfg.setCalibration(c.arg, none) ? "calibration cleared" : "rejected");
+      ok = g_cfg.setCalibration(c.arg, none);
+      reply(ok ? "calibration cleared" : "rejected");
+      note_setting(c.arg == 0 ? "cal_p1" : "cal_p2", ok, now);
       break;
     }
     case console::Kind::CalShow:
@@ -334,7 +421,8 @@ void run_command(const console::Command& c, clock::Now now) {
       g_ctl.flush(now);
       g_cfg_store.flush(static_cast<uint32_t>(g_clock.monoMs()));
       reply("rebooting");
-      vTaskDelay(pdMS_TO_TICKS(200));  // let comms drain the reply
+      post_event(storage::make_event(storage::EventKind::Reboot, now, "console or ota"));
+      vTaskDelay(pdMS_TO_TICKS(500));  // let comms drain the reply, and store its queues
       ESP.restart();
       break;
     default:
@@ -384,7 +472,25 @@ void run_mqtt(const MqttRequest& rq, clock::Now now) {
   std::snprintf(r.result, sizeof r.result, "%s", result);
   std::snprintf(r.reason, sizeof r.reason, "%s", reason);
   LOG_I("logic", "mqtt %s -> %s %s", rq.topic, r.result, r.reason);
+  char what[96];
+  snprintf(what, sizeof what, "%s %.*s", rq.topic, static_cast<int>(rq.len),
+           reinterpret_cast<const char*>(rq.payload));
+  note_command("mqtt", what, r.result, r.reason, now);
   xQueueSend(q_result, &r, 0);
+}
+
+// SNTP has set the system clock: anchor the wall clock to it and pass it to the RTC.
+void take_ntp() {
+  const int64_t unix_s = time(nullptr);
+  const bool    known  = g_clock.wallKnown();
+  int64_t       step   = 0;
+  if (!g_clock.setWall(unix_s, clock::WallSource::Ntp, &step)) return;
+  xQueueOverwrite(q_rtc, &unix_s);
+  // A second either way is rounding, every hour.
+  if (known && step >= -1 && step <= 1) return;
+  LOG_I("logic", "wall from ntp step_s=%lld known=%d", static_cast<long long>(step), known);
+  post_event(storage::make_event(storage::EventKind::Clock, g_clock.now(), "ntp %s step_s=%lld",
+                                 known ? "corrected" : "set", static_cast<long long>(step)));
 }
 
 void logic_task(void*) {
@@ -392,6 +498,7 @@ void logic_task(void*) {
   TickType_t last = xTaskGetTickCount();
   for (;;) {
     g_clock.update(millis());
+    if (g_ntp_synced.exchange(false)) take_ntp();
     const clock::Now now = g_clock.now();
 
     controller::DiFrame di{0, 0};
@@ -403,14 +510,17 @@ void logic_task(void*) {
       switch (pa) {
         case PanelAction::Clear:
           LOG_W("logic", "panel clear");
+          post_event(storage::make_event(storage::EventKind::Panel, now, "clear"));
           g_ctl.panelClear(now);
           break;
         case PanelAction::Shutdown:
           LOG_W("logic", "panel shutdown");
+          post_event(storage::make_event(storage::EventKind::Panel, now, "shutdown"));
           g_ctl.panelShutdown(now);
           break;
         case PanelAction::Enable:
           LOG_W("logic", "panel enable");
+          post_event(storage::make_event(storage::EventKind::Panel, now, "enable"));
           g_ctl.panelEnable(now);
           break;
       }
@@ -423,6 +533,7 @@ void logic_task(void*) {
     g_ctl.tick(di, now);
     const interlock::Outputs   out  = g_ctl.outputs();
     const controller::Snapshot snap = g_ctl.snapshot(now);
+    g_journal.observe(snap);
     static comms::HealthAlerts health;
     health.count = g_alerts.snapshot(health.recs, comms::kHealthMaxAlerts);
     xSemaphoreGive(g_model);
@@ -446,7 +557,8 @@ void logic_task(void*) {
           g_ctl.flush(now);
           g_cfg_store.flush(static_cast<uint32_t>(g_clock.monoMs()));
           xSemaphoreGive(g_model);
-          vTaskDelay(pdMS_TO_TICKS(200));  // let comms drain the line
+          post_event(storage::make_event(storage::EventKind::Reboot, now, "ota rollback: no broker"));
+          vTaskDelay(pdMS_TO_TICKS(500));  // let comms drain the line, and store its queues
           ota::roll_back();
         default:
           break;
@@ -562,6 +674,14 @@ void print_status() {
   reply(m);
 }
 
+// Asks the store task, which owns the rings. It answers through q_dump or the reply queue.
+bool ask_store(StoreRequest::What what, uint32_t arg) {
+  const StoreRequest rq{what, arg};
+  if (xQueueSend(q_store, &rq, 0) == pdTRUE) return true;
+  reply("busy");
+  return false;
+}
+
 void print_modbus() {
   static modbus::View v;
   if (xQueuePeek(q_mb, &v, 0) != pdTRUE) {
@@ -591,6 +711,10 @@ void print_modbus() {
   }
 }
 
+// Where the running dump goes. Comms only.
+enum class DumpTo : uint8_t { None, Serial, Net };
+DumpTo g_dump_to = DumpTo::None;
+
 void handle_line(const char* line, bool net) {
   const console::Command c = console::parse(line);
   switch (c.kind) {
@@ -609,6 +733,7 @@ void handle_line(const char* line, bool net) {
       reply("log on|off | log level error|warn|info|debug|trace");
       reply("ota status | ota begin <size> <sig> confirm (scripts/ota_upload.py)");
       reply("modbus show | modbus commission <current baud> confirm");
+      reply("events show [<n>|all] | log show [<n>|all] | storage status");
       if (AQUALINK_SIM) {
         reply("sim lamp good|bad | sim fuse ok|blown | sim wire ok|cut | sim nc ok|open");
         reply("sim pump on|off | sim mains on|off");
@@ -666,6 +791,22 @@ void handle_line(const char* line, bool net) {
       }
       return;
     }
+    case console::Kind::EventsShow:
+    case console::Kind::LogShow:
+      if (g_dump_to != DumpTo::None) {
+        reply("busy: a dump is running");
+        return;
+      }
+      g_dump_cancel = false;
+      if (ask_store(c.kind == console::Kind::EventsShow ? StoreRequest::What::ShowEvents
+                                                        : StoreRequest::What::ShowLog,
+                    c.size)) {
+        g_dump_to = net ? DumpTo::Net : DumpTo::Serial;
+      }
+      return;
+    case console::Kind::StorageStatus:
+      ask_store(StoreRequest::What::Status, 0);
+      return;
     case console::Kind::ModbusShow:
       print_modbus();
       return;
@@ -711,9 +852,14 @@ struct Link {
   bool                 diag_raw      = false;  // FR-DX2
   uint32_t             next_diag_ms  = 0;
   bool                 wifi_started  = false;
+  bool                 sntp_started  = false;
   uint32_t             next_try_ms   = 0;
   uint32_t             backoff_ms    = 2000;
   bool                 just_connected = false;
+  bool                 up            = false;  // LinkDown posts once per connection
+  uint32_t             gen           = 0;      // counts connections
+  bool                 outage_due    = false;  // ask store for the outage summary
+  uint16_t             outage_packet = 0;      // event/outage waiting for its PUBACK
   bool                 force_all     = false;
   comms::AwayTracker   away;
   comms::TopicGate     gate_uv, gate_valve, gate_pump, gate_health;
@@ -847,8 +993,46 @@ void link_reload() {
 
 void on_connect(bool) { g_link.just_connected = true; }
 
+// This task's clock reading: monotonic now, and the wall time of logic's last tick.
+clock::Now now_seen() {
+  controller::Snapshot s{};
+  xQueuePeek(q_state, &s, 0);
+  return clock::Now{static_cast<uint32_t>(millis() / 1000), s.unix_s};
+}
+
+// Once per connection. A failed attempt to reconnect isn't a new outage.
+void link_lost(const char* why) {
+  if (!g_link.up) return;
+  g_link.up            = false;
+  g_link.outage_packet = 0;
+  post_event(storage::make_event(storage::EventKind::LinkDown, now_seen(), "%s", why));
+}
+
 void on_disconnect(espMqttClientTypes::DisconnectReason reason) {
   LOG_W("comms", "mqtt disconnected reason=%u", static_cast<unsigned>(reason));
+  link_lost("mqtt");
+}
+
+// The broker has the outage summary: the outage is closed in the ring. Until then a dropped
+// connection or a reset leaves it open, and the next summary covers it too.
+void on_publish_ack(uint16_t packet) {
+  if (packet == 0 || packet != g_link.outage_packet) return;
+  g_link.outage_packet = 0;
+  post_event(storage::make_event(storage::EventKind::LinkUp, now_seen(), "mqtt"));
+}
+
+void publish_outage(const OutageReply& r) {
+  Link& l = g_link;
+  if (r.link_gen != l.gen) return;  // from an earlier connection
+  if (!r.summary.any) return;
+  const size_t n = comms::build_outage(r.summary, now_seen(), g_out, sizeof g_out);
+  char         t[96];
+  topic(t, sizeof t, "event/outage");
+  if (n > 0) l.outage_packet = l.mqtt.publish(t, 1, false, reinterpret_cast<const uint8_t*>(g_out), n);
+  LOG_I("comms", "outage duration_s=%lld events=%u boots=%u seq=%u-%u",
+        static_cast<long long>(r.summary.duration_s), static_cast<unsigned>(r.summary.events),
+        static_cast<unsigned>(r.summary.boots), static_cast<unsigned>(r.summary.first_seq),
+        static_cast<unsigned>(r.summary.last_seq));
 }
 
 void publish_states(uint32_t ms) {
@@ -911,6 +1095,9 @@ void link_on_connected() {
   l.mqtt.publish(l.will, 1, true, "online");
   l.force_all  = true;
   l.backoff_ms = 2000;
+  l.up         = true;
+  ++l.gen;
+  l.outage_due = true;  // FR-A2
 }
 
 void link_service(uint32_t ms) {
@@ -925,7 +1112,21 @@ void link_service(uint32_t ms) {
     l.wifi_started = true;
     LOG_I("comms", "wifi starting ssid=%s", l.net.wifi_ssid);
   }
-  if (WiFi.status() != WL_CONNECTED) return;
+  if (WiFi.status() != WL_CONNECTED) {
+    // The client wouldn't notice until it runs again: end the connection now, so the outage
+    // starts when it did.
+    if (l.up) {
+      LOG_W("comms", "wifi lost");
+      link_lost("wifi");
+      l.mqtt.disconnect(true);
+    }
+    return;
+  }
+  if (!l.sntp_started) {
+    l.sntp_started = true;
+    sntp_set_time_sync_notification_cb([](timeval*) { g_ntp_synced = true; });
+    configTime(0, 0, kNtp1, kNtp2);  // UTC; every hour from then on
+  }
 
   if (!l.mqtt.connected() && l.mqtt.disconnected() &&
       static_cast<int32_t>(ms - l.next_try_ms) >= 0) {
@@ -957,6 +1158,10 @@ void link_service(uint32_t ms) {
   }
   publish_states(ms);
   l.force_all = false;
+  const StoreRequest rq{StoreRequest::What::Outage, l.gen};
+  if (l.outage_due && xQueueSend(q_store, &rq, 0) == pdTRUE) l.outage_due = false;
+  static OutageReply outage;
+  while (xQueueReceive(q_outage, &outage, 0) == pdTRUE) publish_outage(outage);
 
   // FR-DX2: 1 Hz while diag_raw is on (contract §3.10).
   if (l.diag_raw && static_cast<int32_t>(ms - l.next_diag_ms) >= 0) {
@@ -985,12 +1190,33 @@ void publish_net_view() {
   xQueueOverwrite(q_net, &v);
 }
 
+// Up to 32 lines a pass, so a long dump doesn't hold up MQTT. store refills q_dump meanwhile.
+void service_dump() {
+  if (g_dump_to == DumpTo::None) return;
+  // The session that asked is gone: store stops, and the rest is thrown away.
+  if (g_dump_to == DumpTo::Net && !netcon::session_open()) g_dump_cancel = true;
+  static DumpLine d;
+  for (int i = 0; i < 32 && xQueueReceive(q_dump, &d, pdMS_TO_TICKS(5)) == pdTRUE; ++i) {
+    if (d.len == 0) {
+      g_dump_to = DumpTo::None;
+      return;
+    }
+    if (g_dump_cancel) continue;
+    if (g_dump_to == DumpTo::Net) {
+      netcon::on_dump(d.text, d.len);
+    } else {
+      serial_write(d.text, d.len);
+    }
+  }
+}
+
 void comms_task(void*) {
   // Not on the task watchdog: a TCP connect or DNS lookup may block for seconds, and that
   // must not reboot the controller. logic logs a stall instead.
   g_link.mqtt.onConnect(on_connect);
   g_link.mqtt.onDisconnect(on_disconnect);
   g_link.mqtt.onMessage(on_message);
+  g_link.mqtt.onPublish(on_publish_ack);
 
   char       buf[256];
   size_t     n           = 0;
@@ -1006,6 +1232,8 @@ void comms_task(void*) {
       serial_write(l.text, l.len);
       netcon::on_line(l.text, l.len);
     }
+
+    service_dump();
 
     while (Serial.available() > 0) {
       const int ch = Serial.read();
@@ -1047,15 +1275,97 @@ void comms_task(void*) {
 
 // --- store --------------------------------------------------------------------------------
 
+// The rings' only user, apart from begin() in start().
+storage::EspFlashRegion g_flash;
+storage::FlashLog       g_flashlog(g_flash);
+
+void store_status() {
+  const storage::FlashLog::Stats st = g_flashlog.stats();
+  char m[log::kMaxLine - 4];
+  snprintf(m, sizeof m, "storage=%s torn_at_boot=%d stack_free=%u", st.ok ? "ok" : "unusable",
+           st.torn, static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)));
+  reply(m);
+  snprintf(m, sizeof m, "events seq=%u-%u dropped=%u queue_dropped=%u flash_failures=%u",
+           static_cast<unsigned>(st.events_first), static_cast<unsigned>(st.events_next - 1),
+           static_cast<unsigned>(st.events_dropped), static_cast<unsigned>(g_event_dropped.load()),
+           static_cast<unsigned>(st.event_failures));
+  reply(m);
+  snprintf(m, sizeof m, "log seq=%u-%u dropped=%u queue_dropped=%u flash_failures=%u",
+           static_cast<unsigned>(st.log_first), static_cast<unsigned>(st.log_next - 1),
+           static_cast<unsigned>(st.log_dropped), static_cast<unsigned>(g_flog_dropped.load()),
+           static_cast<unsigned>(st.log_failures));
+  reply(m);
+}
+
+void store_drain(uint32_t ms) {
+  static storage::Event e;
+  while (xQueueReceive(q_event, &e, 0) == pdTRUE) g_flashlog.event(e, ms);
+  static LogLine              l;
+  static controller::Snapshot s;
+  xQueuePeek(q_state, &s, 0);
+  // Bounded, so a line logged on every flash write can't keep this going for ever.
+  for (int i = 0; i < 32 && xQueueReceive(q_flog, &l, 0) == pdTRUE; ++i) {
+    g_flashlog.line(l.text, l.len, s.unix_s, ms);
+  }
+}
+
 void store_task(void*) {
   watchdog_subscribe();
-  TickType_t last = xTaskGetTickCount();
+  TickType_t last     = xTaskGetTickCount();
+  uint32_t   next_cfg = 0;
+  bool       dump     = false;  // a dump is running, or its end marker is still to send
   for (;;) {
-    xSemaphoreTake(g_model, portMAX_DELAY);
-    g_cfg_store.service(millis());
-    xSemaphoreGive(g_model);
+    const uint32_t ms = millis();
+    store_drain(ms);
+
+    if (static_cast<int32_t>(ms - next_cfg) >= 0) {
+      next_cfg = ms + 1000;
+      xSemaphoreTake(g_model, portMAX_DELAY);
+      g_cfg_store.service(ms);
+      xSemaphoreGive(g_model);
+    }
+
+    StoreRequest rq;
+    while (xQueueReceive(q_store, &rq, 0) == pdTRUE) {
+      switch (rq.what) {
+        case StoreRequest::What::Outage: {
+          // comms queued its LinkDown before this request, and the drain above came before
+          // the receive; drain again for anything in between.
+          store_drain(ms);
+          static OutageReply          r;
+          static controller::Snapshot s;
+          xQueuePeek(q_state, &s, 0);
+          r.link_gen = rq.arg;
+          r.summary  = g_flashlog.outage(clock::Now{millis() / 1000, s.unix_s});
+          xQueueOverwrite(q_outage, &r);
+          break;
+        }
+        case StoreRequest::What::ShowEvents:
+        case StoreRequest::What::ShowLog:
+          g_flashlog.startDump(rq.what == StoreRequest::What::ShowEvents
+                                   ? storage::FlashLog::Which::Events
+                                   : storage::FlashLog::Which::Log,
+                               rq.arg);
+          dump = true;
+          break;
+        case StoreRequest::What::Status:
+          store_status();
+          break;
+      }
+    }
+
+    // As much of the dump as comms has room for; the queues above come first on every pass.
+    static DumpLine d;
+    if (g_dump_cancel) g_flashlog.cancelDump();
+    while (dump && uxQueueSpacesAvailable(q_dump) > 0) {
+      size_t n = 0;
+      dump     = g_flashlog.nextLine(d.text, sizeof d.text, &n);
+      d.len    = static_cast<uint8_t>(n);  // 0 marks the end
+      xQueueSend(q_dump, &d, 0);
+    }
+
     watchdog_feed();
-    vTaskDelayUntil(&last, pdMS_TO_TICKS(1000));
+    vTaskDelayUntil(&last, pdMS_TO_TICKS(dump ? 20 : 100));
   }
 }
 
@@ -1068,7 +1378,8 @@ void spawn(TaskFunction_t fn, const char* name, uint32_t stack, UBaseType_t prio
 }  // namespace
 
 void begin_log_queue() {
-  q_log = xQueueCreate(32, sizeof(LogLine));
+  q_log  = xQueueCreate(32, sizeof(LogLine));
+  q_flog = xQueueCreate(32, sizeof(LogLine));
   log::set_sink(queued_sink);
 }
 
@@ -1088,6 +1399,11 @@ void start(controller::BootReason reason, int64_t rtc_unix, const char* fw) {
   q_net    = xQueueCreate(1, sizeof(ui::NetView));
   q_mb     = xQueueCreate(1, sizeof(modbus::View));
   q_mbcmd  = xQueueCreate(2, sizeof(uint32_t));
+  q_event  = xQueueCreate(16, sizeof(storage::Event));
+  q_store  = xQueueCreate(4, sizeof(StoreRequest));
+  q_outage = xQueueCreate(1, sizeof(OutageReply));
+  q_dump   = xQueueCreate(8, sizeof(DumpLine));
+  q_rtc    = xQueueCreate(1, sizeof(int64_t));
 
   const interlock::Outputs off{false, false};
   xQueueOverwrite(q_out, &off);
@@ -1125,6 +1441,18 @@ void start(controller::BootReason reason, int64_t rtc_unix, const char* fw) {
   LOG_I("app", "slot=%s trial=%d", ota::running_label(), g_trial);
   LOG_I("app", "config %s schema=%u", storage::wire(rep.status),
         static_cast<unsigned>(rep.stored_schema));
+  if (!g_flash.begin() || !g_flashlog.begin()) {
+    LOG_E("app", "storage partition unusable: no event or log ring");
+  } else {
+    const auto st = g_flashlog.stats();
+    LOG_I("app", "storage ok events=%u-%u log=%u-%u torn=%d", static_cast<unsigned>(st.events_first),
+          static_cast<unsigned>(st.events_next - 1), static_cast<unsigned>(st.log_first),
+          static_cast<unsigned>(st.log_next - 1), st.torn);
+  }
+  // The Boot event goes first, so the alerts begin() raises follow it.
+  post_event(storage::make_event(storage::EventKind::Boot, g_clock.now(), "%s fw=%s",
+                                 controller::wire(reason), fw));
+  g_alerts.setObserver(&g_journal);
   g_ctl.begin(reason, rep, g_clock.now());
   if (AQUALINK_SIM) LOG_W("app", "SIMULATION BUILD: inputs simulated, relays held off");
 

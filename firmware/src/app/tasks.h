@@ -10,7 +10,8 @@
 //   ui     10 Hz  core 0  prio 3  Pages, buzzer and the confirm guard (FR-UI1 to FR-UI4).
 //   comms  20 Hz  core 1  prio 2  The log queue to USB serial, and the serial console.
 //                                 FW-07 adds MQTT.
-//   store   1 Hz  core 0  prio 1  Throttled config commits.
+//   store  10 Hz  core 0  prio 1  The event and log rings in flash (FW-11), and throttled
+//                                 config commits once a second.
 //
 // Data moves only through queues, so no task reads another's state:
 //   io    -> logic  DiFrame       mailbox (length 1, overwritten)
@@ -21,6 +22,9 @@
 //   ui    -> logic  panel action  queue. Only the ui task writes it: the only path to
 //                                 panelClear() (FR-UI3).
 //   comms -> logic  command       queue. No command kind clears a latch.
+//   any   -> store  Event, log line  queues. A full one drops and counts.
+//   comms -> store  StoreRequest; back come the outage summary and dump lines  queues
+//   logic -> io     unix seconds  mailbox, NTP's time for the RTC
 //   comms -> io     sim knob      queue, stamplc_sim build only
 // The controller and config are touched only under one mutex, held by logic for its tick
 // and by store for its commit. NVS access happens only under it.

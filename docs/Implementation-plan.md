@@ -738,7 +738,7 @@ pressure work, but both must finish before DP-02.
   library (PRD §16). The bench module was commissioned from 9600 to 115200 by
   `modbus commission`, and then read at 25 Hz with no errors; AI3 matches the DMM.
 
-#### [ ] FW-11 Storage, logging, and time
+#### [x] FW-11 Storage, logging, and time
 
 - **Depends on:** FW-06
 - **Covers:** FR-A2, FR-DX2, FR-DX5, §7.4, D12, D29
@@ -749,6 +749,19 @@ pressure work, but both must finish before DP-02.
   it's useful for DP-03's review.
 - **Done when:** a 30-minute broker outage produces a reconnect summary and no gap in the
   event ring, and the rings survive a reboot.
+- **Result (2026-12-11, `docs/bench/FW-11.md`):** pass. A 31-minute outage with a reboot in
+  it gave one summary in HA and an unbroken event ring. The parts:
+  - `storage/flash_ring`: CRC-checked records on raw flash, no filesystem. Tests cut the power
+    at every byte of a write across a sector change.
+  - `storage/flashlog`: 128 KB of events and 256 KB of log, leaving 1.5 MB for FW-17's
+    captures, with a wear budget for each ring.
+  - `storage/events` and `logic/journal`: the event record, and the outage summary worked out
+    from the ring. The journal only watches the alert registry and snapshots.
+  - The `store` task owns both rings. Console: `events show`, `log show`, `storage status`.
+  - `event/outage` is contract revision 9. An outage closes only when the broker acknowledges
+    the summary, so a link that drops again first is still covered.
+  - SNTP sets the wall clock hourly and the RTC with it.
+  - Losing WiFi now ends the MQTT connection at once, so the outage starts when it did.
 
 #### [ ] FW-12 Pressure integration and MQTT
 

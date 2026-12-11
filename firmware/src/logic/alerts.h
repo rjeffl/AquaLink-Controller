@@ -94,9 +94,21 @@ class AlertSink {
   virtual void restoreSafety(AlertId id, int64_t raised_unix_s, Now now) = 0;
 };
 
+// Told of each change to the list that the event ring keeps (FR-A2, FW-11). Folded raises
+// aren't reported. Called on the logic task, inside the registry call: it must not block or
+// call back into the registry.
+enum class AlertChange : uint8_t { Raised, Rose, Resolved, Acked, Cleared };
+class AlertObserver {
+ public:
+  virtual ~AlertObserver() = default;
+  virtual void onAlert(AlertChange change, const AlertRecord& rec, Now now) = 0;
+};
+
 class AlertRegistry : public AlertSink {
  public:
   AlertRegistry();
+
+  void setObserver(AlertObserver* o) { observer_ = o; }
 
   void raise(AlertId id, Severity sev, const char* reason, Now now) override;
   void resolve(AlertId id, Now now) override;
@@ -143,11 +155,15 @@ class AlertRegistry : public AlertSink {
   void        unlist(AlertId id);
   void        notify();
   void        changed() { ++change_seq_; }
+  void        observe(AlertChange c, const AlertRecord& r, Now now) {
+    if (observer_ != nullptr) observer_->onAlert(c, r, now);
+  }
 
   Slot     slots_[kAlertCount];
   bool     log_only_[kAlertCount];
   uint32_t notify_seq_ = 0;
   uint32_t change_seq_ = 0;
+  AlertObserver* observer_ = nullptr;
 };
 
 // Sort rank for the list (lower first). Exposed for tests.

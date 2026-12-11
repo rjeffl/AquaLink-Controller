@@ -56,3 +56,16 @@ image on trial. The image marks itself good once it reaches the broker. If it do
 within 10 minutes, or it resets before then, the last good image boots. An update ends in
 a reboot, so treat it as a maintenance event: in `manual` mode UV and the valve wait for
 a command afterwards.
+
+## Event and log rings (FW-11)
+
+Both are in the flash `storage` partition and survive reboots.
+
+```
+events show          # the last 50 events; `events show 200` or `events show all`
+log show             # the same for log lines, info level and above
+storage status       # sequence ranges, and anything dropped
+```
+
+Every event has a sequence number, so a jump in the numbers is a gap. `queue_dropped` counts
+events lost before they got one.

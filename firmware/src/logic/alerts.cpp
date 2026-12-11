@@ -133,6 +133,7 @@ void AlertRegistry::raise(AlertId id, Severity sev, const char* reason, Now now)
     if (!r.log_only) notify();
     LOG_W(kTag, "raise id=%s sev=%s log_only=%d reason=\"%s\"", wid, wire(sev), r.log_only,
           r.reason);
+    observe(AlertChange::Raised, r, now);
     return;
   }
 
@@ -149,18 +150,20 @@ void AlertRegistry::raise(AlertId id, Severity sev, const char* reason, Now now)
     r.acked    = false;
     if (!r.log_only) notify();
     LOG_W(kTag, "raise id=%s sev=alarm rise=1 count=%u reason=\"%s\"", wid, r.count, r.reason);
+    observe(AlertChange::Rose, r, now);
   } else {
     LOG_D(kTag, "fold id=%s count=%u", wid, r.count);
   }
   changed();
 }
 
-void AlertRegistry::resolve(AlertId id, Now /*now*/) {
+void AlertRegistry::resolve(AlertId id, Now now) {
   if (static_cast<size_t>(id) >= kAlertCount) return;
   Slot& s = slot(id);
   if (!s.listed || !s.rec.active) return;
   s.rec.active = false;
   LOG_I(kTag, "resolve id=%s", info(id).wire_id);
+  observe(AlertChange::Resolved, s.rec, now);
   if (s.rec.acked) {
     unlist(id);  // acked and no longer active: leaves the list (§5.2)
   } else {
@@ -168,14 +171,15 @@ void AlertRegistry::resolve(AlertId id, Now /*now*/) {
   }
 }
 
-void AlertRegistry::clearSafety(AlertId id, Now /*now*/) {
+void AlertRegistry::clearSafety(AlertId id, Now now) {
   if (static_cast<size_t>(id) >= kAlertCount || !is_safety(id)) return;
   if (!slot(id).listed) return;
   LOG_I(kTag, "clear id=%s src=panel", info(id).wire_id);
+  observe(AlertChange::Cleared, slot(id).rec, now);
   unlist(id);
 }
 
-AckResult AlertRegistry::ack(AlertId id, AckSource src, Now /*now*/) {
+AckResult AlertRegistry::ack(AlertId id, AckSource src, Now now) {
   if (static_cast<size_t>(id) >= kAlertCount) return AckResult::NotListed;
   Slot& s = slot(id);
   if (!s.listed) return AckResult::NotListed;
@@ -187,6 +191,7 @@ AckResult AlertRegistry::ack(AlertId id, AckSource src, Now /*now*/) {
   if (s.rec.acked) return AckResult::Ok;
   s.rec.acked = true;
   LOG_I(kTag, "ack id=%s src=%s", info(id).wire_id, src_name(src));
+  observe(AlertChange::Acked, s.rec, now);
   if (!s.rec.active) {
     unlist(id);
   } else {

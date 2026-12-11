@@ -121,6 +121,8 @@ constexpr Spec kSpecs[] = {
      nullptr},
     {"last_command", P::Sensor, "Last command", "event/command", VAL_TPL("result"), nullptr,
      nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, true, "event/command", nullptr},
+    {"last_outage", P::Sensor, "Last outage", "event/outage", VAL_TPL("duration_s"), "duration",
+     "s", nullptr, nullptr, nullptr, nullptr, nullptr, true, "event/outage", nullptr},
 };
 
 void add_options(JsonObject o, const char* csv) {

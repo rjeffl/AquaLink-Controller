@@ -4,6 +4,8 @@
 
 #include "clock/clock.h"
 
+#include <cstdio>
+
 namespace aqualink::clock {
 
 const char* wire(WallSource s) {
@@ -59,6 +61,28 @@ int64_t unix_from_utc(int year, int month, int day, int hour, int minute, int se
   const int64_t  doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
   const int64_t  days = era * 146097 + doe - 719468;
   return days * 86400 + hour * 3600 + minute * 60 + second;
+}
+
+bool iso8601(int64_t unix_s, char* out, size_t cap) {
+  if (cap > 0) out[0] = '\0';
+  if (unix_s <= 0 || cap < 21) return false;
+  // Howard Hinnant's civil_from_days.
+  int64_t       days = unix_s / 86400;
+  const int64_t sod  = unix_s % 86400;
+  days += 719468;
+  const int64_t  era = days / 146097;
+  const unsigned doe = static_cast<unsigned>(days - era * 146097);
+  const unsigned yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+  const int64_t  y   = static_cast<int64_t>(yoe) + era * 400;
+  const unsigned doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+  const unsigned mp  = (5 * doy + 2) / 153;
+  const unsigned d   = doy - (153 * mp + 2) / 5 + 1;
+  const unsigned m   = mp < 10 ? mp + 3 : mp - 9;
+  std::snprintf(out, cap, "%04lld-%02u-%02uT%02u:%02u:%02uZ",
+                static_cast<long long>(y + (m <= 2 ? 1 : 0)), m, d,
+                static_cast<unsigned>(sod / 3600), static_cast<unsigned>(sod % 3600 / 60),
+                static_cast<unsigned>(sod % 60));
+  return true;
 }
 
 }  // namespace aqualink::clock
