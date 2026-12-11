@@ -1,8 +1,8 @@
 # AquaLink — Water System Controller PRD
 
-**Version:** 0.18
+**Version:** 0.19
 **Date:** 2026-12-11
-**Supersedes:** v0.17 (2026-12-10). Earlier versions are in [`archive/`](./archive/) and git history
+**Supersedes:** v0.18 (2026-12-11). Earlier versions are in [`archive/`](./archive/) and git history
 **Status:** Draft for review
 **Review record:** [`archive/AquaLink-PRD-v0.2-review.md`](./archive/AquaLink-PRD-v0.2-review.md)
 **Hardware selection:** [`Hardware-selection-v0.4.md`](./Hardware-selection-v0.4.md),
@@ -12,6 +12,10 @@ below are not used in this document)
 **Implementation plan:** [`Implementation-plan.md`](./Implementation-plan.md)
 **MQTT and interface contract:** [`mqtt-contract.md`](./mqtt-contract.md)
 
+> **Changes from v0.18.** HA-04 builds the flow-based leak detectors, log-only, and FR-HA10
+> now defines them. It also corrects the reading of the 2026-11-10 night: those draws were
+> normal use, not a leaking toilet flapper.
+>
 > **Changes from v0.17.** FW-11 builds the flash rings. FR-A2 names what an event is and the
 > `event/outage` summary; FR-DX5 says which lines the log ring keeps. Both rings have a wear
 > budget. The `store` task runs at 10 Hz (§7.2), and NTP corrects the RTC (§7.4).
@@ -822,9 +826,28 @@ indicates precharge loss or a failing bladder, caught well before short cycling 
 **FR-HA10. Flow-based leak detection.** Continuous-flow alerting (default above 0.5 gpm for
 30 min), and quiet-window micro-leak detection above the zero-flow noise floor (FR-FL4).
 Droplet's own `high_leak` and `low_leak` alerts are kept as an independent second opinion,
-not replaced. Overnight data from 2026-11-10 to 11-11 shows isolated draws of about
-0.7–1.6 gal every one to two hours, which is the pattern a leaking toilet flapper refilling
-the tank produces. This is the first case for the quiet-window detector to classify.
+not replaced. All of it is log-only until FW-18.
+
+The continuous-flow run survives dips of up to 60 s. It ends when Droplet is lost or a
+message is more than 2 minutes late. The quiet window is 01:00 to 06:00, and gives one
+verdict each morning:
+
+| Verdict | Rule |
+|---|---|
+| `trickle` | The third-lowest of the ten half-hour averages is 0.005 gpm or more. Averaging over half an hour finds a steady leak of about 0.01 gpm (14 gal/day), well below the per-message deadband |
+| `cycling` | Five or more draws of 0.2 gal or more, with at least two thirds of the sizes and two thirds of the spacings within 25% of their medians. This is a leaking flapper refilling the tank |
+| `normal` | Neither |
+| `no_data` | Fewer than eight half hours have 20 minutes of data |
+
+A flapper that refills less than about once an hour doesn't give five draws in the window, so
+this detector misses it. One mixed with other night use may also be missed if it refills
+slowly.
+
+**First test case.** The night of 2026-11-10 to 11-11 has draws of about 0.8–2.1 gal at
+irregular intervals. Earlier versions of this document read that as a leaking flapper. It was
+normal use (confirmed 2026-12-11), and the detector returns `normal`. No real leak has been
+recorded, so the `trickle` and `cycling` rules are tested only against leaks added to
+recorded data.
 
 **FR-HA11. Consumption and pressure-sag trending.** Trend household consumption over time, and
 correlate draw against pressure sag to characterize the system curve at specific fixtures.

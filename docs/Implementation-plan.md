@@ -892,13 +892,14 @@ time after FW-04.
   actions. The hydrant toggle button for the phone app.
 - **Done when:** a service action resets the right counters and publishes to `cmd/service`.
 
-#### [ ] HA-04 Flow-based leak detection (log-only)
+#### [x] HA-04 Flow-based leak detection (log-only)
 
 - **Depends on:** HA-01
 - **Covers:** FR-HA10
 - **Work:** Continuous-flow and quiet-window micro-leak detectors, keeping Droplet's own leak
-  alerts. Log-only. Use the 2026-11-10 to 11-11 toilet-flapper pattern from recorder history
-  as the first test case. Droplet is already in HA, so this can start any time.
+  alerts. Log-only. Use the night of 2026-11-10 to 11-11 from recorder history as the
+  first test case; it was normal use, not the flapper leak first assumed (FR-HA10). Droplet
+  is already in HA, so this can start any time.
 - **Done when:** the detector classifies that historical night correctly.
 
 #### [ ] HA-05 Filter data logging and analytics platform
