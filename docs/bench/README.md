@@ -8,13 +8,13 @@ One file per bench task: `<task-id>.md`, such as `BN-03.md`. Tasks are defined i
 Update this section whenever the bench wiring or the image on it changes, so the next
 session starts from what's actually on the bench.
 
-**As of 2026-12-10, after FW-10 and the USB console fix:**
+**As of 2026-12-11, after FW-11:**
 
-- **Image:** `env:stamplc` from `main` after PR #16 (FW-10 and the USB console fix),
-  running from `ota_1` after an OTA test. USB
+- **Image:** `env:stamplc` from `fw-11-storage` at `f3d9f78`, running from `ota_0` after a
+  USB flash. USB
   at `/dev/cu.usbmodem1101`; WiFi at 192.168.2.162, TCP console on port 2323 (password set
-  in NVS, same as `secrets.h`). It's on the live HA broker as the real device, and HA has
-  no AquaLink automations yet.
+  in NVS, same as `secrets.h`). It's on the live HA broker as the real device, with
+  HA-01's package and alerts live.
 - **Mode:** `manual`, UV off, valve closed, no latches.
 - **Power:** 12 V on the DC terminal (12.22 V), Grove port A 5 V at the P1/P2 junction
   block (5.17 V). The AC module is fed through its 120 V breaker. The box powers down only
