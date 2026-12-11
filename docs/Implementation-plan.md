@@ -380,13 +380,15 @@ until Phase 1B.
 - **Depends on:** FW-06, IF-01
 - **Covers:** FR-A3, FR-A5, FR-HA1, FR-HA2, FR-M1 to FR-M3
 - **Work:** `comms/mqtt.cpp`, `discovery.cpp`, `commands.cpp` for the IF-01 Phase 1A
-  subset on espMqttClient 1.7.3 (contract §1.5), connecting as the `aqualink` broker user.
+  subset on espMqttClient 1.7.3 (contract §1.5), connecting as its own broker user (`aqualink_mqtt_user`, contract revision 8).
   LWT and availability, Discovery under one device, command validation that never
   partially applies, and home/away with the stale-means-home fallback. Built so later
   phases add topics without restructuring. The network never blocks `logic`.
 - **Done when:** native tests cover command validation and Discovery JSON, and on the bench
   the device appears in HA with the Phase 1A entities. Safety latches show as read-only.
-- **Result:** The native tests pass; the bench check in HA is still to do. The pure parts
+- **Result:** The native tests pass. Bench check in HA, done in HA-01 (2026-12-11): the
+  bench unit shows in HA as one device with all 29 Phase 1A entities, and the four latches
+  are binary sensors with no control. The pure parts
   are Arduino-free and tested in `test/test_comms`, with ArduinoJson 7.4.3:
   - `comms/commands`: §4.7 steps 1–5 for the 1A topics. A later-phase topic or action is
     `unknown_value`. No action can clear a latch.
@@ -615,7 +617,7 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
 - **Depends on:** IF-01; live data from FW-07
 - **Covers:** FR-HA1, FR-D6, FR-M3, §8.3, RISK-3 mitigation, G7
 - **Work:** Create `packages/mc_aqualink_package.yaml`. Publish home/away to `cmd/away`
-  (retained) from HA's existing presence source. Add the `aqualink` Mosquitto user and the
+  (retained) from HA's existing presence source. Add AquaLink's Mosquitto user and the
   contract §1.5 ACL. Dashboard for valve, UV and health.
   Notifications driven by the roll-up, with a distinct, prompt alert for a latched UV fault,
   since it means no water until someone visits the panel. Pump on/off from DI 4. List every
@@ -623,6 +625,30 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
   low-pressure alert, which returns in HA-02.
 - **Done when:** every Indigo alert other than low pressure has an HA equivalent, checked off
   in the PR.
+- **Result (2026-12-11, in progress: ACL not yet applied):** `mc-home-assistant` branch
+  `mc-aqualink-ha-01`. The package and the admin-only `MC AquaLink` dashboard
+  (`/mc-aqualink`) are live on the MC server. Notifications go to Jeff's iPhone.
+  - **Home/away:** no presence source works on the MC server (both `person` entities
+    report `unknown`), so away is a manual helper, `input_boolean.mc_away`, published
+    retained to `cmd/away` on change, every 10 minutes and at HA start.
+  - **Broker user:** AquaLink keeps the existing login `aqualink_mqtt_user`; contract
+    revision 8 records it. HA's own users keep `readwrite #`, which the Mosquitto app
+    requires.
+  - **ACL:** drafted in `mc-home-assistant/share/mosquitto/`. It needs `/share` mounted, a
+    backup and an app restart, so it's a separate step.
+  - **Indigo alerts** for this subsystem, from the 2026-05 Indigo database, all emails:
+
+    | Indigo trigger | HA automation |
+    |---|---|
+    | Well Pump Max Cycle Alert (on over 5 min) | `aqualink_pump_long_run` |
+    | UV Controller Alarm Active Notify | `aqualink_latched_fault` (critical push), plus the health roll-up |
+    | UV Controller Power Off | `aqualink_uv_power_off` |
+    | Water Main Valve Open Notify | `aqualink_valve_open_closed` |
+    | Water Main Valve Closed Notify | `aqualink_valve_open_closed`, with the close reason |
+    | Low Water Pressure Notify | HA-02 |
+
+    New, with no Indigo equivalent: `aqualink_health` (FR-D6 roll-up) and
+    `aqualink_offline` (unavailable for 5 minutes).
 
 ### Site
 

@@ -4,9 +4,16 @@
 **Implements:** [PRD v0.7](./AquaLink-PRD.md) §8.1, §8.2, FR-M1 to FR-M4, FR-D6, FR-D7
 **Consumers:** FW-04 (alert registry), FW-03 (interlock, through the alert interface),
 FW-07 and later comms tasks, HA-01 and later HA tasks
-**Status:** Accepted, revision 7 (2026-12-10). Later changes are numbered revisions with a
+**Status:** Accepted, revision 8 (2026-12-11). Later changes are numbered revisions with a
 note here.
 
+> **Revision 8.** From HA-01 (broker access, §1.5):
+> - **The broker user is `aqualink_mqtt_user`**, the login that already existed on the
+>   Mosquitto app, not `aqualink`. The client ID stays `device_id`.
+> - **HA's user can't be narrowed.** The Mosquitto app requires its internal `homeassistant`
+>   and `addons` users to have `readwrite #`, so the ACL's HA row grants that. The ACL still
+>   keeps AquaLink from publishing a command and every other client off `aqualink/#`.
+>
 > **Revision 7.** From FW-10: `diag/raw` (§3.10) defines its fields. `sample_age_ms` is
 > the age of the stalest new sample on AI1–AI3, `modbus_errors` counts failed reads since
 > boot, and numbers are `null` before the first good read.
@@ -146,8 +153,8 @@ Firmware publishes no volume. Gallon totals (`water`, `total_increasing`) are HA
 - **Broker:** the Mosquitto add-on on HA (`mc-home-assistant`), port 1883, plain TCP on the
   LAN. No TLS: the broker and the controller share a trusted LAN, and TLS would cost about
   40 KB of heap and certificate handling on the device.
-- **Credentials:** AquaLink connects as its own broker user, `aqualink`, never as HA's user
-  or a shared one. The user name and password live in NVS and are set from the panel or
+- **Credentials:** AquaLink connects as its own broker user, `aqualink_mqtt_user`, never as
+  HA's user or a shared one. The user name and password live in NVS and are set from the panel or
   IF-02's local access path, never over MQTT. `state/config` never shows them.
 - **Client ID** is `device_id`. The session is clean: firmware resubscribes on every
   connect, and the retained `cmd/away` and `homeassistant/status` arrive again.
@@ -155,13 +162,14 @@ Firmware publishes no volume. Gallon totals (`water`, `total_increasing`) are HA
 
   | User | Read | Write |
   |---|---|---|
-  | `aqualink` | `aqualink/<device_id>/cmd/#`, `homeassistant/status`, `droplet-<id>/#` | `aqualink/<device_id>/#` except `cmd/#`, `homeassistant/device/<device_id>/config` |
-  | HA's MQTT user | `aqualink/#`, `homeassistant/#` | `aqualink/+/cmd/#`, `homeassistant/status` |
+  | `aqualink_mqtt_user` | `aqualink/<device_id>/cmd/#`, `homeassistant/status`, `droplet-<id>/#` | `aqualink/<device_id>/#` except `cmd/#`, `homeassistant/device/<device_id>/config` |
+  | `homeassistant`, `addons` (HA and its apps) | `#` | `#` |
 
   With this ACL, a compromised or misbehaving AquaLink can't publish a command, and no
-  other broker client can command AquaLink. Mosquitto's ACL and user files are HA-side
-  work (HA-01). The other users on the broker keep their current access, plus a deny on
-  `aqualink/#`.
+  client other than HA and its apps can command AquaLink. HA's users keep `readwrite #`
+  because the Mosquitto app requires it. The ACL lives in `mc-home-assistant`
+  (`share/mosquitto/`), deployed to the app's `/share/mosquitto/` folder (HA-01). The other
+  users on the broker keep their current access, plus a deny on `aqualink/#`.
 
 ---
 
