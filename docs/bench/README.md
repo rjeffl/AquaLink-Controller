@@ -8,7 +8,7 @@ One file per bench task: `<task-id>.md`, such as `BN-03.md`. Tasks are defined i
 Update this section whenever the bench wiring or the image on it changes, so the next
 session starts from what's actually on the bench.
 
-**As of 2026-12-11, after FW-11:**
+**As of 2026-12-17, after BN-06 steps 4 and 6 and BN-07's first reading:**
 
 - **Image:** `env:stamplc` from `fw-11-storage` at `f3d9f78`, running from `ota_0` after a
   USB flash. USB
@@ -16,8 +16,8 @@ session starts from what's actually on the bench.
   in NVS, same as `secrets.h`). It's on the live HA broker as the real device, with
   HA-01's package and alerts live.
 - **Mode:** `manual`, UV off, valve closed, no latches.
-- **Power:** 12 V on the DC terminal (12.22 V), Grove port A 5 V at the P1/P2 junction
-  block (5.17 V). The AC module is fed through its 120 V breaker. The box powers down only
+- **Power:** 12 V on the DC terminal (12.22 V on 2026-12-11), Grove port A 5 V at the DIN
+  junction block: 5.01 V on the 12 V supply alone, 5.17 V with USB connected (BN-06). The AC module is fed through its 120 V breaker. The box powers down only
   as a whole, because the AC module can't be unplugged.
 - **Inputs:** DI 5 (valve branch) on fused 12 V. DI 3 on the wiper of a 10 kΩ pot across
   the Grove 5 V (BN-03; top stop 4.56 V, DI 3 on). With DI 3 on, the controller reports
@@ -29,8 +29,13 @@ session starts from what's actually on the bench.
 - **Outputs:** K1's COM fed from K4's NO, nothing on K1's NO (no dummy valve load yet, see
   BN-04), nothing on the AC relay's L out.
 - **Waveshare:** on PWR-485, commissioned (FW-10): 115200 8N1, address 1, AI1–AI4 at
-  0–10 V, firmware V2.10. Only AI3 is wired, to the Grove 5 V; it reads about 5.15 V.
-- **Not fitted:** the Waveshare's transducers (BN-06), the CT (BN-07), an SD card (D29).
+  0–10 V, firmware V2.10. AI1: the spare MIPAN, powered from the Grove 5 V, at atmospheric
+  pressure (reads about 455 mV). AI3: the Grove 5 V (about 4.99 V). AI4: the CCT40-203 on its
+  20 A range, around the hot of a heater circuit in the junction box, with a clamp meter on
+  the same wire. One pass only; looping it twice needs the junction box rewired.
+- **Not fitted:** the second transducer (AI2), an SD card (D29).
+- **Bench tool:** `firmware/scripts/mbpoll.py <seconds> <interval> <out.csv>` logs AI1–AI4
+  over the TCP console.
 
 **Bring-up tool:** `pio run -e stamplc_bringup -t upload --upload-port <port>`, then a
 serial monitor at 115200 and `help`. It switches every relay with no interlock, so flash
