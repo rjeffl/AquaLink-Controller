@@ -592,11 +592,14 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
 
 #### [ ] BN-04 Valve branch with a dummy load
 
-- **Depends on:** BN-01, DP-01 (measured valve current)
+- **Depends on:** BN-01, DP-01 (measured valve current), the valve supply (D31)
 - **Covers:** RISK-12, RISK-13, FR-V8
-- **Work:** Load the valve branch with a resistive dummy sized to the valve's measured
-  running and inrush current. Watch VIN on the INA226 during switching. Short the branch and
-  confirm the 750 mA fuse opens without resetting the controller, and that DI 5 drops.
+- **Work:** Revised 2026-12-17 for D31 (PRD 0.20). Feed the valve branch from the separate
+  12 V valve supply, its 0 V on EXCON_COM. Load it with a resistive dummy sized to the
+  valve's measured travel current (0.692 A, about 17 Ω) and its held-open current. Watch VIN
+  on the INA226 during switching; there should be no dip. Short the branch and confirm the
+  1 A slow-blow fuse opens, or the supply's overload trips, without resetting the
+  controller, and that DI 5 drops.
 - **Done when:** the fuse value is confirmed or changed, and no brownout is seen.
 
 #### [ ] BN-05 Phase 1A soak and fault injection
@@ -671,6 +674,11 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
   tools and no firmware.
 - **Done when:** the valve current is recorded for BN-04, and the rollback has been read
   through at the panel against the real wiring.
+- **Progress (2026-12-17, `docs/commissioning/DP-01.md`):** valve current 0.692 A maximum
+  over 250 ms during an open; the start-up peak wasn't resolved. That's 94 % of the AC
+  module with the other loads, so PRD 0.20 proposes a separate valve supply (D31) and a
+  1 A fuse. Still to do: held-open current, as-is record, H800, Indigo list, enclosure
+  location, rollback.
 
 #### [ ] DP-02 Phase 1A cutover
 
@@ -682,7 +690,8 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
      panel in the freed space.
   2. Move the Viqua's AC feed to the AC module relay.
   3. Rewire the valve's 12 V to the fused branch in the reversed order (FR-UV2), and retire
-     the old 12 V valve supply. Land DI 1, DI 2 and DI 5.
+     the old 12 V valve supply. The branch now runs from the DIN-rail valve supply in the
+     enclosure, on a UPS outlet (D31). Land DI 1, DI 2 and DI 5.
   4. Land the Hawkeye H800 on DI 4, fed from the valve branch.
   5. Check whether the MIPAN cases are tied to their ground pins (Q10), then land P1 and P2
      on the Waveshare and the Grove 5 V breakout, wired as BN-06 proved on the bench.
