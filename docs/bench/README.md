@@ -17,7 +17,7 @@ session starts from what's actually on the bench.
   HA-01's package and alerts live.
 - **Mode:** `manual`, UV off, valve closed, no latches.
 - **Power:** 12 V on the DC terminal (12.22 V on 2026-12-11), Grove port A 5 V at the DIN
-  junction block (5.01 V on 2026-12-17, down from 5.17 V; see BN-06). The AC module is fed through its 120 V breaker. The box powers down only
+  junction block: 5.01 V on the 12 V supply alone, 5.17 V with USB connected (BN-06). The AC module is fed through its 120 V breaker. The box powers down only
   as a whole, because the AC module can't be unplugged.
 - **Inputs:** DI 5 (valve branch) on fused 12 V. DI 3 on the wiper of a 10 kΩ pot across
   the Grove 5 V (BN-03; top stop 4.56 V, DI 3 on). With DI 3 on, the controller reports
