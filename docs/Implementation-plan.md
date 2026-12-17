@@ -887,6 +887,10 @@ time after FW-04.
 - **Work:** Pass a known current through the CT using a resistive load such as a heater. Read
   the output open-circuit, then landed on AI4.
 - **Done when:** the difference is recorded, and the op-amp buffer is ruled out or added.
+- **Progress (2026-12-17, `docs/bench/BN-07.md`):** at about 7.5 A, landing AI4 drops the
+  CT output 3.7 % (3.27 V to 3.15 V), so RISK-10 is confirmed. The CT also reads 13 % low
+  unloaded. Still to run: a second current level (two turns through the CT), which decides
+  between the op-amp follower and a firmware gain correction.
 
 #### [ ] HA-03 Service counters and hydrant toggle
 
