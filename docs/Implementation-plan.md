@@ -787,6 +787,10 @@ pressure work, but both must finish before DP-02.
 - **Done when:** the FR-P1 poll rate is fixed from measured data, the FR-C3 table depth is
   decided, and D22 is confirmed or revised. **This gates DP-02**, because the installed
   transducers are rewired there.
+- **Progress (2026-12-17, `docs/bench/BN-06.md`):** steps 4 and 6 pass with the spare MIPAN
+  at 0 psi. Ratio noise is 0.105 psi peak-to-peak over 10 minutes, so D22 stands (no filter or
+  regulator), and AI1 doesn't load the MIPAN. Steps 1–3 wait on a precision voltage source,
+  and the gauge check on a hand pump.
 
 #### [ ] DP-04 Pressure bring-up in place
 
