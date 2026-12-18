@@ -601,6 +601,12 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
   1 A slow-blow fuse opens, or the supply's overload trips, without resetting the
   controller, and that DI 5 drops.
 - **Done when:** the fuse value is confirmed or changed, and no brownout is seen.
+- **Deferred (2026-12-18):** the external supply is in place with a fast-blow fuse. Still needed:
+  1 A slow-blow fuses (on order; the short test uses some up), an SPDT toggle for the Viqua
+  contact (COM on the fused 12 V, NC to DI 2, NO to K1 COM), and the dummy load: 27 Ω and 47 Ω,
+  25 W each, in parallel for travel (0.70 A) and 27 Ω alone for held open (0.44 A), or two
+  12 V, 5 W bulbs. Run it with USB unplugged, because USB can hide a brownout, and watch the
+  DC terminal with a DMM on min/max, because `env:stamplc` doesn't report VIN yet.
 
 #### [ ] BN-05 Phase 1A soak and fault injection
 
