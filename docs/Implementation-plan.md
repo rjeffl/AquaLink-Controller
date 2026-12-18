@@ -592,10 +592,10 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
 
 #### [ ] BN-04 Valve branch with a dummy load
 
-- **Depends on:** BN-01, DP-01 (measured valve current), the valve supply (D31)
+- **Depends on:** BN-01, DP-01 (measured valve current), 1 A slow-blow fuses
 - **Covers:** RISK-12, RISK-13, FR-V8
 - **Work:** Revised 2026-12-17 for D31 (PRD 0.20). Feed the valve branch from the separate
-  12 V valve supply, its 0 V on EXCON_COM. Load it with a resistive dummy sized to the
+  12 V, 2 A valve supply (the existing wall supply, or one like it), its 0 V on EXCON_COM. Load it with a resistive dummy sized to the
   valve's measured travel current (0.692 A, about 17 Ω) and its held-open current. Watch VIN
   on the INA226 during switching; there should be no dip. Short the branch and confirm the
   1 A slow-blow fuse opens, or the supply's overload trips, without resetting the
@@ -676,8 +676,8 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
   through at the panel against the real wiring.
 - **Progress (2026-12-17, `docs/commissioning/DP-01.md`):** valve current 0.692 A maximum
   over 250 ms during an open; the start-up peak wasn't resolved. That's 94 % of the AC
-  module with the other loads, so PRD 0.20 proposes a separate valve supply (D31) and a
-  1 A fuse. Still to do: held-open current, as-is record, H800, Indigo list, enclosure
+  module with the other loads, so PRD 0.20 keeps the valve on its existing UPS-fed 12 V,
+  2 A supply (D31), with a 1 A slow-blow fuse. Still to do: held-open current, as-is record, H800, Indigo list, enclosure
   location, rollback.
 
 #### [ ] DP-02 Phase 1A cutover
@@ -689,9 +689,10 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
   1. Remove the Zen17, the Z-Wave switch, the Mimo2+, and the Mimo2+'s 5 V supply. Mount the
      panel in the freed space.
   2. Move the Viqua's AC feed to the AC module relay.
-  3. Rewire the valve's 12 V to the fused branch in the reversed order (FR-UV2), and retire
-     the old 12 V valve supply. The branch now runs from the DIN-rail valve supply in the
-     enclosure, on a UPS outlet (D31). Land DI 1, DI 2 and DI 5.
+  3. Bring the existing 12 V, 2 A valve supply (on the UPS) into the enclosure through a
+     gland onto screw terminals, its 0 V to EXCON_COM, and retain its plug (D31). Rewire the
+     valve's 12 V to the 1 A fused branch in the reversed order (FR-UV2). Land DI 1, DI 2
+     and DI 5. Record the supply's unloaded voltage.
   4. Land the Hawkeye H800 on DI 4, fed from the valve branch.
   5. Check whether the MIPAN cases are tied to their ground pins (Q10), then land P1 and P2
      on the Waveshare and the Grove 5 V breakout, wired as BN-06 proved on the bench.

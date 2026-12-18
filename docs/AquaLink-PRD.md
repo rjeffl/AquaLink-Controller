@@ -15,11 +15,13 @@ below are not used in this document)
 > **Changes from v0.19.** DP-01 measured the valve at 0.692 A during a normal open (a 250 ms
 > maximum; the start-up peak is higher). With the rest of the controller at about 0.25 A,
 > that's 94 % of the AC module's 1 A, so the valve's inrush could brown out the controller
-> (RISK-12). **Proposed (D31, superseding D21):** the valve branch gets its own UPS-fed 12 V
-> supply, still in series through Viqua COM → NO → Relay 1 (FR-UV2), with its 0 V joined to
-> the controller's at EXCON_COM. The branch fuse goes to 1 A slow-blow. Q4 is answered for
-> fuse sizing; RISK-12 retires when D31 closes. §6.5, FR-V8, FR-DI1, §4.1, §6.1 and §13
-> follow.
+> (RISK-12). **D31 (closed, superseding D21):** the valve branch stays on the existing 12 V,
+> 2 A wall supply, which is already on the UPS. The enclosure is built and has no room for a
+> DIN supply. The feed still runs in series through Viqua COM → NO → Relay 1 (FR-UV2), and
+> the supply's 0 V joins the controller's at EXCON_COM. The branch fuse is 1 A slow-blow,
+> half the supply's limit, so a fault opens the fuse instead of holding the supply in
+> current limit. Q4 is answered for fuse sizing; RISK-12 retires after BN-04. §6.5, FR-V8,
+> FR-DI1, §4.1, §6.1 and §13 follow.
 >
 > **Changes from v0.18.** HA-04 builds the flow-based leak detectors, log-only, and FR-HA10
 > now defines them. It also corrects the reading of the 2026-11-10 night: those draws were
@@ -231,7 +233,7 @@ low-pressure cutoff that latches out and requires manual reset.
 | P2 | Honeywell MIPAN2XX100PSAAX, post-filter / pre-UV, same |
 | Transducer supply | Dedicated 5 V supply. **Retired in v0.4**: the transducers move to the StamPLC's 5 V (§6.5) |
 | Valve | U.S. Solid MSV00039, 12 V open / 0 V closed, ~5 W |
-| Valve supply | Existing 12 V supply. **Retired in v0.4**: the valve moved to a fused branch of the controller 12 V (D21). **v0.20 proposes a separate UPS-fed 12 V supply again** (D31, §6.5), still through the Viqua contact |
+| Valve supply | Existing 12 V supply. **Retired in v0.4**: the valve moved to a fused branch of the controller 12 V (D21). **v0.20 keeps it** (D31, §6.5): the existing 12 V, 2 A wall supply, on the UPS, still feeds the valve through the Viqua contact |
 | Flow | **Droplet (installed).** Clamp-on ultrasonic on the 13" vertical PEX span. MQTT device `droplet-49B0`. Pipe detection and a 1-gal flow calibration were run around 2026-11-10 |
 | UPS | Liebert PST5, 350 VA, on a generator-backed circuit |
 | Generator | Whole-home standby; starts, warms, and transfers critical circuits in 15–30 s |
@@ -1029,7 +1031,7 @@ own 12 V supply (D31), and mains sense, which must stay off the UPS (FR-PW1).
 | Domain | Source | Loads |
 |---|---|---|
 | Controller 12 V | StamPLC AC module, 12 V / 1 A (12 W), fed from a **UPS outlet** | StamPLC, Waveshare (from the DC power terminal), relay coils |
-| Valve branch | **Valve 12 V supply** (DIN rail, 12 V, about 2 A), fed from a **UPS outlet**, through a 1 A slow-blow fuse | Viqua COM → NO → Relay 1 → valve; legacy pump switch (DI 4); DI wetting current for DI 1, DI 2, DI 4 and DI 5, which sense it |
+| Valve branch | **Valve 12 V supply**: the existing 12 V, 2 A wall supply, on a **UPS outlet**, through a 1 A slow-blow fuse | Viqua COM → NO → Relay 1 → valve; legacy pump switch (DI 4); DI wetting current for DI 1, DI 2, DI 4 and DI 5, which sense it |
 | Transducer 5 V | StamPLC Grove 5 V, unfiltered (D22) | P1, P2; AI3 measures it |
 | Mains sense | 5 V USB or 12 V adapter on the generator-backed, **non-UPS** receptacle beside the UPS | DI 3 only |
 
@@ -1058,8 +1060,9 @@ controller about 9 W, which covers a 12 → 24 V wetting boost if FR-DI2 calls f
 
 **Valve supply budget.** The valve draws 0.692 A at most over a 250 ms window during an open
 (DP-01) and about 0.42 A held open (rated ~5 W), plus about 10 mA for the DI wetting current
-and the legacy pump switch. A 2 A supply gives about 3× margin over the travel current and
-headroom for the unmeasured start-up peak.
+and the legacy pump switch. The 2 A supply gives about 3× margin over the travel current
+and headroom for the unmeasured start-up peak. It ran the valve, the Mimo2+ and the Zen17
+together for years; after cutover it carries the valve branch only.
 
 **12 V rules.**
 
@@ -1069,12 +1072,15 @@ headroom for the unmeasured start-up peak.
   EXCON_COM; neither + ever touches VIN.
 - **The valve has its own supply (D31).** DP-01 measured 0.692 A during an open, which with
   the controller's own 0.25 A is 94 % of the AC module's 1 A before the start-up peak
-  (RISK-12). The valve supply is a DIN-rail 12 V unit of about 2 A in the enclosure, fed
-  from a UPS outlet. On a separate outlet a mains outage would drop the branch and latch
-  FR-V8.
+  (RISK-12). The valve supply is the existing 12 V, 2 A wall supply, already on the UPS;
+  the enclosure has no room for a DIN supply. Off the UPS, a mains outage would drop the
+  branch and latch FR-V8. Its cable enters through a gland and lands on screw terminals,
+  and its plug is retained so it can't work loose, which would also latch FR-V8.
 - **Fuse the valve branch:** 1 A slow-blow, which keeps the 0.692 A travel current at 69 %
-  of rating. A short in the field wiring opens the fuse, or trips the supply's overload
-  protection, and DI 5 reports it either way (FR-V8). The controller isn't affected. The
+  of rating and rides through the start-up peak. It's half the supply's 2 A, so a short or
+  a partial fault in the field wiring opens the fuse. A fuse at the supply's limit wouldn't:
+  the supply would sit in current limit, possibly at a voltage DI 5 still reads as live.
+  DI 5 reports a blown fuse (FR-V8). The controller isn't affected. The
   legacy pump switch on DI 4 is on the same branch, so a lost branch also drops DI 4.
 - **Watch VIN on the INA226 during valve travel** at commissioning anyway. With D31 there
   should be no dip.
@@ -1462,7 +1468,7 @@ Prices are indicative only. Items marked **verify** have open selection criteria
 | DIN terminal blocks, assorted | All field terminations | Sized per §6.5 |
 | DIN rail + enclosure | Panel | Adjacent to existing Viqua/valve wiring |
 | RS485 termination resistors | Bus integrity | 120 Ω at physical ends |
-| Valve-branch fuse holder and fuses | Valve branch (§6.5) | DIN, 1 A slow-blow (D31); 750 mA in hand |
+| Valve-branch fuse holder and fuses | Valve branch (§6.5) | DIN, 1 A slow-blow (D31); 750 mA in hand, 1 A to order |
 | Grove-to-screw-terminal adapter | Transducer 5 V (§6.5) | Power pins only |
 | PWR-485 3.96 mm female screw-terminal adapter | RS485 A/B (§6.3) | On order; single-pin crimps until it arrives |
 | *(Fallback)* RC filter parts | Transducer 5 V | 10 Ω, 100 µF, 100 nF. Only if bench step 6 calls for it |
@@ -1491,19 +1497,17 @@ Prices are indicative only. Items marked **verify** have open selection criteria
 | Item | Purpose | Notes |
 |---|---|---|
 | 5 V USB or 12 V DC adapter | Mains-present sense on DI 3 | Generator-backed, **non-UPS** receptacle beside the UPS. 5 V passes FR-DI2 (BN-03) |
-| DIN-rail 12 V supply, about 2 A (for example Mean Well HDR-30-12) | Valve branch (D31) | Fed from a UPS outlet; 0 V to EXCON_COM. To order |
 
 ### 13.5 Retained from existing system
 
 Honeywell MIPAN2XX100PSAAX ×2; U.S. Solid
-MSV00039 valve; Viqua D4+; Liebert PST5 UPS; Square D 9013FSG2M4; Amtrol WX-202; Droplet.
+MSV00039 valve; 12 V, 2 A valve wall supply, on the UPS (D31); Viqua D4+; Liebert PST5 UPS; Square D 9013FSG2M4; Amtrol WX-202; Droplet.
 
 ### 13.6 Removed
 
 Zooz Zen17 and Z-Wave switch (repurposed elsewhere); Mimo2+ ADC role; pump current switch
 (retained on DI 4 through commissioning, then freed); 24 V supply for the analog module (the
-Waveshare runs on 12 V); the dedicated 5 V transducer supply (D22); the existing 12 V valve
-supply, replaced by the DIN-rail valve supply in the enclosure (D31).
+Waveshare runs on 12 V); the dedicated 5 V transducer supply (D22).
 
 ---
 
@@ -1531,7 +1535,7 @@ supply, replaced by the DIN-rail valve supply in the enclosure (D31).
 | D18 | Firmware baseline | **Closed 2026-11-14** — copy GateLink's board layer; no dependency on LoRa-RAN |
 | D19 | Home/away master | **Closed 2026-11-14** — HA; Indigo retired |
 | D20 | Droplet access | **Closed 2026-11-14** — firmware subscribes to Droplet's MQTT topics directly |
-| D21 | Valve power | **Superseded by D31** (if accepted) — was: fused branch of the AC module's 12 V; valve-branch sense on DI 5. Fuse set at 750 mA slow-blow 2026-12-06 |
+| D21 | Valve power | **Superseded by D31** — was: fused branch of the AC module's 12 V; valve-branch sense on DI 5. Fuse set at 750 mA slow-blow 2026-12-06 |
 | D22 | Transducer power | **Revised 2026-12-06** — StamPLC Grove 5 V, unfiltered; RC filter, then a linear regulator from 12 V, only if bench step 6 calls for them |
 | D23 | Pump current transducer | **Closed 2026-12-04** — Dwyer CCT40-203, 0–10 V, self-powered, 20 A range; not 4–20 mA |
 | D24 | MIPAN input range | **Closed 2026-12-04** — Waveshare (B) 0–10 V; resolution isn't limiting (§6.2) |
@@ -1541,7 +1545,7 @@ supply, replaced by the DIN-rail valve supply in the enclosure (D31).
 | D28 | Cutover order | **Closed 2026-12-06** — valve, UV and pump switch first (Phase 1A), removing the Zen17, Z-Wave switch and Mimo2+ together; pressure firmware second (Phase 1B), with no low-pressure alert in between. Installed sensors and valve stay in place; a spare MIPAN serves the bench |
 | D29 | microSD card | **Closed 2026-12-07** — none. A sealed-in card adds FAT corruption on power loss, SPI sharing with the LCD and a failure nobody can service, for data the flash partition and HA already hold |
 | D30 | MQTT client and broker access | **Closed 2026-12-07** — espMqttClient 1.7.3 (QoS 1); own Mosquitto user, port 1883, no TLS; broker ACL so only HA's user publishes `cmd/*` (contract §1.5) |
-| D31 | Valve power | **Proposed 2026-12-17** — the valve branch runs from its own DIN-rail 12 V supply (about 2 A) on a UPS outlet, through a 1 A slow-blow fuse, then Viqua COM → NO → Relay 1 (FR-UV2); its 0 V joins the controller's at EXCON_COM; DI 5 senses it. Reason: DP-01's 0.692 A puts the shared AC module at 94 % before the start-up peak (RISK-12) |
+| D31 | Valve power | **Closed 2026-12-17** — the valve branch runs from the existing 12 V, 2 A wall supply, on the UPS (the built enclosure has no room for a DIN supply), through a 1 A slow-blow fuse, then Viqua COM → NO → Relay 1 (FR-UV2); its 0 V joins the controller's at EXCON_COM; DI 5 senses it. Reason: DP-01's 0.692 A puts the shared AC module at 94 % before the start-up peak (RISK-12) |
 
 ---
 
@@ -1560,7 +1564,7 @@ supply, replaced by the DIN-rail valve supply in the enclosure (D31).
 | RISK-9 | ~~The AC module occupies the bus header GPIO.EXT needs~~ | **Retired 2026-12-09 (BN-01):** the AC module passes GPIO.EXT through. The 120 V breaker blocks it in the panel layout instead (§6.4) |
 | RISK-10 | The Waveshare's 0–10 V input loads the CCT40-203's output below its 100 kΩ minimum | Bench step 5; op-amp follower on AI4 |
 | RISK-11 | Ripple on the Grove 5 V degrades pressure readings | FR-P2 ratio and FR-P5 averaging; bench step 6 with the Waveshare; RC filter, then linear regulator, as fallbacks |
-| RISK-12 | Valve inrush on the shared 12 V browns out the controller | **Measured 2026-12-17 (DP-01):** 0.692 A over 250 ms, 94 % of the AC module with the other loads. Separate valve supply (D31) removes it; retire when D31 closes and BN-04 shows no VIN dip |
+| RISK-12 | Valve inrush on the shared 12 V browns out the controller | **Measured 2026-12-17 (DP-01):** 0.692 A over 250 ms, 94 % of the AC module with the other loads. The separate valve supply (D31) removes it; retire when BN-04 shows no VIN dip |
 | RISK-13 | A short on the unfused Waveshare feed trips the AC module and resets the controller | Watertight enclosure; internal wiring strapped down; power connections checked for shorts before first live power; the valve closes on power loss (R-LEGACY-2) |
 | RISK-14 | The temporary single-pin RS485 connectors work loose | Crimped pins with strain relief; FR-P1 freshness detection flags it as all channels stale at once; replace with the 3.96 mm adapter |
 
