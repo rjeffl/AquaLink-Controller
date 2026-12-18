@@ -1,8 +1,8 @@
 # AquaLink — Water System Controller PRD
 
-**Version:** 0.20
-**Date:** 2026-12-17
-**Supersedes:** v0.19 (2026-12-11). Earlier versions are in [`archive/`](./archive/) and git history
+**Version:** 0.21
+**Date:** 2026-12-18
+**Supersedes:** v0.20 (2026-12-17). Earlier versions are in [`archive/`](./archive/) and git history
 **Status:** Draft for review
 **Review record:** [`archive/AquaLink-PRD-v0.2-review.md`](./archive/AquaLink-PRD-v0.2-review.md)
 **Hardware selection:** [`Hardware-selection-v0.4.md`](./Hardware-selection-v0.4.md),
@@ -12,6 +12,14 @@ below are not used in this document)
 **Implementation plan:** [`Implementation-plan.md`](./Implementation-plan.md)
 **MQTT and interface contract:** [`mqtt-contract.md`](./mqtt-contract.md)
 
+> **Changes from v0.20.** BN-06 passes and retires RISK-1 and RISK-11. Every Waveshare channel
+> refreshes at 25 Hz, so FR-P1 polls at 25 Hz. Two-point calibration is enough (FR-C3), and
+> the unfiltered Grove 5 V stays (D22). BN-07 finds that AI4 costs the CT a
+> fixed 3.4–3.5 % of its output, so firmware corrects it with a configurable gain (FR-WP1)
+> and there's no op-amp follower. That retires RISK-10 and answers Q3.
+> The Waveshare is now powered from PWR-485's 12 V pin on the proper 3.96 mm connector (D25
+> revised), which retires RISK-14.
+>
 > **Changes from v0.19.** DP-01 measured the valve at 0.692 A during a normal open (a 250 ms
 > maximum; the start-up peak is higher). With the rest of the controller at about 0.25 A,
 > that's 94 % of the AC module's 1 A, so the valve's inrush could brown out the controller
@@ -301,7 +309,7 @@ projects.
   │                                                                 │
   │  StamPLC AC module                                              │
   │    AC in ◄──────────────── UPS outlet                           │
-  │    12 V out ─► DC power terminal (+, −, C) ─► Waveshare power   │
+  │    12 V out ─► StamPLC 12 V bus ─► PWR-485 ─► Waveshare power   │
   │  Valve 12 V PSU (UPS) ─► 1 A fuse ─► valve branch (Viqua COM)   │
   │    AC relay (NO) ────────► Viqua AC power                       │
   │                                                                 │
@@ -314,7 +322,7 @@ projects.
   │                                                                 │
   │  Grove 5 V ─────────────────► P1, P2 supply; AI3 rail ref       │
   │                                                                 │
-  │  PWR-485 A/B ◄──► Waveshare Analog Input 8CH (B)                │
+  │  PWR-485 (A/B, 12 V) ◄──► Waveshare Analog Input 8CH (B)        │
   │                 AI1  P1               (0–10 V, differential)    │
   │                 AI2  P2               (0–10 V, differential)    │
   │                 AI3  5 V rail ref     (0–10 V)                  │
@@ -429,7 +437,7 @@ Droplet subscription.
 ### 5.1 Pressure acquisition
 
 **FR-P1.** Acquire every Waveshare channel in a single FC04 read of `3x0000–0007`, polled at
-the module's refresh rate (nominal 25 Hz) or an integer fraction of it. Only a sample whose
+25 Hz, which every channel keeps up with (BN-06). Only a sample whose
 value has changed counts as new, and it is timestamped when it arrives. Pressure statistics
 need at least 10 Hz of fresh samples.
 
@@ -652,7 +660,9 @@ richness.
 
 **FR-WP1.** Monitor pump current with a self-powered CT transducer with a 0–10 V output
 (Dwyer CCT40-203, §6.4) on Waveshare AI4, sampled with the other channels (FR-P1). **The transducer's response
-time shall be 250 ms or faster** (§6.4).
+time shall be 250 ms or faster** (§6.4). Scale AI4 with a configurable gain, default 0.473 V
+per amp on the 20 A range instead of the nominal 0.5, because the Waveshare's input loads the
+CT's output (BN-07). Check it against a clamp meter after replacing the CT or the Waveshare.
 
 **FR-WP2.** Derive pump on/off from a current threshold with hysteresis and debounce, replacing
 the legacy current switch. Retain the switch on DI 4 through commissioning for cross-validation.
@@ -882,8 +892,8 @@ correlate draw against pressure sag to characterize the system curve at specific
 | DI 4 | Legacy pump current switch | Fed from the valve branch. Commissioning cross-check, then spare |
 | DI 5 | Valve branch present | Downstream of the valve supply and branch fuse, ahead of Viqua COM (FR-V8) |
 | DI 6–8 | Spare | Leak sensors, float switch |
-| DC power terminal (+, −, C) | 12 V tap and DI common | Feeds the Waveshare; C is the DI common, where the valve supply's 0 V also lands (§6.5, D25, D31) |
-| PWR-485 | Waveshare Analog Input 8CH (B) | RS485 A/B only; power pins unused. See §6.2, §6.3 |
+| DC power terminal (+, −, C) | DI common | C is the DI common, where the valve supply's 0 V also lands (§6.5, D25, D31) |
+| PWR-485 | Waveshare Analog Input 8CH (B) | RS485 A/B and the Waveshare's 12 V and GND (D25). See §6.2, §6.3 |
 | Grove port A | 5 V for P1 and P2 | Power pin only, unfiltered (§6.5, D22) |
 | GPIO.EXT | Unavailable | Passed through by the AC module, but blocked by the 120 V breaker beside it in the panel layout (BN-01). Kept for the Phase 3 fast path (§6.4) only if the breaker moves |
 | Button (panel) | Physical fault clear | Required by FR-UV6 and FR-UV8 |
@@ -899,7 +909,7 @@ a spare.
 | Channels | 8, single-ended or differential, range set per channel |
 | ADC | 12-bit, the module MCU's SAR ADC referenced to 3.3 V |
 | Accuracy | ≤ 0.3 % |
-| Refresh | 25 Hz published. Whether that's per channel or shared is still to be determined (RISK-1) |
+| Refresh | 25 Hz, per channel (measured, BN-06) |
 | Ranges, (B) | 0–10 V, 2–10 V, 0–20 mA, 4–20 mA (499 Ω shunt), raw code. A jumper per channel inside the case selects voltage or current |
 | Isolation | RS485 power and signal isolated. No kV rating. Analog channels share a ground |
 | Supply | 7–36 VDC, about 0.4 W |
@@ -931,7 +941,7 @@ Channel assignment:
 | AI1 | P1 | 0–10 V | Differential. AIN− to the transducer return at the 5 V common |
 | AI2 | P2 | 0–10 V | Differential, same |
 | AI3 | 5 V transducer rail | 0–10 V | Differential across the transducer rail, at the node the transducers see |
-| AI4 | Pump current, CCT40-203 | 0–10 V | No jumper. Loading checked in bench step 5 |
+| AI4 | Pump current, CCT40-203 | 0–10 V | No jumper. The input loads the CT by about 3.5 %, corrected in firmware (FR-WP1) |
 | AI5 | Reserved | — | Phase 3 option (§6.4) |
 | AI6–8 | Spare | — | — |
 
@@ -956,7 +966,8 @@ they're rewired: steps 1–3 with a voltage source, steps 4 and 6 with a spare M
 5. **CT loading on AI4.** With a known current through the CCT40-203, read its output
    open-circuit, then landed on AI4. Dwyer requires a load of at least 100 kΩ (1 MΩ
    preferred), and the Waveshare's input impedance isn't published. A difference of more
-   than about 1 % means AI4 needs an op-amp follower buffer (RISK-10).
+   than about 1 % needs an op-amp follower buffer, or a firmware gain if the loss is a fixed
+   fraction (RISK-10). BN-07 found a fixed fraction.
 6. **Transducer rail noise.** No scope is needed: the Waveshare is the instrument. Repeat
    step 2 with P1 and P2 on the unfiltered Grove 5 V, and record the spread of AI3 and of the
    FR-P2 ratios. If the ratio noise approaches the 0.5 psi publish deadband (FR-P8), add the
@@ -971,9 +982,8 @@ termination at the physical ends. One FC04 read of 8 registers is about 29 bytes
 2.5 ms plus turnaround. At 25 Hz that uses about 10 % of the bus, which leaves room for an
 energy meter at 1–2 Hz.
 
-**Connector.** PWR-485 carries A/B only (D25). It needs a 3.96 mm female screw-terminal
-adapter, which is on order. Until it arrives, A/B land on single-pin crimped connectors with
-strain relief (RISK-14).
+**Connector.** PWR-485 carries A/B and the Waveshare's 12 V and GND (D25), on a 3.96 mm
+connector fitted 2026-12-18. It replaced the temporary single-pin crimps (RISK-14).
 
 ### 6.4 Pump current sensing
 
@@ -1030,17 +1040,18 @@ own 12 V supply (D31), and mains sense, which must stay off the UPS (FR-PW1).
 
 | Domain | Source | Loads |
 |---|---|---|
-| Controller 12 V | StamPLC AC module, 12 V / 1 A (12 W), fed from a **UPS outlet** | StamPLC, Waveshare (from the DC power terminal), relay coils |
+| Controller 12 V | StamPLC AC module, 12 V / 1 A (12 W), fed from a **UPS outlet** | StamPLC, Waveshare (from PWR-485), relay coils |
 | Valve branch | **Valve 12 V supply**: the existing 12 V, 2 A wall supply, on a **UPS outlet**, through a 1 A slow-blow fuse | Viqua COM → NO → Relay 1 → valve; legacy pump switch (DI 4); DI wetting current for DI 1, DI 2, DI 4 and DI 5, which sense it |
 | Transducer 5 V | StamPLC Grove 5 V, unfiltered (D22) | P1, P2; AI3 measures it |
 | Mains sense | 5 V USB or 12 V adapter on the generator-backed, **non-UPS** receptacle beside the UPS | DI 3 only |
 
-**12 V tap point (D25).** The 12 V comes off the StamPLC's 3-pin DC power terminal (+, −, C).
-Its screw terminals give a more positive connection than PWR-485, which needs a 3.96 mm
-adapter. Internally it's the same 12 V bus, but without the 2 A fuse on the PWR-485 12 V pin,
-so **the Waveshare feed is unfused**. That's accepted (RISK-13): the panel is in a watertight
-enclosure, internal wiring is strapped down, and power connections are checked for shorts
-before the first live power-up. The valve branch no longer comes off this terminal (D31).
+**12 V tap point (D25, revised 2026-12-18).** The Waveshare takes its 12 V and GND from the
+StamPLC's PWR-485 port, on the same connector as A/B. It's the same internal 12 V bus as the
+DC power terminal, but behind the port's 2 A fuse. That fuse protects the wiring; it's rated
+above the AC module's 1 A, so a short on this feed can still pull the controller down
+(RISK-13). That's accepted: the panel is in a watertight enclosure, internal wiring is
+strapped down, and power connections are checked for shorts before the first live power-up.
+The valve branch has its own supply (D31).
 
 **12 V budget.**
 
@@ -1313,9 +1324,8 @@ the panel or the service console (FR-DX6).
 **FR-C2.** Config schema versioned, with defined migration or reset-with-warning on mismatch.
 
 **FR-C3. Pressure calibration.** Two-point offset and span per channel against a reference
-gauge. The Waveshare uses a SAR ADC, so the bench linearity check (§6.2, item 3) confirms
-whether two points are enough. Structure the calibration table to support multiple points
-anyway.
+gauge. Two points are enough for the Waveshare: BN-06 left at most 0.16 psi of error across
+0.5–4.4 V. Structure the calibration table to support multiple points anyway.
 
 **FR-C4. Commissioning sequence.** A guided sequence that records:
 - Clean-filter `K` and the exponent `n`, by stepping flow rates.
@@ -1470,10 +1480,9 @@ Prices are indicative only. Items marked **verify** have open selection criteria
 | RS485 termination resistors | Bus integrity | 120 Ω at physical ends |
 | Valve-branch fuse holder and fuses | Valve branch (§6.5) | DIN, 1 A slow-blow (D31); 750 mA in hand, 1 A to order |
 | Grove-to-screw-terminal adapter | Transducer 5 V (§6.5) | Power pins only |
-| PWR-485 3.96 mm female screw-terminal adapter | RS485 A/B (§6.3) | On order; single-pin crimps until it arrives |
+| PWR-485 3.96 mm connector | RS485 A/B and Waveshare power (§6.3) | Fitted 2026-12-18 |
 | *(Fallback)* RC filter parts | Transducer 5 V | 10 Ω, 100 µF, 100 nF. Only if bench step 6 calls for it |
 | *(Fallback)* 12 V → 5 V linear regulator, DIN carrier | Transducer 5 V | Only if bench step 6 calls for it |
-| *(If needed)* Op-amp follower, DIN carrier | AI4 buffer | Only if bench step 5 calls for it |
 | Spare Honeywell MIPAN2XX100PSAAX | Bench transducer, then installed spare | On order. Lets §6.2 steps 4 and 6 run on the bench (D28) |
 | Input buffer parts, if needed | FR-DI2 outcome | BSS138/2N7002, 1 kΩ, 100 kΩ per channel, plus a small 24 V supply |
 
@@ -1528,7 +1537,7 @@ Waveshare runs on 12 V); the dedicated 5 V transducer supply (D22).
 | D11 | OTA | **Closed 2026-12-07** — required before the Phase 1A cutover: authenticated, signature-checked, rollback to the last good image, never automatic (FR-C5). USB through a low-profile adapter is the last resort |
 | D12 | Data retention | **Closed 2026-12-07** — the flash `storage` partition holds the event and log rings and on-demand captures, read over WiFi; HA recorder (31 days) and logbook keep history; external time-series store only if trending demands it |
 | D13 | Where the filter fit runs | **Proposed** — scheduled pyscript job in `mc-home-assistant` |
-| D14 | Analog module | **Selected** — Waveshare 8CH (B), pending bench verification (RISK-1) |
+| D14 | Analog module | **Selected** — Waveshare 8CH (B), verified on the bench 2026-12-18 (BN-06) |
 | D15 | Pump current path | **Closed 2026-11-14** — phased: CT transducer on AI4 in Phase 2 (part per D23); raw-CT fast path optional in Phase 3 |
 | D16 | Viqua AC switching | **Closed 2026-11-14** — StamPLC AC module relay |
 | D17 | Valve power | **Superseded by D21** — was: existing 12 V supply, kept separate |
@@ -1536,10 +1545,10 @@ Waveshare runs on 12 V); the dedicated 5 V transducer supply (D22).
 | D19 | Home/away master | **Closed 2026-11-14** — HA; Indigo retired |
 | D20 | Droplet access | **Closed 2026-11-14** — firmware subscribes to Droplet's MQTT topics directly |
 | D21 | Valve power | **Superseded by D31** — was: fused branch of the AC module's 12 V; valve-branch sense on DI 5. Fuse set at 750 mA slow-blow 2026-12-06 |
-| D22 | Transducer power | **Revised 2026-12-06** — StamPLC Grove 5 V, unfiltered; RC filter, then a linear regulator from 12 V, only if bench step 6 calls for them |
+| D22 | Transducer power | **Revised 2026-12-06** — StamPLC Grove 5 V, unfiltered; RC filter, then a linear regulator from 12 V, only if bench step 6 calls for them. **Confirmed 2026-12-18 (BN-06):** neither is needed |
 | D23 | Pump current transducer | **Closed 2026-12-04** — Dwyer CCT40-203, 0–10 V, self-powered, 20 A range; not 4–20 mA |
 | D24 | MIPAN input range | **Closed 2026-12-04** — Waveshare (B) 0–10 V; resolution isn't limiting (§6.2) |
-| D25 | 12 V tap point | **Closed 2026-12-06** — StamPLC 3-pin DC power terminal for the Waveshare and the valve branch; Waveshare feed unfused; PWR-485 carries A/B only |
+| D25 | 12 V tap point | **Revised 2026-12-18** — the Waveshare is powered from PWR-485's 12 V and GND pins, behind that port's 2 A fuse, on the same connector as A/B. Was (2026-12-06): the DC power terminal, unfused. The valve branch moved to its own supply (D31) |
 | D26 | Valve relay | **Closed 2026-12-06** — Relay 1, NO contact (was Relay 2) |
 | D27 | Mains-sense source | **Closed 2026-12-06** — generator-backed, non-UPS receptacle beside the UPS; 5 V USB or 12 V adapter per FR-DI2 |
 | D28 | Cutover order | **Closed 2026-12-06** — valve, UV and pump switch first (Phase 1A), removing the Zen17, Z-Wave switch and Mimo2+ together; pressure firmware second (Phase 1B), with no low-pressure alert in between. Installed sensors and valve stay in place; a spare MIPAN serves the bench |
@@ -1553,7 +1562,7 @@ Waveshare runs on 12 V); the dedicated 5 V transducer supply (D22).
 
 | # | Risk | Mitigation |
 |---|---|---|
-| RISK-1 | The Waveshare's 25 Hz is shared across channels, or returns stale samples | Bench verification (§6.2); freshness detection (FR-P1); 10 Hz is still met at 25 Hz shared ÷ 2 |
+| RISK-1 | ~~The Waveshare's 25 Hz is shared across channels, or returns stale samples~~ | **Retired 2026-12-18 (BN-06):** a ramped channel gave 24.3 new values a second at 25 polls a second. Freshness detection (FR-P1) stays |
 | RISK-2 | The current transducer is too slow for start-transient capture | CCT40-203 listed at 250 ms to 90 %; confirm on Dwyer's datasheet; Phase 3 fast path |
 | RISK-3 | The latched UV fault causes a water outage during unattended periods | Accepted deliberately (§5.4); mitigated with prompt notification |
 | RISK-4 | Droplet's MQTT interface changes, or the product is discontinued | Analytics-only exposure; topic and device ID are configuration; an inline meter is the fallback |
@@ -1562,11 +1571,11 @@ Waveshare runs on 12 V); the dedicated 5 V transducer supply (D22).
 | RISK-7 | ~~12 V opto inputs misread on a low-CTR part~~ | **Retired 2026-12-10 (BN-03):** DI 3 drops out at about 2.45 V, 6–10× LED-current margin at 4.75 V; the 12 V inputs are still on at 5.25 V (GateLink), over 3×. FR-UV8 still catches a stuck "ready" |
 | RISK-8 | ~~Relays hold through a CPU reset~~ | **Retired 2026-12-09 (BN-02):** both expanders hold, and FR-A7's write opens both relays about 170–240 ms after a software or panic reset; after a watchdog reset, add the watchdog's timeout |
 | RISK-9 | ~~The AC module occupies the bus header GPIO.EXT needs~~ | **Retired 2026-12-09 (BN-01):** the AC module passes GPIO.EXT through. The 120 V breaker blocks it in the panel layout instead (§6.4) |
-| RISK-10 | The Waveshare's 0–10 V input loads the CCT40-203's output below its 100 kΩ minimum | Bench step 5; op-amp follower on AI4 |
-| RISK-11 | Ripple on the Grove 5 V degrades pressure readings | FR-P2 ratio and FR-P5 averaging; bench step 6 with the Waveshare; RC filter, then linear regulator, as fallbacks |
+| RISK-10 | ~~The Waveshare's 0–10 V input loads the CCT40-203's output below its 100 kΩ minimum~~ | **Retired 2026-12-18 (BN-07):** it does, by a fixed 3.4–3.5 % at 1.28 A and 13.70 A. A configurable firmware gain corrects it (FR-WP1) |
+| RISK-11 | ~~Ripple on the Grove 5 V degrades pressure readings~~ | **Retired 2026-12-18 (BN-06):** ratio noise is at most 0.125 psi peak-to-peak over 10 minutes, 4× below the publish deadband |
 | RISK-12 | Valve inrush on the shared 12 V browns out the controller | **Measured 2026-12-17 (DP-01):** 0.692 A over 250 ms, 94 % of the AC module with the other loads. The separate valve supply (D31) removes it; retire when BN-04 shows no VIN dip |
-| RISK-13 | A short on the unfused Waveshare feed trips the AC module and resets the controller | Watertight enclosure; internal wiring strapped down; power connections checked for shorts before first live power; the valve closes on power loss (R-LEGACY-2) |
-| RISK-14 | The temporary single-pin RS485 connectors work loose | Crimped pins with strain relief; FR-P1 freshness detection flags it as all channels stale at once; replace with the 3.96 mm adapter |
+| RISK-13 | A short on the Waveshare feed trips the AC module and resets the controller; PWR-485's 2 A fuse is above the module's 1 A | Watertight enclosure; internal wiring strapped down; power connections checked for shorts before first live power; the valve closes on power loss (R-LEGACY-2) |
+| RISK-14 | ~~The temporary single-pin RS485 connectors work loose~~ | **Retired 2026-12-18:** replaced with the proper 3.96 mm connector. FR-P1's freshness detection still flags a lost bus as all channels stale at once |
 
 ### 15.1 Droplet drift, 2026-11-03 to 11-14
 
@@ -1616,10 +1625,14 @@ modified core. Anyone who ships binaries without this source should check LGPL �
 
 ## 17. Open questions for v0.6
 
-1. Waveshare refresh behavior and staleness, from the bench (RISK-1).
+1. ~~Waveshare refresh behavior and staleness, from the bench (RISK-1).~~ **Answered
+   2026-12-18 (BN-06):** 25 Hz on each channel, not shared, with no stale samples.
 2. The CCT40-203's response time on Dwyer's own datasheet, and whether the install needs a
    split-core equivalent (D23).
-3. The Waveshare's 0–10 V input impedance, against the CCT40-203's 100 kΩ minimum (RISK-10).
+3. ~~The Waveshare's 0–10 V input impedance, against the CCT40-203's 100 kΩ minimum
+   (RISK-10).~~
+   **Answered 2026-12-18 (BN-07):** it's too low, but costs a fixed 3.4–3.5 % of the CT's
+   output, so a firmware gain corrects it.
 4. ~~Measured valve inrush and travel current on the shared 12 V, and confirmation of the
    750 mA branch fuse (RISK-12).~~ **Answered 2026-12-17 (DP-01):** 0.692 A maximum over
    250 ms during an open; the true start-up peak wasn't resolved. Too much for the shared

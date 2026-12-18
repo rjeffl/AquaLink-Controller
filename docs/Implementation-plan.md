@@ -601,6 +601,12 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
   1 A slow-blow fuse opens, or the supply's overload trips, without resetting the
   controller, and that DI 5 drops.
 - **Done when:** the fuse value is confirmed or changed, and no brownout is seen.
+- **Deferred (2026-12-18):** the external supply is in place with a fast-blow fuse. Still needed:
+  1 A slow-blow fuses (on order; the short test uses some up), an SPDT toggle for the Viqua
+  contact (COM on the fused 12 V, NC to DI 2, NO to K1 COM), and the dummy load: 27 Ω and 47 Ω,
+  25 W each, in parallel for travel (0.70 A) and 27 Ω alone for held open (0.44 A), or two
+  12 V, 5 W bulbs. Run it with USB unplugged, because USB can hide a brownout, and watch the
+  DC terminal with a DMM on min/max, because `env:stamplc` doesn't report VIN yet.
 
 #### [ ] BN-05 Phase 1A soak and fault injection
 
@@ -784,7 +790,7 @@ pressure work, but both must finish before DP-02.
 - **Done when:** on the bench with BN-06's voltage source, pressure entities appear in HA,
   and the Phase 1A interlock behavior is unchanged (re-run BN-05's fault list briefly).
 
-#### [ ] BN-06 Waveshare and transducer bench verification
+#### [x] BN-06 Waveshare and transducer bench verification
 
 - **Depends on:** BN-01, FW-10, spare MIPAN (BN-00)
 - **Covers:** §6.2 bench steps 1–4 and 6, RISK-1, RISK-11, D22, Q1
@@ -797,10 +803,11 @@ pressure work, but both must finish before DP-02.
 - **Done when:** the FR-P1 poll rate is fixed from measured data, the FR-C3 table depth is
   decided, and D22 is confirmed or revised. **This gates DP-02**, because the installed
   transducers are rewired there.
-- **Progress (2026-12-17, `docs/bench/BN-06.md`):** steps 4 and 6 pass with the spare MIPAN
-  at 0 psi. Ratio noise is 0.105 psi peak-to-peak over 10 minutes, so D22 stands (no filter or
-  regulator), and AI1 doesn't load the MIPAN. Steps 1–3 wait on a precision voltage source,
-  and the gauge check on a hand pump.
+- **Result (2026-12-18, `docs/bench/BN-06.md`):** all steps pass. The poll rate is 25 Hz, and
+  each channel refreshes that fast. Two-point calibration is enough (0.16 psi left at most).
+  Ratio noise is 0.125 psi peak-to-peak or less over 10 minutes, so D22 stands (no filter or
+  regulator), and AI1 doesn't load the MIPAN. The MIPAN's own output stood in for the
+  precision voltage source.
 
 #### [ ] DP-04 Pressure bring-up in place
 
@@ -843,7 +850,8 @@ time after FW-04.
 
 - **Depends on:** FW-04, FW-06
 - **Covers:** FR-WP1 to FR-WP11
-- **Work:** `sensors/pump.cpp` and the pump rules in `diagnostics.cpp`. On/off from AI4 with
+- **Work:** `sensors/pump.cpp` and the pump rules in `diagnostics.cpp`. Scale AI4 with a
+  configurable gain, default 0.473 V per amp (FR-WP1, BN-07). On/off from AI4 with
   hysteresis, per-cycle records, rolling stats, start-transient capture with a learned
   baseline, short-cycle, dry-run, overload, and CT plausibility. All alerts log-only. Keep
   the DI 4 cross-check alongside.
@@ -890,17 +898,17 @@ time after FW-04.
 - **Done when:** a full away-and-return runs against the bench unit and shows the decay
   result, and a rejected command stops the sequence with its reason.
 
-#### [ ] BN-07 CT loading on AI4
+#### [x] BN-07 CT loading on AI4
 
 - **Depends on:** BN-06, CCT40-203 received
 - **Covers:** §6.2 step 5, RISK-10, Q3
 - **Work:** Pass a known current through the CT using a resistive load such as a heater. Read
   the output open-circuit, then landed on AI4.
 - **Done when:** the difference is recorded, and the op-amp buffer is ruled out or added.
-- **Progress (2026-12-17, `docs/bench/BN-07.md`):** at about 7.5 A, landing AI4 drops the
-  CT output 3.7 % (3.27 V to 3.15 V), so RISK-10 is confirmed. The CT also reads 13 % low
-  unloaded. Still to run: a second current level (two turns through the CT), which decides
-  between the op-amp follower and a firmware gain correction.
+- **Result (2026-12-18, `docs/bench/BN-07.md`):** landing AI4 costs a fixed 3.4–3.5 % of the CT
+  output on clean loads at 1.28 A and 13.70 A, so the op-amp follower is ruled out and FW-14
+  corrects it with a configurable gain, starting at 0.473 V per amp. The CT is within 2 % of the clamp
+  meter. An earlier 13 % error came from a half-wave heat gun setting.
 
 #### [ ] HA-03 Service counters and hydrant toggle
 
