@@ -8,7 +8,7 @@ One file per bench task: `<task-id>.md`, such as `BN-03.md`. Tasks are defined i
 Update this section whenever the bench wiring or the image on it changes, so the next
 session starts from what's actually on the bench.
 
-**As of 2026-12-17, after BN-06 steps 4 and 6 and BN-07's first reading:**
+**As of 2026-12-18, after BN-06 and BN-07:**
 
 - **Image:** `env:stamplc` from `fw-11-storage` at `f3d9f78`, running from `ota_0` after a
   USB flash. USB
@@ -29,10 +29,10 @@ session starts from what's actually on the bench.
 - **Outputs:** K1's COM fed from K4's NO, nothing on K1's NO (no dummy valve load yet, see
   BN-04), nothing on the AC relay's L out.
 - **Waveshare:** on PWR-485, commissioned (FW-10): 115200 8N1, address 1, AI1–AI4 at
-  0–10 V, firmware V2.10. AI1: the spare MIPAN, powered from the Grove 5 V, at atmospheric
-  pressure (reads about 455 mV). AI3: the Grove 5 V (about 4.99 V). AI4: the CCT40-203 on its
-  20 A range, around the hot of a heater circuit in the junction box, with a clamp meter on
-  the same wire. One pass only; looping it twice needs the junction box rewired.
+  0–10 V, firmware V2.10. AI1: the spare MIPAN, powered from the Grove 5 V (about 460 mV at
+  0 psi), on an adjustable regulator with a ball valve. Vent it before disconnecting. AI3: the Grove 5 V (about 4.99 V). AI4: the CCT40-203 on its
+  20 A range, around the hot of an outlet circuit in the junction box. One turn through the
+  CT, with a clamp meter on it, so keep loads under 20 A.
 - **Not fitted:** the second transducer (AI2), an SD card (D29).
 - **Bench tool:** `firmware/scripts/mbpoll.py <seconds> <interval> <out.csv>` logs AI1–AI4
   over the TCP console.
