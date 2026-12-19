@@ -778,14 +778,19 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
   5. Check whether the MIPAN cases are tied to their ground pins (Q10), then land P1 and P2
      on the Waveshare and the Grove 5 V breakout, wired as BN-06 proved on the bench.
      Pressure firmware stays off.
-  6. Verify each Phase 1A function live, including one real UV fault latch and panel clear
-     (cut Viqua power after warm-up), and pump on/off against an actual pump run. Restart once
+  6. Turn off **Mute everything** (`input_boolean.aqualink_mute_all`) on the Notifications tab
+     of HA's MC AquaLink dashboard. It is on for bench testing, has no timeout, and silences
+     the latched safety faults too (RISK-3). Check there that no alert is left at Off by
+     mistake and that the four safety faults are at Critical.
+     Then verify each Phase 1A function live, including one real UV fault latch and panel clear
+     (cut Viqua power after warm-up), and pump on/off against an actual pump run. The UV fault
+     must arrive on the phone as a critical alert. Restart once
      from the console with UV ready and the valve open past its minimum: the lamp stays lit and
      the valve closes and reopens (FR-A8).
   7. Disable every Indigo script for this subsystem.
 - **Done when:** the valve opens only with the UV ready, every fault in BN-05 that can be
-  safely repeated in place behaves the same, pump on/off tracks the pump, and HA shows the
-  system healthy.
+  safely repeated in place behaves the same, pump on/off tracks the pump, HA shows the
+  system healthy, and Mute everything is off.
 
 #### [ ] DP-03 Phase 1A stabilization
 
