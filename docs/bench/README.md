@@ -10,8 +10,11 @@ session starts from what's actually on the bench.
 
 **As of 2026-12-18, after BN-06, BN-07 and the power rewiring:**
 
-- **Image:** `env:stamplc` from `fw-11-storage` at `f3d9f78`, running from `ota_0` after a
-  USB flash. USB
+- **Image (2026-12-19):** `env:stamplc` from `fix-button-refs` at `4711e06` (FW-22 and FW-23
+  plus the button fix), running from `ota_1` after an OTA. `f3d9f78` is still in `ota_0`.
+  The first OTA that day, `456e1e2`, panicked at its first button poll and rolled back: the
+  core dump showed `M5StamPLC.BtnA` null, because the link order constructed M5StamPLC before
+  M5. Both relays were off throughout, so neither OTA tests held relays (BN-08). USB
   at `/dev/cu.usbmodem1101`; WiFi at 192.168.2.162, TCP console on port 2323 (password set
   in NVS, same as `secrets.h`). It's on the live HA broker as the real device, with
   HA-01's package and alerts live.
