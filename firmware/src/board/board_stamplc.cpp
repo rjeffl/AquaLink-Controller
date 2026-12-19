@@ -386,10 +386,12 @@ bool board_dump_expander(uint8_t (&out)[kExpanderDumpLen]) {
 uint8_t board_poll_buttons() {
   if (!i2c_mine(__func__)) return 0;
   M5StamPLC.update();
+  // M5's own buttons, not M5StamPLC.BtnA-C. Those are references copied from M5 in a global
+  // constructor, and are null if the link order constructs M5StamPLC first (2026-12-19).
   uint8_t pressed = 0;
-  if (M5StamPLC.BtnA.wasPressed()) pressed |= 0x01;
-  if (M5StamPLC.BtnB.wasPressed()) pressed |= 0x02;
-  if (M5StamPLC.BtnC.wasPressed()) pressed |= 0x04;
+  if (M5.BtnA.wasPressed()) pressed |= 0x01;
+  if (M5.BtnB.wasPressed()) pressed |= 0x02;
+  if (M5.BtnC.wasPressed()) pressed |= 0x04;
   return pressed;
 }
 
