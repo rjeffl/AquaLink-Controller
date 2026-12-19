@@ -494,6 +494,7 @@ void test_open_request_deferred_by_dwell() {
   Rig r;
   r.boot();
   r.openManually();
+  r.run(60);  // past FR-V10's minimum open time
   r.ilk.valveCommand(ValveCmd::Closed, r.now());
   TEST_ASSERT_FALSE(r.valve());  // close is immediate
   TEST_ASSERT_TRUE(r.vv().closed_reason == ClosedReason::Command);
@@ -892,6 +893,289 @@ void test_persisted_modes_drop_open_request() {
   TEST_ASSERT_TRUE(m.valve == ValveMode::Closed);
 }
 
+// =========================================================================================
+// Minimum open time (FR-V10) and minimum closed time (FR-V6). Task FW-22.
+// =========================================================================================
+
+const alerts::AlertRecord* unsure(Rig& r) {
+  static alerts::AlertRecord recs[alerts::kAlertCount];
+  const size_t n = r.reg.snapshot(recs, alerts::kAlertCount);
+  for (size_t i = 0; i < n; ++i) {
+    if (recs[i].id == AlertId::ValveCloseUnconfirmed) return &recs[i];
+  }
+  return nullptr;
+}
+
+// Opens the valve and returns the time DI 1 first showed 12 V: one tick after the relay.
+uint32_t open_and_power(Rig& r) {
+  r.boot(r.cfg.controlMode() == ControlMode::Auto
+             ? PersistedModes{UvMode::Auto, ValveMode::Auto}
+             : PersistedModes{});
+  if (r.cfg.controlMode() == ControlMode::Manual) {
+    r.ilk.uvCommand(UvCmd::On, r.now());
+    r.ilk.valveCommand(ValveCmd::OpenRequest, r.now());
+  }
+  const uint32_t open = r.until([&] { return r.valve(); }, 1000);
+  r.run(1);
+  TEST_ASSERT_TRUE(r.vv().v12 == 1);
+  return open + 1;
+}
+
+void test_close_command_waits_for_min_open_at_every_second() {
+  for (ControlMode m : {ControlMode::Manual, ControlMode::Auto}) {
+    for (uint32_t at = 0; at <= 61; ++at) {
+      Rig            r(m);
+      const uint32_t on = open_and_power(r);
+      r.run(at);
+      const CmdResult c = r.ilk.valveCommand(ValveCmd::Closed, r.now());
+      if (at >= 60) {
+        TEST_ASSERT_TRUE(c.result == Result::Accepted);
+        TEST_ASSERT_FALSE(r.valve());
+      } else {
+        TEST_ASSERT_TRUE(c.result == Result::Deferred);
+        TEST_ASSERT_EQUAL_STRING("valve_min_open", c.reason);
+        TEST_ASSERT_TRUE(r.valve());
+        TEST_ASSERT_TRUE(r.vv().mode == ValveMode::Closed);
+        TEST_ASSERT_TRUE(r.vv().pending_close);
+        TEST_ASSERT_EQUAL_INT32(60 - at, r.vv().pending_s);
+        TEST_ASSERT_EQUAL_UINT32(on + 60, r.until([&] { return !r.valve(); }, 100));
+      }
+      TEST_ASSERT_FALSE(r.vv().pending_close);
+      TEST_ASSERT_EQUAL_INT32(-1, r.vv().pending_s);
+      TEST_ASSERT_TRUE(r.vv().closed_reason == ClosedReason::Command);
+      TEST_ASSERT_NULL(unsure(r));
+      r.run(500);
+      TEST_ASSERT_FALSE(r.valve());
+    }
+  }
+}
+
+void test_min_open_follows_the_setting() {
+  Rig r;
+  TEST_ASSERT_TRUE(r.cfg.set(Key::ValveMinOpenS, 59) != config::SetError::Ok);
+  TEST_ASSERT_TRUE(r.cfg.set(Key::ValveMinOpenS, 601) != config::SetError::Ok);
+  TEST_ASSERT_TRUE(r.cfg.set(Key::ValveMinOpenS, 600) == config::SetError::Ok);
+  const uint32_t on = open_and_power(r);
+  r.ilk.valveCommand(ValveCmd::Closed, r.now());
+  TEST_ASSERT_EQUAL_UINT32(on + 600, r.until([&] { return !r.valve(); }, 700));
+}
+
+void test_close_before_di1_settles_waits_the_whole_minimum() {
+  Rig r;
+  r.boot();
+  r.ilk.uvCommand(UvCmd::On, r.now());
+  r.ilk.valveCommand(ValveCmd::OpenRequest, r.now());
+  const uint32_t open = r.until([&] { return r.valve(); }, 1000);
+  TEST_ASSERT_TRUE(r.ilk.valveCommand(ValveCmd::Closed, r.now()).result == Result::Deferred);
+  TEST_ASSERT_EQUAL_INT32(60, r.vv().pending_s);
+  TEST_ASSERT_EQUAL_UINT32(open + 1 + 60, r.until([&] { return !r.valve(); }, 100));
+  TEST_ASSERT_NULL(unsure(r));
+}
+
+void test_later_open_replaces_a_held_close() {
+  for (ControlMode m : {ControlMode::Manual, ControlMode::Auto}) {
+    Rig r(m);
+    open_and_power(r);
+    r.ilk.valveCommand(ValveCmd::Closed, r.now());
+    r.run(10);
+    TEST_ASSERT_TRUE(r.ilk.valveCommand(ValveCmd::OpenRequest, r.now()).result == Result::Accepted);
+    TEST_ASSERT_FALSE(r.vv().pending_close);
+    r.run(500);
+    TEST_ASSERT_TRUE(r.valve());
+  }
+}
+
+void test_repeated_close_stays_deferred_and_does_not_restart_the_wait() {
+  Rig            r;
+  const uint32_t on = open_and_power(r);
+  for (int i = 0; i < 5; ++i) {
+    TEST_ASSERT_TRUE(r.ilk.valveCommand(ValveCmd::Closed, r.now()).result == Result::Deferred);
+    r.run(5);
+  }
+  TEST_ASSERT_EQUAL_UINT32(on + 60, r.until([&] { return !r.valve(); }, 100));
+}
+
+void test_uv_off_waits_for_min_open() {
+  for (ControlMode m : {ControlMode::Manual, ControlMode::Auto}) {
+    Rig r(m);
+    r.cfg.set(Key::UvMinOnS, 0);
+    const uint32_t  on = open_and_power(r);
+    const CmdResult c  = r.ilk.uvCommand(UvCmd::Off, r.now());
+    TEST_ASSERT_TRUE(c.result == Result::Deferred);
+    TEST_ASSERT_EQUAL_STRING("valve_min_open", c.reason);
+    TEST_ASSERT_TRUE(r.uvv().pending == Pending::Off);
+    TEST_ASSERT_EQUAL_INT32(60, r.uvv().pending_s);
+    const uint32_t off = r.until([&] { return !r.uv(); }, 100);
+    TEST_ASSERT_EQUAL_UINT32(on + 60, off);
+    TEST_ASSERT_FALSE(r.valve());  // the same tick
+    TEST_ASSERT_NULL(unsure(r));
+    r.run(10);
+    TEST_ASSERT_FALSE(r.ilk.anyLatch());
+  }
+}
+
+void test_uv_off_reports_the_longer_wait() {
+  Rig r;  // uv_min_on_s 900 outlasts the valve's 60
+  open_and_power(r);
+  TEST_ASSERT_EQUAL_STRING("uv_min_on_time", r.ilk.uvCommand(UvCmd::Off, r.now()).reason);
+  TEST_ASSERT_TRUE(r.uvv().pending_s > 60);
+}
+
+// Every protective cause, at every second inside the minimum, closes on the tick that sees it.
+void test_protective_closes_never_wait() {
+  enum Cause { kLamp, kBranch, kMains, kShutdown, kLatchStored, kCauses };
+  for (ControlMode m : {ControlMode::Manual, ControlMode::Auto}) {
+    for (int cause = 0; cause < kCauses; ++cause) {
+      // The tick that sees the cause is one second later, except for the panel's.
+      const uint32_t last = cause == kShutdown ? 59 : 58;
+      for (uint32_t at = 0; at <= last; ++at) {
+        for (bool close_pending : {false, true}) {
+          Rig r(m);
+          open_and_power(r);
+          r.run(at);
+          if (close_pending) {
+            r.ilk.valveCommand(ValveCmd::Closed, r.now());
+            TEST_ASSERT_TRUE(r.valve());
+          }
+          switch (cause) {
+            case kLamp:     r.plant.lamp_ok = false;    r.run(1); break;
+            case kBranch:   r.plant.fuse_ok = false;    r.run(1); break;
+            case kMains:    r.plant.mains_loss = true;  r.run(1); break;
+            case kShutdown: r.ilk.panelShutdown(r.now());         break;  // no tick needed
+            case kLatchStored:
+              // The wire opens: the valve loses power now, the latch follows its debounce.
+              r.plant.valve_wire_ok = false;
+              r.run(1);
+              TEST_ASSERT_NOT_NULL(unsure(r));
+              if (!close_pending) {
+                r.until([&] { return r.ilk.latched(AlertId::ValveCircuitFault); }, 10);
+              }
+              break;
+          }
+          char msg[48];
+          std::snprintf(msg, sizeof msg, "cause %d at %u", cause, static_cast<unsigned>(at));
+          TEST_ASSERT_FALSE_MESSAGE(r.valve(), msg);
+          const alerts::AlertRecord* a = unsure(r);
+          TEST_ASSERT_NOT_NULL_MESSAGE(a, msg);
+          TEST_ASSERT_TRUE(a->severity == alerts::Severity::Warning);
+          TEST_ASSERT_TRUE(a->active);
+          TEST_ASSERT_EQUAL_UINT16_MESSAGE(1, a->count, msg);
+          TEST_ASSERT_NOT_NULL(std::strstr(a->reason, "gate valve"));
+        }
+      }
+    }
+  }
+}
+
+void test_protective_close_after_the_minimum_raises_nothing() {
+  Rig r;
+  open_and_power(r);
+  r.run(60);
+  r.plant.lamp_ok = false;
+  r.run(1);
+  TEST_ASSERT_FALSE(r.valve());
+  TEST_ASSERT_NULL(unsure(r));
+}
+
+void test_early_loss_warning_is_not_a_latch_and_resolves_after_a_full_span() {
+  Rig r(ControlMode::Auto);
+  open_and_power(r);
+  r.run(20);
+  r.plant.fuse_ok = false;
+  r.run(2);
+  r.plant.fuse_ok = true;
+  TEST_ASSERT_NOT_NULL(unsure(r));
+  TEST_ASSERT_FALSE(r.ilk.anyLatch());
+  const uint32_t open = r.until([&] { return r.valve(); }, 200);  // nothing blocks the reopen
+  r.run(60);
+  TEST_ASSERT_TRUE(unsure(r)->active);
+  r.run(1);
+  TEST_ASSERT_EQUAL_UINT32(open + 61, r.t);
+  TEST_ASSERT_FALSE(unsure(r)->active);
+}
+
+void test_valve_that_never_had_power_raises_no_close_warning() {
+  Rig r;
+  r.plant.valve_wire_ok = false;
+  r.boot();
+  r.ilk.uvCommand(UvCmd::On, r.now());
+  r.ilk.valveCommand(ValveCmd::OpenRequest, r.now());
+  r.until([&] { return r.ilk.latched(AlertId::ValveCircuitFault); }, 1000);
+  TEST_ASSERT_FALSE(r.valve());
+  TEST_ASSERT_NULL(unsure(r));
+}
+
+void test_close_before_di1_settles_by_a_fault_warns() {
+  Rig r;
+  r.boot();
+  r.ilk.uvCommand(UvCmd::On, r.now());
+  r.ilk.valveCommand(ValveCmd::OpenRequest, r.now());
+  r.until([&] { return r.valve(); }, 1000);
+  r.ilk.panelShutdown(r.now());
+  TEST_ASSERT_FALSE(r.valve());
+  TEST_ASSERT_NOT_NULL(unsure(r));
+}
+
+void test_lost_power_ends_the_wait() {
+  // 12 V has gone, so holding the relay on charges nothing.
+  Rig r;
+  open_and_power(r);
+  r.run(5);
+  r.plant.valve_wire_ok = false;
+  r.run(1);
+  TEST_ASSERT_EQUAL_UINT32(0, r.ilk.openHoldLeft(r.now()));
+  TEST_ASSERT_TRUE(r.ilk.valveCommand(ValveCmd::Closed, r.now()).result == Result::Accepted);
+  TEST_ASSERT_FALSE(r.valve());
+}
+
+// FR-V6: the minimum closed time runs from any close, for any reason, and from boot.
+void test_min_closed_runs_from_any_close() {
+  enum Cause { kCommand, kBranch, kShutdown, kCauses };
+  for (int cause = 0; cause < kCauses; ++cause) {
+    Rig r(ControlMode::Auto);
+    r.cfg.set(Key::ValveDwellS, 200);  // longer than every other wait here but UV's min off
+    r.cfg.set(Key::UvMinOffS, 60);
+    open_and_power(r);
+    r.run(100);
+    TEST_ASSERT_EQUAL_INT32(-1, r.vv().dwell_s);  // open: no wait to report
+    switch (cause) {
+      case kCommand:
+        r.ilk.valveCommand(ValveCmd::Closed, r.now());
+        break;
+      case kBranch:
+        r.plant.fuse_ok = false;
+        r.run(1);
+        r.plant.fuse_ok = true;
+        break;
+      case kShutdown:
+        r.ilk.panelShutdown(r.now());
+        break;
+    }
+    TEST_ASSERT_FALSE(r.valve());
+    TEST_ASSERT_EQUAL_INT32(200, r.vv().dwell_s);
+    const uint32_t closed = r.t;
+    if (cause == kCommand) r.ilk.valveCommand(ValveCmd::Auto, r.now());
+    if (cause == kShutdown) r.ilk.panelEnable(r.now());
+    TEST_ASSERT_EQUAL_UINT32(closed + 200, r.until([&] { return r.valve(); }, 400));
+  }
+}
+
+void test_min_closed_runs_from_boot() {
+  Rig r(ControlMode::Auto);
+  r.cfg.set(Key::ValveDwellS, 600);
+  r.boot({UvMode::Auto, ValveMode::Auto});  // UV ready at 420
+  TEST_ASSERT_EQUAL_UINT32(600, r.until([&] { return r.valve(); }, 1000));
+}
+
+void test_min_closed_never_delays_a_close() {
+  Rig r;
+  r.cfg.set(Key::ValveDwellS, 600);
+  open_and_power(r);
+  r.run(60);
+  TEST_ASSERT_TRUE(r.ilk.valveCommand(ValveCmd::Closed, r.now()).result == Result::Accepted);
+  TEST_ASSERT_FALSE(r.valve());
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_boot_starts_closed_and_unpowered);
@@ -941,5 +1225,21 @@ int main(int, char**) {
   RUN_TEST(test_clear_with_uv_still_failed_relatches);
   RUN_TEST(test_view_wire_names);
   RUN_TEST(test_persisted_modes_drop_open_request);
+  RUN_TEST(test_close_command_waits_for_min_open_at_every_second);
+  RUN_TEST(test_min_open_follows_the_setting);
+  RUN_TEST(test_close_before_di1_settles_waits_the_whole_minimum);
+  RUN_TEST(test_later_open_replaces_a_held_close);
+  RUN_TEST(test_repeated_close_stays_deferred_and_does_not_restart_the_wait);
+  RUN_TEST(test_uv_off_waits_for_min_open);
+  RUN_TEST(test_uv_off_reports_the_longer_wait);
+  RUN_TEST(test_protective_closes_never_wait);
+  RUN_TEST(test_protective_close_after_the_minimum_raises_nothing);
+  RUN_TEST(test_early_loss_warning_is_not_a_latch_and_resolves_after_a_full_span);
+  RUN_TEST(test_valve_that_never_had_power_raises_no_close_warning);
+  RUN_TEST(test_close_before_di1_settles_by_a_fault_warns);
+  RUN_TEST(test_lost_power_ends_the_wait);
+  RUN_TEST(test_min_closed_runs_from_any_close);
+  RUN_TEST(test_min_closed_runs_from_boot);
+  RUN_TEST(test_min_closed_never_delays_a_close);
   return UNITY_END();
 }

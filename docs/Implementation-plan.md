@@ -535,7 +535,7 @@ until Phase 1B.
 - **Done when:** on the bench with WiFi off, a phone pairs with the shown passkey, reads the
   log ring and changes the log level, and the console turns itself off at the timeout.
 
-#### [ ] FW-22 Valve minimum open and closed times
+#### [x] FW-22 Valve minimum open and closed times
 
 - **Depends on:** FW-03, FW-06, FW-07, FW-19
 - **Covers:** FR-V6, FR-V10, RISK-15; contract revision 10 (`valve_min_open_s`,
@@ -550,6 +550,11 @@ until Phase 1B.
   ready, branch loss, mains-loss and panel shutdown closes at once inside the minimum, and that
   an early close raises the warning. Tests are exhaustive and reviewed before merge, as for
   FW-03.
+- **Result (2026-12-19):** built, with native tests of every cause at every second of the
+  minimum. Choices the PRD leaves open: a close asked for before DI 1 has settled waits the
+  whole minimum; once the 12 V is gone a close no longer waits, since holding the relay
+  charges nothing; and an OTA trial rollback waits like any planned restart. The panel shows
+  the countdown for a held close, UV-off or restart. The device behavior is checked in BN-05.
 
 #### [ ] FW-23 Relay state through a warm reset
 

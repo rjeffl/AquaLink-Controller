@@ -34,6 +34,7 @@ enum class Key : uint8_t {
   PumpStartMargin, ShortCyclePerH, ShortCycleMinS, DryRunPct, MaxRunS, OverloadRatio,
   CtPlausRisePsi, CtPlausWindowS, MainsAlertS, MainsLossDelayS, FreezeF,
   UnmeteredDebounceS, UnmeteredAlertS, HydrantExpireS, DecayRatePsiMin, Buzzer,
+  ValveMinOpenS,
   Count
 };
 

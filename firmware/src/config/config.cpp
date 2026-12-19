@@ -58,6 +58,7 @@ const KeyInfo kKeys[kKeyCount] = {
     {"hydrant_expire_s", 38, T::Int, true, 14400, 900, 43200, true, 2},
     {"decay_rate_psi_min", 39, T::Real, false, kUnset, 0.1, 10, true, 2},
     {"buzzer", 40, T::Bool, true, 0, 0, 1, true, 1},
+    {"valve_min_open_s", 41, T::Int, true, 60, 60, 600, true, 1},
 };
 
 constexpr char kDefaultDeviceId[] = "aqualink";

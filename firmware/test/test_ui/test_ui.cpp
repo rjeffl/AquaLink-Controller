@@ -180,6 +180,8 @@ void test_attention_chirps_once() {
 
 controller::Snapshot snap_ok() {
   controller::Snapshot s{};
+  s.valve.pending_s = -1;
+  s.restart_s       = -1;
   s.started      = true;
   s.rollup       = Rollup::Ok;
   s.uv.state     = interlock::UvState::Ready;
@@ -361,6 +363,24 @@ void test_pump_page() {
   TEST_ASSERT_EQUAL_STRING("Lamp 1234.5 h", sc.line[4]);
 }
 
+// FR-V10: the time left on a held close, UV-off or restart. The longest must fit the row.
+void test_summary_shows_held_changes() {
+  controller::Snapshot s = snap_ok();
+  s.valve.pending_close = true;
+  s.valve.pending_s     = 600;
+  s.uv.pending          = interlock::Pending::Off;
+  s.uv.pending_s        = 3600;
+  s.restart_s           = 45;
+  ui::Screen sc;
+  ui::render(ui::Page::Summary, view(&s), &sc);
+  TEST_ASSERT_EQUAL_STRING("UV off in 3600s", sc.line[1]);
+  TEST_ASSERT_EQUAL_STRING("Valve close in 600s", sc.line[2]);
+  TEST_ASSERT_EQUAL_STRING("Restart in 45s", sc.line[6]);
+  s.valve.circuit_fault_latched = true;  // a latch takes the row back
+  ui::render(ui::Page::Summary, view(&s), &sc);
+  TEST_ASSERT_NOT_NULL(std::strstr(sc.line[2], "LATCH"));
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_clear_needs_c_twice_with_a_latch);
@@ -384,5 +404,6 @@ int main(int, char**) {
   RUN_TEST(test_alerts_page_overflow);
   RUN_TEST(test_network_page);
   RUN_TEST(test_pump_page);
+  RUN_TEST(test_summary_shows_held_changes);
   return UNITY_END();
 }

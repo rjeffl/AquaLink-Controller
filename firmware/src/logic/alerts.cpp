@@ -18,7 +18,7 @@ constexpr const char* kTag = "alert";
 using C = AlertClass;
 using S = Severity;
 
-// Indexed by AlertId; order matches the enum and contract §5.4.
+// Indexed by AlertId; order matches the enum.
 constexpr AlertInfo kInfo[kAlertCount] = {
     // 1A
     {"uv_fault", "UV fault", C::Safety, S::Alarm, false},
@@ -47,6 +47,8 @@ constexpr AlertInfo kInfo[kAlertCount] = {
     {"unmetered_draw", "Unmetered draw", C::Info, S::Warning, true},
     {"pressure_decay", "Pressure decay", C::Info, S::Warning, true},
     {"away_decay", "Away decay", C::Info, S::Warning, true},
+    // Contract revision 10, 1A
+    {"valve_close_unconfirmed", "Valve close unsure", C::Info, S::Warning, false},
 };
 
 static_assert(sizeof(kInfo) / sizeof(kInfo[0]) == kAlertCount, "one AlertInfo per AlertId");

@@ -11,7 +11,13 @@
 // - Boot starts with both relays off. A stored latch keeps the valve closed (FR-V4, FR-UV7).
 // - The valve relay is on only while UV is on and ready, no latch is set, the branch is
 //   live, no mains-loss or panel shutdown holds, the dwell has passed and an open is wanted.
-//   Every close is immediate; the dwell delays only opening (FR-V6).
+//   The dwell is the minimum closed time: it runs from any close and from boot, and delays
+//   only opening (FR-V6).
+// - Protective closes are immediate: a latch, UV not ready, branch loss, mains loss, panel
+//   shutdown. Planned ones (a `closed` command, a UV-off command, and a restart, which asks
+//   openHoldLeft()) wait until the valve has been powered for `valve_min_open_s`, so its
+//   closing capacitor is charged (FR-V10). The span is timed from DI 1. Power lost sooner, for
+//   any reason, raises `valve_close_unconfirmed`.
 // - Four safety latches (contract §5.4): uv_fault (FR-UV6, FR-UV3 timeout), uv_sense_fault
 //   (FR-UV8), valve_circuit_fault (FR-V7, R-LEGACY-3), valve_branch_fault (FR-V8). Each is
 //   persisted before it's reported, and only panelClear() clears them (FR-A6, FR-UI3).
@@ -107,7 +113,9 @@ struct ValveView {
   int8_t       v12;  // 1, 0, or -1 for null (branch lost)
   bool         branch;
   ClosedReason closed_reason;
-  int32_t      dwell_s;  // -1 for null
+  int32_t      dwell_s;  // until the next open is allowed (FR-V6); -1 for null
+  bool         pending_close;  // a planned close waits for FR-V10
+  int32_t      pending_s;      // until it happens; -1 for null
   bool         circuit_fault_latched;
   bool         branch_fault_latched;
 };
@@ -141,6 +149,9 @@ class Interlock {
   bool anyLatch() const;
   bool latched(alerts::AlertId id) const;
   bool shutdownHeld() const { return shutdown_; }
+  // FR-V10: seconds a planned close must still wait. 0 with the valve closed, or powered for
+  // long enough. Protective closes never ask.
+  uint32_t openHoldLeft(Now now) const;
 
   UvView    uvView(Now now) const;
   ValveView valveView(Now now) const;
@@ -172,6 +183,10 @@ class Interlock {
   // skip_on_the_way: don't count UV that's coming (uvOnTheWay) as a blocker.
   ClosedReason interlockBlocker(Now now, bool skip_on_the_way) const;
   void         closeValve(Now now);
+  // FR-V10: follows DI 1 through the valve's powered span.
+  void         trackPower(Now now);
+  void         endSpan(Now now);
+  void         warnEarlyClose(uint32_t powered_s, Now now);
   bool         dwellOver(Now now) const;
   uint32_t     dwellLeft(Now now) const;
   void         stepUv(Now now);
@@ -208,7 +223,12 @@ class Interlock {
   bool        request_active_  = false;
   bool        closed_by_cmd_   = false;
   bool        boot_hold_       = true;
-  uint32_t    last_transition_ = 0;
+  uint32_t    closed_at_       = 0;      // the last close, or boot (FR-V6)
+  uint32_t    opened_at_       = 0;      // Relay 1's last close of its contact
+  bool        powered_         = false;  // DI 1 shows 12 V on an open valve
+  bool        power_seen_      = false;  // ... at some time in this opening
+  uint32_t    powered_since_   = 0;
+  bool        close_unsure_    = false;  // `valve_close_unconfirmed` is active
 
   // Holds
   bool shutdown_ = false;

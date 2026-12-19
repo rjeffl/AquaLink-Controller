@@ -176,6 +176,11 @@ void Controller::panelClear(Now now) { ilk_.panelClear(now); }
 void Controller::panelShutdown(Now now) { ilk_.panelShutdown(now); }
 void Controller::panelEnable(Now now) { ilk_.panelEnable(now); }
 
+uint32_t Controller::requestRestart(Now now) {
+  restart_wanted_ = true;
+  return ilk_.openHoldLeft(now);
+}
+
 bool Controller::flush(Now now) {
   bool ok = lamp_.flush(now);
   if (ilk_.modesRevision() != saved_modes_rev_) {
@@ -204,6 +209,7 @@ Snapshot Controller::snapshot(Now now) const {
   s.control_mode  = cfg_.controlMode();
   s.buzzer        = cfg_.flag(config::Key::Buzzer);
   s.boot_reason   = boot_reason_;
+  s.restart_s     = restart_wanted_ ? static_cast<int32_t>(ilk_.openHoldLeft(now)) : -1;
   s.di_levels     = di_.levels;
   s.di_valid      = di_.valid;
   return s;
