@@ -577,7 +577,8 @@ until Phase 1B.
   turn the relays off, a stored latch, timers carried over, validation timing out, and the
   crash-loop guard. Reviewed before merge. BN-08 proves the hardware half.
 - **Result (2026-12-19):** built, with native tests of everything above. **The hardware half is
-  unproven until BN-08:** nothing here has been flashed. From the installed source:
+  unproven until BN-08.** First flashed later that day, with both relays off
+  (`docs/bench/README.md`, Bench state). From the installed source:
   - **`clear_display = false` isn't enough.** M5GFX 0.2.27 skips the panel reset on its first
     try, but a failed detection retries with the reset, and its scan for other boards drives
     GPIO 3. Firmware therefore also freezes the pin high (`gpio_hold_en`) while the display
