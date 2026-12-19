@@ -673,6 +673,19 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
 - **Result (2026-12-19, `docs/bench/BN-04.md`):** pass. Each step gave the PRD's response, as
   did FR-UV8 and FR-V10's deferred close, with no controller reset.
 
+#### [ ] BN-08 Held relays through a warm reset
+
+- **Depends on:** FW-23, BN-02
+- **Covers:** FR-A7, FR-A8, RISK-16
+- **Work:** (FW-23's result lists the start-up steps to watch.) Repeat BN-02 with a logic analyzer on GPIO 3 and on the AC relay and K1 drive
+  signals, with no live load. For options A, B and C, force software, panic, interrupt-watchdog and
+  task-watchdog resets, and an OTA with its trial boot and a rollback. Then a USB chip reset, a
+  power cycle, a crash loop, and a boot with a corrupted record. Measure the boot time added
+  to a held relay.
+- **Done when:** over at least 20 resets of each kind, a held relay's drive never drops, and
+  every case that should turn the relays off does. **If a held relay drops, the defaults go
+  back to option A** (`uv_reset` off, `valve_reset` close) and Phase 1A continues with that.
+
 #### [ ] BN-05 Phase 1A soak and fault injection
 
 - **Depends on:** FW-06 to FW-08, FW-22, FW-23, BN-02 to BN-04, BN-08
