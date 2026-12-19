@@ -556,7 +556,7 @@ until Phase 1B.
   charges nothing; and an OTA trial rollback waits like any planned restart. The panel shows
   the countdown for a held close, UV-off or restart. The device behavior is checked in BN-05.
 
-#### [ ] FW-23 Relay state through a warm reset
+#### [x] FW-23 Relay state through a warm reset
 
 - **Depends on:** FW-22
 - **Covers:** G9, FR-A4, FR-A7, FR-A8, D32, RISK-16; contract revision 10 (`state/health.reset`)
@@ -576,6 +576,22 @@ until Phase 1B.
 - **Done when:** native tests cover options A, B and C in both control modes, every reason to
   turn the relays off, a stored latch, timers carried over, validation timing out, and the
   crash-loop guard. Reviewed before merge. BN-08 proves the hardware half.
+- **Result (2026-12-19):** built, with native tests of everything above. **The hardware half is
+  unproven until BN-08:** nothing here has been flashed. From the installed source:
+  - **`clear_display = false` isn't enough.** M5GFX 0.2.27 skips the panel reset on its first
+    try, but a failed detection retries with the reset, and its scan for other boards drives
+    GPIO 3. Firmware therefore also freezes the pin high (`gpio_hold_en`) while the display
+    starts, then reads both latches back and turns everything off if either changed.
+  - **The early boot code could pulse GPIO 3 itself:** it made the pin an output before setting
+    it high. The order is now reversed.
+  - **`M5StamPLC.begin()` turns K1 off** in its expander setup, so a boot that holds the valve
+    calls the library's other start-up steps without that one.
+  - **A backstop timer** restarts with every relay off if a held boot hasn't validated 12 s
+    after the relays were held, in case it hangs before the tasks run.
+  - Choices the PRD leaves open: a crash loop also sets both modes off in flash, so a power
+    cycle doesn't end it; `reason` is `null` after a power-on if `uv_reset` is `off`; a lamp
+    start is now saved at once, because after a held reset nothing would count it again. The
+    panel has a fifth page, "Reset", where C twice steps through the settings.
 
 ### Bench
 
@@ -656,7 +672,7 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
 
 - **Depends on:** FW-23, BN-02
 - **Covers:** FR-A7, FR-A8, RISK-16
-- **Work:** Repeat BN-02 with a logic analyzer on GPIO 3 and on the AC relay and K1 drive
+- **Work:** (FW-23's result lists the start-up steps to watch.) Repeat BN-02 with a logic analyzer on GPIO 3 and on the AC relay and K1 drive
   signals, with no live load. For options A, B and C, force software, panic, interrupt-watchdog and
   task-watchdog resets, and an OTA with its trial boot and a rollback. Then a USB chip reset, a
   power cycle, a crash loop, and a boot with a corrupted record. Measure the boot time added

@@ -69,10 +69,11 @@ const char* wire(LoadResult r) {
 Lamp::Lamp(const config::Config& cfg, storage::Backend& backend, alerts::AlertSink& alerts)
     : cfg_(cfg), be_(backend), alerts_(alerts) {}
 
-LoadResult Lamp::begin(Now now) {
+LoadResult Lamp::begin(Now now, bool held) {
   started_       = true;
-  last_power_    = false;  // boot: both relays off (FR-A4)
-  last_mono_s_   = now.mono_s;
+  start_unsaved_ = false;
+  last_power_    = held;
+  last_mono_s_   = held ? 0 : now.mono_s;  // held: on since before this boot's clock started
   last_commit_s_ = now.mono_s;
   status_        = Status::Ok;
 
@@ -127,8 +128,9 @@ void Lamp::accrue(bool uv_power, Now now) {
     if (epoch_unix_ == 0 || now.unix_s == 0) age_s_ = sat_add(age_s_, dt);
   }
   if (uv_power && !last_power_) {
-    starts_ = sat_add(starts_, 1);
-    dirty_  = true;
+    starts_        = sat_add(starts_, 1);
+    dirty_         = true;
+    start_unsaved_ = true;
   }
   last_power_ = uv_power;
 }
@@ -177,7 +179,7 @@ void Lamp::tick(bool uv_power, Now now) {
   accrue(uv_power, now);
   syncWall(now);
   evaluate(now);
-  if (dirty_ && now.mono_s - last_commit_s_ >= kCommitIntervalS) commit(now);
+  if (dirty_ && (start_unsaved_ || now.mono_s - last_commit_s_ >= kCommitIntervalS)) commit(now);
 }
 
 bool Lamp::replaced(Now now) {
@@ -232,6 +234,7 @@ bool Lamp::commit(Now now) {
   put32(buf + 22, age_s_);
   put32(buf + kLen - 4, storage::crc32(buf, kLen - 4));
   last_commit_s_ = now.mono_s;  // a failure retries after the interval too
+  start_unsaved_ = false;
   if (be_.write(kKey, buf, sizeof buf)) {
     dirty_ = false;
     ++commits_;

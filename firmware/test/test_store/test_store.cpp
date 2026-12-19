@@ -106,6 +106,8 @@ void test_round_trip_all_settings() {
   a.set(Key::Buzzer, 1);
   a.set(Key::DiagRaw, 1);  // not persisted
   a.setControlMode(ControlMode::Auto);
+  a.setUvReset(config::UvReset::Off);
+  a.setValveReset(config::ValveReset::Hold);
   a.setDeviceId("well-2");
   config::ChannelCal cal{};
   cal.n      = 2;
@@ -118,6 +120,8 @@ void test_round_trip_all_settings() {
   storage::LoadReport  r =
       storage::decode_config(blob.data(), blob.size(), b, storage::kMigrations,
                              storage::kMigrationCount);
+  TEST_ASSERT_TRUE(b.uvReset() == config::UvReset::Off);
+  TEST_ASSERT_TRUE(b.valveReset() == config::ValveReset::Hold);
   TEST_ASSERT_TRUE(r.status == LoadStatus::Loaded);
   TEST_ASSERT_FALSE(r.warn);
   TEST_ASSERT_EQUAL_UINT16(config::kSchema, r.stored_schema);
@@ -222,11 +226,15 @@ void test_bad_local_settings_take_defaults() {
   a.setControlMode(ControlMode::Auto);
   std::vector<uint8_t> blob = encode(a);
   blob[find_record(blob, 100)] = 7;  // no such control mode
+  blob[find_record(blob, 104)] = 2;
+  blob[find_record(blob, 105)] = 3;
   fix_crc(blob);
   Config              c;
   storage::LoadReport r = storage::decode_config(blob.data(), blob.size(), c, nullptr, 0);
   TEST_ASSERT_TRUE(r.warn);
   TEST_ASSERT_TRUE(c.controlMode() == ControlMode::Manual);  // the safe default
+  TEST_ASSERT_TRUE(c.uvReset() == config::UvReset::Off);
+  TEST_ASSERT_TRUE(c.valveReset() == config::ValveReset::Close);
 }
 
 // --- migration ---------------------------------------------------------------------------

@@ -3,9 +3,9 @@
 // Hardware watchdog (FR-A4). Task FW-05.
 //
 // The ESP-IDF task watchdog on the S3's timer group, with panic on: a subscribed task that
-// stops feeding for kWatchdogTimeoutS reboots the unit. The reboot then runs FR-A7's
-// relays-off write first, and the interlock boots closed with its persisted latches
-// (FR-A4: valve closed, latches preserved). The idle task on CPU 0 stays watched too,
+// stops feeding for kWatchdogTimeoutS reboots the unit. The reboot then
+// puts every relay in a known state first (FR-A7), off or held as FR-A8 decides, and the
+// interlock loads its persisted latches (FR-A4). The idle task on CPU 0 stays watched too,
 // as the core configures it.
 //
 // FW-06 subscribes each of the five tasks (§7.2) from inside the task. Until then setup()

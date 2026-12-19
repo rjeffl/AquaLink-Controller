@@ -9,7 +9,8 @@
 //
 // - **Inputs.** Debounced DI levels from the `io` task, energized = 1. Until DI 1, DI 2
 //   and DI 5 have each settled once after boot the interlock isn't ticked, and both relays
-//   stay off. After that an input gone invalid (the bus lost for 1 s) reads as its safe
+//   stay off, or as a warm reset left them if logic/warm_reset holds them (FR-A8). A held boot
+//   that hasn't settled within warm::kValidateS turns them off. After that an input gone invalid (the bus lost for 1 s) reads as its safe
 //   state: no 12 V, not ready, branch dead. So a bus outage past
 //   `valve_fault_debounce_s` latches `valve_branch_fault`: with no inputs, nothing about
 //   the valve can be trusted.
@@ -31,6 +32,7 @@
 #include "logic/alerts.h"
 #include "logic/interlock.h"
 #include "logic/lamp.h"
+#include "logic/warm_reset.h"
 #include "storage/nvs_store.h"
 
 namespace aqualink::controller {
@@ -53,6 +55,15 @@ struct DiFrame {
   uint8_t valid;   // settled inputs
 };
 
+// FR-A8, contract §3.1 `reset`: the two settings, and what the last boot did.
+struct ResetView {
+  config::UvReset    uv_reset;
+  config::ValveReset valve_reset;
+  warm::UvDid        uv;
+  warm::ValveDid     valve;
+  warm::Reason       reason;
+};
+
 // What the ui and comms tasks read, copied out once per logic tick.
 struct Snapshot {
   uint32_t              mono_s;
@@ -71,6 +82,7 @@ struct Snapshot {
   config::ControlMode   control_mode;
   bool                  buzzer;       // the `buzzer` setting, for the panel (FR-UI2)
   BootReason            boot_reason;
+  ResetView             reset;
   int32_t               restart_s;    // until a requested restart; -1 for none
   uint8_t               di_levels;
   uint8_t               di_valid;
@@ -83,8 +95,9 @@ class Controller {
   Controller(config::Config& cfg, storage::Backend& backend, alerts::AlertRegistry& alerts);
 
   // Boot: loads the latches (through the interlock), the persisted modes and the lamp
-  // record, and raises the boot alerts. Both relays off.
-  void begin(BootReason reason, const storage::LoadReport& cfg_report, Now now);
+  // record, and raises the boot alerts. Both relays off, except one that `boot` holds (FR-A8).
+  void begin(BootReason reason, const storage::LoadReport& cfg_report, Now now,
+             const warm::Boot& boot = warm::Boot{});
 
   // One logic tick with the latest debounced inputs.
   void tick(const DiFrame& di, Now now);
@@ -99,6 +112,9 @@ class Controller {
   size_t               ackAllInfo(alerts::AckSource src, Now now);
   // Local setting: panel or serial console only (contract §4.0).
   void                 setControlMode(config::ControlMode m);
+  // FR-A8, the same rule. No relay moves: the next reset uses it.
+  void                 setUvReset(config::UvReset v) { cfg_.setUvReset(v); }
+  void                 setValveReset(config::ValveReset v) { cfg_.setValveReset(v); }
 
   // --- panel, after the ui task's confirm guard (FR-UI3, FR-UI4) ---
   void panelClear(Now now);
@@ -110,6 +126,11 @@ class Controller {
   // seconds to wait. A request can't be cancelled, and asking again changes nothing.
   uint32_t requestRestart(Now now);
   bool     restartDue(Now now) const { return restart_wanted_ && ilk_.openHoldLeft(now) == 0; }
+
+  // FR-A8. True once the interlock has run, or a held boot has been given up: the record of
+  // this boot's state replaces the one saved at its start, and the backstop timer stops.
+  bool         validated() const { return started_ || !holding_; }
+  warm::Record warmRecord(Now now) const;
 
   // Before an OTA reboot: commits what's pending.
   bool flush(Now now);
@@ -123,6 +144,7 @@ class Controller {
   interlock::Inputs mapInputs(const DiFrame& di) const;
   void              persistModes();
   interlock::PersistedModes loadModes();
+  void              followReopen();
 
   config::Config&        cfg_;
   storage::Backend&      be_;
@@ -134,6 +156,11 @@ class Controller {
   BootReason boot_reason_  = BootReason::PowerOn;
   bool       started_      = false;
   bool       restart_wanted_ = false;
+  bool       holding_      = false;  // a relay is held and the interlock hasn't run yet
+  warm::UvDid    uv_did_     = warm::UvDid::Off;
+  warm::ValveDid valve_did_  = warm::ValveDid::Closed;
+  warm::Reason   reset_why_  = warm::Reason::ColdBoot;
+  uint32_t       crash_age_s_[warm::kPriorCrashes] = {warm::kNoCrash, warm::kNoCrash};  // at boot
   DiFrame    di_{0, 0};
   uint32_t   saved_modes_rev_ = 0;
   uint32_t   modes_writes_    = 0;

@@ -14,6 +14,7 @@
 #include <freertos/task.h>
 #include <SPI.h>
 #include <Wire.h>
+#include <driver/gpio.h>
 
 #include <cmath>
 #include <cstdio>
@@ -38,6 +39,7 @@ constexpr uint8_t  kRegInput0  = 0x00;
 constexpr uint8_t  kRegInput1  = 0x01;
 constexpr uint8_t  kRegOutput0 = 0x02;
 constexpr uint8_t  kRegOutput1 = 0x03;
+constexpr uint8_t  kRegConfig0 = 0x04;  // 1 = input
 constexpr uint8_t  kRegConfig1 = 0x05;  // 1 = input, AW9523B datasheet
 constexpr uint8_t  kIn5To8Bits = 0xF0;  // P1_4-P1_7, the pins IN5-IN8 read through
 constexpr uint32_t kI2cHz      = 400000;
@@ -113,20 +115,57 @@ EarlyOff early_write(uint8_t addr, uint8_t reg, uint8_t value) {
   return EarlyOff::NoAck;
 }
 
-EarlyOffReport relays_off_early() {
+bool early_read(uint8_t addr, uint8_t reg, uint8_t* out) {
+  for (int attempt = 0; attempt < 20; ++attempt) {
+    if (attempt) delay(1);
+    Wire.beginTransmission(addr);
+    Wire.write(reg);
+    if (Wire.endTransmission(false) != 0) continue;
+    if (Wire.requestFrom(addr, static_cast<uint8_t>(1)) != 1) continue;
+    *out = static_cast<uint8_t>(Wire.read());
+    return true;
+  }
+  return false;
+}
+
+// `read(addr, reg, &value)` is early_read() or m5::In_I2C's.
+template <typename Read>
+RelayLatches read_latches(Read read) {
+  RelayLatches r;
+  uint8_t out = 0, cfg = 0, ac_out = 0, ac_dir = 0, ac_hiz = 0;
+  if (!read(kExpanderB, kRegOutput0, &out) || !read(kExpanderB, kRegConfig0, &cfg) ||
+      !read(kAcExpander, kAcRegOut, &ac_out) || !read(kAcExpander, kAcRegDir, &ac_dir) ||
+      !read(kAcExpander, kAcRegHiZ, &ac_hiz)) {
+    return r;
+  }
+  r.ok = true;
+  r.dc = static_cast<uint8_t>(out & ~cfg & kRelayBits);
+  r.ac = (ac_out & ac_dir & ~ac_hiz & kAcRelayBit) != 0;
+  return r;
+}
+
+bool g_early_bus = false;  // Wire is open on the internal bus
+
+// Opens the bus and releases the expanders from reset.
+void early_bus_begin() {
   // The internal bus's pins, from M5StamPLC's pin_config.h.
   i2c_bus_recover(STAMPLC_PIN_I2C_INTER_SDA, STAMPLC_PIN_I2C_INTER_SCL);
   // The core's Wire, released before M5StamPLC.begin() opens the port its own way.
-  if (!Wire.begin(STAMPLC_PIN_I2C_INTER_SDA, STAMPLC_PIN_I2C_INTER_SCL, kI2cHz)) {
-    return EarlyOffReport{EarlyOff::BusFailed, EarlyOff::BusFailed};
-  }
+  g_early_bus = Wire.begin(STAMPLC_PIN_I2C_INTER_SDA, STAMPLC_PIN_I2C_INTER_SCL, kI2cHz);
   // GPIO 3 is the LCD's reset, and it holds both IO expanders in reset too. A chip reset
   // (power-on, brownout, USB) leaves it undriven, and 0x43 and 0x59 do not answer until
   // M5GFX drives it high inside M5.begin() (bench, 2026-10-06). A CPU reset leaves it high,
-  // and the expander keeps its latch.
-  pinMode(STAMPLC_PIN_LCD_RST, OUTPUT);
+  // and the expander keeps its latch. The level goes first: an output enabled while the pin's
+  // latch is still low would reset both expanders, and drop a held relay.
   digitalWrite(STAMPLC_PIN_LCD_RST, HIGH);
+  pinMode(STAMPLC_PIN_LCD_RST, OUTPUT);
+  // A reset inside board_begin() can leave the pad frozen, at high.
+  gpio_hold_dis(static_cast<gpio_num_t>(STAMPLC_PIN_LCD_RST));
   delay(2);
+}
+
+EarlyOffReport relays_write_early(bool hold_dc, bool hold_ac) {
+  if (!g_early_bus) return EarlyOffReport{EarlyOff::BusFailed, EarlyOff::BusFailed};
   // The latch alone, not the direction: a relay pin still configured as an output goes
   // low. M5GFX pulses GPIO 3 again inside M5.begin(), which resets the expander to its
   // defaults before io_expander_b_init() runs. That function sets each relay pin to an
@@ -134,20 +173,56 @@ EarlyOffReport relays_off_early() {
   // relay closes for one I2C transaction. It does not: no contact closed through five
   // power cycles on a logic analyzer (bench, 2026-10-07).
   EarlyOffReport r;
-  r.dc = early_write(kExpanderB, kRegOutput0, 0x00);
+  r.dc = hold_dc ? EarlyOff::Held : early_write(kExpanderB, kRegOutput0, 0x00);
   // The AC relay: the latch alone, as above. A CPU reset (software, panic, interrupt or
   // task watchdog) leaves this expander's latch, REL_EN included, as it was: the relay stays
   // energized until this write (BN-02, 2026-12-09). After a chip reset GPIO 3 held it in
   // reset, so its pins are inputs at high impedance and the write changes nothing. A module
   // that isn't fitted (a bench without it) reads as no_ack, after the 20 ms of retries.
-  r.ac = early_write(kAcExpander, kAcRegOut, 0x00);
+  r.ac = hold_ac ? EarlyOff::Held : early_write(kAcExpander, kAcRegOut, 0x00);
   Wire.end();
+  g_early_bus = false;
   return r;
 }
 
+// M5StamPLC.begin() with a display config of our own, and io_expander_b_init() optional: it
+// sets every relay pin to an input and then writes it low. The rest is begin()'s body in 1.2.0,
+// without the features AquaLink leaves off. Its steps are protected, so this derived class
+// names them; it adds no state.
+struct HeldBegin : m5::M5_STAMPLC {
+  static void run(m5::M5_STAMPLC& plc, const m5::M5Unified::config_t& cfg, bool expander_b) {
+    M5.begin(cfg);
+    (plc.*(&HeldBegin::i2c_init))();
+    (plc.*(&HeldBegin::io_expander_a_init))();
+    if (expander_b) (plc.*(&HeldBegin::io_expander_b_init))();
+    (plc.*(&HeldBegin::lm75b_init))();
+    (plc.*(&HeldBegin::ina226_init))();
+    (plc.*(&HeldBegin::rx8130_init))();
+  }
+};
+
 }  // namespace
 
-EarlyOffReport board_relays_off_early() { return g_early_off = relays_off_early(); }
+EarlyOffReport board_relays_off_early() {
+  early_bus_begin();
+  return board_relays_write_early(false, false);
+}
+
+RelayLatches board_latches_early() {
+  early_bus_begin();
+  return g_early_bus ? read_latches(early_read) : RelayLatches{};
+}
+
+EarlyOffReport board_relays_write_early(bool hold_dc, bool hold_ac) {
+  return g_early_off = relays_write_early(hold_dc, hold_ac);
+}
+
+RelayLatches board_read_latches() {
+  if (!i2c_mine(__func__)) return RelayLatches{};
+  return read_latches([](uint8_t addr, uint8_t reg, uint8_t* out) {
+    return m5::In_I2C.readRegister(addr, reg, out, 1, kI2cHz);
+  });
+}
 
 EarlyOffReport board_early_off_result() { return g_early_off; }
 
@@ -156,6 +231,7 @@ const char* board_wire(EarlyOff r) {
     case EarlyOff::Ok:        return "ok";
     case EarlyOff::BusFailed: return "bus_failed";
     case EarlyOff::NoAck:     return "no_ack";
+    case EarlyOff::Held:      return "held";
   }
   return "unknown";
 }
@@ -167,9 +243,19 @@ void board_i2c_claim() {
 
 uint32_t board_i2c_violations() { return g_i2c_violations; }
 
-bool board_ac_begin() {
+bool board_ac_begin(bool hold) {
   if (!i2c_mine(__func__)) return false;
   g_ac_up    = false;
+  if (hold) {
+    const RelayLatches r = board_read_latches();
+    g_ac_up              = r.ok && r.ac;
+    if (g_ac_up) {
+      LOG_I(kTag, "ac_module relay=held");
+    } else {
+      LOG_E(kTag, "ac_module held relay is off, answered=%d", r.ok);
+    }
+    return g_ac_up;
+  }
   uint8_t id = 0;
   uint8_t dir = 0;
   uint8_t hiz = 0;
@@ -207,14 +293,30 @@ bool board_read_ac_relay(bool* on) {
   return true;
 }
 
-void board_begin() {
+void board_begin(bool hold_dc, bool hold_ac) {
   // The global SPI gets the LCD/SD bus pins before M5StamPLC.begin(). SD.begin() would
   // otherwise start it on the board definition's defaults, G11-G13, one of which is the
   // internal I2C's SDA (GateLink bring-up).
   SPI.begin(kSpiSck, kSpiMiso, kSpiMosi, -1);
   // Every relay output stayed off through this, on a logic analyzer, across power cycles
   // and a watchdog reset (GateLink bench, 2026-10-07). BN-02 repeats it for AquaLink.
-  M5StamPLC.begin();
+  const bool hold = hold_dc || hold_ac;
+  if (hold) {
+    // clear_display off starts the panel without its reset, but not always: in M5GFX 0.2.27 a
+    // failed detection retries with the reset, and its scan for other boards drives GPIO 3. The
+    // pad hold keeps the pin high whatever the library writes to it.
+    const auto rst = static_cast<gpio_num_t>(STAMPLC_PIN_LCD_RST);
+    gpio_hold_en(rst);
+    auto cfg          = M5.config();
+    cfg.clear_display = false;
+    HeldBegin::run(M5StamPLC, cfg, !hold_dc);
+    // The library may have left the pin low or an input behind the hold.
+    digitalWrite(STAMPLC_PIN_LCD_RST, HIGH);
+    pinMode(STAMPLC_PIN_LCD_RST, OUTPUT);
+    gpio_hold_dis(rst);
+  } else {
+    M5StamPLC.begin();
+  }
   // Lit, so the boot page shows.
   M5StamPLC.setBacklight(true);
   // The library's landscape default. GateLink turned it 180 degrees for its mounting;

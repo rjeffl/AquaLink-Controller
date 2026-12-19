@@ -14,6 +14,7 @@
 //   uv on|off|auto            valve open|closed|auto      (contract §4.1, §4.2)
 //   lamp replaced             ack <alert_id> | ack all    (contract §4.4)
 //   control manual|auto confirm                           (contract §4.0)
+//   reset uv off|hold confirm | reset valve close|reopen|hold confirm | reset show  (FR-A8)
 //   net wifi <ssid> [<password>] confirm                  (contract §1.5: local only)
 //   net mqtt <host> <port> <user> [<password>] confirm
 //   net show                                              (never prints a password)
@@ -49,6 +50,8 @@ enum class Kind : uint8_t {
   ModbusShow, ModbusCommission,
   // FW-11
   LogShow, EventsShow, StorageStatus,
+  // FW-23
+  ResetUv, ResetValve, ResetShow,
 };
 
 inline constexpr uint32_t kShowDefault = 50;  // entries, for `show` with no count
@@ -59,6 +62,7 @@ struct Command {
   Kind            kind  = Kind::None;
   uint8_t         arg   = 0;     // Uv: interlock::UvCmd; Valve: interlock::ValveCmd;
                                  // Control: config::ControlMode; Sim: the knob's new value (1/0);
+                                 // ResetUv: config::UvReset; ResetValve: config::ValveReset;
                                  // LogStream: 1/0; LogLevel: log::Level; CalSet/CalClear: channel
   SimKnob         knob  = SimKnob::Lamp;
   alerts::AlertId alert = alerts::AlertId::Count;

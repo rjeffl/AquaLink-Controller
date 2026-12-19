@@ -11,6 +11,8 @@
 //   102      network credentials; data = ssid, wifi pass, mqtt host, mqtt user, mqtt pass,
 //            each length u8 + characters, then mqtt port u16
 //   103      console password (FW-19); data = the characters, no NUL. Absent = unset
+//   104      uv_reset (FW-23); data = u8 (0 off, 1 hold)
+//   105      valve_reset (FW-23); data = u8 (0 close, 1 reopen, 2 hold)
 //   110 + ch calibration for channel ch; data = n u8, then n × (volts f32, psi f32)
 // A reader skips IDs it doesn't know, so a dropped setting needs no migration step.
 //
@@ -45,6 +47,8 @@ constexpr uint8_t kIdControlMode = 100;
 constexpr uint8_t kIdDeviceId    = 101;
 constexpr uint8_t kIdNet         = 102;
 constexpr uint8_t kIdConsolePass = 103;
+constexpr uint8_t kIdUvReset     = 104;
+constexpr uint8_t kIdValveReset  = 105;
 constexpr uint8_t kIdCalBase     = 110;
 
 void put16(uint8_t* p, uint16_t v) {
@@ -145,6 +149,10 @@ size_t encode_config(const Config& cfg, uint8_t* out, size_t cap) {
   }
   buf[0] = static_cast<uint8_t>(cfg.controlMode());
   if (!put_record(out, cap, &pos, kIdControlMode, buf, 1)) return 0;
+  buf[0] = static_cast<uint8_t>(cfg.uvReset());
+  if (!put_record(out, cap, &pos, kIdUvReset, buf, 1)) return 0;
+  buf[0] = static_cast<uint8_t>(cfg.valveReset());
+  if (!put_record(out, cap, &pos, kIdValveReset, buf, 1)) return 0;
   const char* id = cfg.deviceId();
   if (!put_record(out, cap, &pos, kIdDeviceId, reinterpret_cast<const uint8_t*>(id),
                   std::strlen(id)))
@@ -266,6 +274,15 @@ LoadReport decode_config(const uint8_t* data, size_t len, Config& cfg, const Mig
       } else {
         ++r.defaulted;
       }
+    } else if (id == kIdUvReset) {
+      // Unreadable: the valve and UV both off at a reset, not the default.
+      const bool ok = n == 1 && d[0] <= static_cast<uint8_t>(config::UvReset::Hold);
+      cfg.setUvReset(ok ? static_cast<config::UvReset>(d[0]) : config::UvReset::Off);
+      if (!ok) ++r.defaulted;
+    } else if (id == kIdValveReset) {
+      const bool ok = n == 1 && d[0] <= static_cast<uint8_t>(config::ValveReset::Hold);
+      cfg.setValveReset(ok ? static_cast<config::ValveReset>(d[0]) : config::ValveReset::Close);
+      if (!ok) ++r.defaulted;
     } else if (id == kIdDeviceId) {
       char s[config::kDeviceIdMax + 1] = {};
       if (n <= config::kDeviceIdMax) std::memcpy(s, d, n);

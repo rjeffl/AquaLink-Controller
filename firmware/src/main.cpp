@@ -2,7 +2,8 @@
 //
 // AquaLink: boot. Tasks FW-01, FW-05, FW-06.
 //
-// setup() writes every relay off first (FR-A7), brings the board up, reads the RTC, arms
+// setup() puts every relay in a known state first, off unless a warm reset holds it (FR-A7,
+// FR-A8, app/warm_boot.h), brings the board up, reads the RTC, arms
 // the watchdog (FR-A4) and hands over to the five tasks (app/tasks.h, PRD §7.2). The
 // Arduino loop task then ends.
 
@@ -12,6 +13,7 @@
 #include <ctime>
 
 #include "app/tasks.h"
+#include "app/warm_boot.h"
 #include "board/board_stamplc.h"
 #include "board/spi_bus.h"
 #include "board/watchdog.h"
@@ -63,9 +65,10 @@ void serial_sink(const char* line, size_t len) {
 }  // namespace
 
 void setup() {
-  // FR-A7: relays off before anything else runs. A CPU reset doesn't reset the expander,
-  // so this write is what makes "valve closed" true after a watchdog or panic.
-  const aqualink::EarlyOffReport relays_off = aqualink::board_relays_off_early();
+  // FR-A7: the relays before anything else runs. A CPU reset doesn't reset the expanders, so
+  // this is what turns a relay off after a watchdog or panic, or keeps it on (FR-A8).
+  const aqualink::warm::Boot& warm = aqualink::warm_boot::relays_first(esp_reset_reason());
+  const aqualink::EarlyOffReport relays_off = aqualink::board_early_off_result();
 
   // 4 KB, not the core's 256 bytes, so a console reply of a dozen lines goes into the ring
   // in one call and never waits on the host. Set before begin(), which keeps it. begin()
@@ -84,18 +87,24 @@ void setup() {
 
   LOG_I("boot", "aqualink version=%s git=%s", AQUALINK_VERSION, AQUALINK_GIT);
   LOG_I("boot", "reset=%s", reset_reason_name(esp_reset_reason()));
-  if (relays_off.dc == aqualink::EarlyOff::Ok && relays_off.ac == aqualink::EarlyOff::Ok) {
-    LOG_I("boot", "relays_off=ok dc=ok ac=ok");
+  auto good = [](aqualink::EarlyOff e) {
+    return e == aqualink::EarlyOff::Ok || e == aqualink::EarlyOff::Held;
+  };
+  if (good(relays_off.dc) && good(relays_off.ac)) {
+    LOG_I("boot", "relays_off=ok dc=%s ac=%s", aqualink::board_wire(relays_off.dc),
+          aqualink::board_wire(relays_off.ac));
   } else {
     LOG_E("boot", "relays_off=failed dc=%s ac=%s", aqualink::board_wire(relays_off.dc),
           aqualink::board_wire(relays_off.ac));
   }
 
+  LOG_I("boot", "warm uv_held=%d valve_held=%d resume=%d reason=%s", warm.start.hold_uv,
+        warm.start.hold_valve, warm.start.resume, aqualink::warm::wire(warm.reason));
+
   // setup() owns the internal I2C bus until the `io` task claims it.
   aqualink::board_i2c_claim();
   aqualink::spi_bus_init();
-  aqualink::board_begin();
-  aqualink::board_ac_begin();
+  aqualink::warm_boot::board_start();
   bool ac_on = true;
   if (aqualink::board_read_ac_relay(&ac_on)) {
     LOG_I("boot", "ac_relay=%s", ac_on ? "on" : "off");
@@ -119,7 +128,7 @@ void setup() {
   aqualink::watchdog_begin();
   aqualink::app::begin_log_queue();
   aqualink::app::start(boot_reason(esp_reset_reason()), rtc_unix,
-                       AQUALINK_VERSION "+g" AQUALINK_GIT);
+                       AQUALINK_VERSION "+g" AQUALINK_GIT, warm);
   LOG_I("boot", "ready");
 }
 

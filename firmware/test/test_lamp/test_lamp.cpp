@@ -441,12 +441,14 @@ void test_commits_on_slow_cadence() {
   r.begin();
   const int w = nvs.writes;
   r.power     = true;
-  r.run(Lamp::kCommitIntervalS - 1);
-  TEST_ASSERT_EQUAL(w, nvs.writes);
   r.run(1);
+  TEST_ASSERT_EQUAL(w + 1, nvs.writes);  // a start is saved at once (FR-A8)
+  r.run(Lamp::kCommitIntervalS - 1);
   TEST_ASSERT_EQUAL(w + 1, nvs.writes);
+  r.run(1);
+  TEST_ASSERT_EQUAL(w + 2, nvs.writes);
   r.runCoarse(24 * kH, 10);
-  TEST_ASSERT_EQUAL(w + 25, nvs.writes);  // hourly, not per tick
+  TEST_ASSERT_EQUAL(w + 26, nvs.writes);  // hourly, not per tick
 }
 
 void test_reboot_restores_counts_within_documented_loss() {

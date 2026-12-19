@@ -11,7 +11,9 @@
 //   B  panel shutdown, or enable while a shutdown holds (FR-UI4). Press twice.
 //   C  clear latched safety faults (FR-UI3). Press twice. The only clear there is.
 //
-// Pages (FR-UI1): summary, pump and tank, alerts, network. "Home" is the alert page while
+//      With no latch, on the warm-reset page: the next FR-A8 setting. Press twice.
+//
+// Pages (FR-UI1): summary, pump and tank, alerts, network, warm reset. "Home" is the alert page while
 // the roll-up is `fault` and the summary otherwise.
 //   - A fault that starts, or a new alert while one holds, jumps to the alert page (FR-UI2).
 //   - With no press for kIdleReturnMs the panel goes home, so a person who pages away from
@@ -31,7 +33,7 @@
 
 namespace aqualink::ui {
 
-enum class Page : uint8_t { Summary, Pump, Alerts, Network, Count };
+enum class Page : uint8_t { Summary, Pump, Alerts, Network, Reset, Count };
 inline constexpr uint8_t kPageCount = static_cast<uint8_t>(Page::Count);
 
 enum class Beep : uint8_t { None, Chirp, Alarm };

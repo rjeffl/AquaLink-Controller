@@ -7,8 +7,8 @@ FW-07 and later comms tasks, HA-01 and later HA tasks
 **Status:** Accepted, revision 10 (2026-12-19). Later changes are numbered revisions with a
 note here.
 
-> **Revision 10.** From PRD v0.22. The plan task is named for each; FW-22's part is in
-> firmware, the rest isn't yet.
+> **Revision 10.** From PRD v0.22. The plan task is named for each; FW-22's and
+> FW-23's parts are in firmware, FW-24's isn't yet.
 > - **Warm resets** (FR-A8, FW-23): `state/health.reset` reports the two local settings and what
 >   the last boot did. In `manual`, UV power and an open request that were in force now carry on
 >   after a warm reset by default (§4.0), which revises the 2026-12-06 decision.

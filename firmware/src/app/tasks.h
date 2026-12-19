@@ -37,6 +37,7 @@
 
 #include "clock/clock.h"
 #include "logic/controller.h"
+#include "logic/warm_reset.h"
 
 namespace aqualink::app {
 
@@ -47,7 +48,8 @@ void begin_log_queue();
 // Boot: NVS, config, wall time from `rtc_unix` (0 if the RTC had nothing), the controller.
 // Then the tasks. setup() calls it last, holding the I2C bus until io claims it. `fw` is
 // the version and commit for Discovery and state/health ("0.1.0+g1a2b3c4"); only main.cpp
-// sees the commit define.
-void start(controller::BootReason reason, int64_t rtc_unix, const char* fw);
+// sees the commit define. `boot` is what setup() did with the relays (FR-A8).
+void start(controller::BootReason reason, int64_t rtc_unix, const char* fw,
+           const warm::Boot& boot);
 
 }  // namespace aqualink::app

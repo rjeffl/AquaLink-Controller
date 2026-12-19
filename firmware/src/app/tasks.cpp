@@ -18,6 +18,7 @@
 #include <cstring>
 #include <ctime>
 
+#include "app/warm_boot.h"
 #include "board/board_stamplc.h"
 #include "board/debounce.h"
 #include "board/rs485_esp.h"
@@ -78,7 +79,7 @@ clock::Clock           g_clock;  // logic task only, after start()
 SemaphoreHandle_t      g_model = nullptr;
 
 // --- queues -------------------------------------------------------------------------------
-enum class PanelAction : uint8_t { Clear, Shutdown, Enable };
+enum class PanelAction : uint8_t { Clear, Shutdown, Enable, NextReset };
 
 struct LogLine {
   uint8_t len;
@@ -195,7 +196,7 @@ void io_task(void*) {
 
   debounce::Debouncer di;
   sim::Plant          plant;
-  interlock::Outputs  want{false, false};
+  interlock::Outputs  want{false, false};     // q_out has start()'s before the first pass
   interlock::Outputs  written{false, false};
   uint32_t            pass         = 0;
   uint32_t            write_errors = 0;
@@ -310,6 +311,14 @@ const char* name(interlock::ValveCmd c) {
                                                : "valve auto";
 }
 
+// FR-A8: the settings the next warm reset will use.
+void reply_reset() {
+  char msg[80];
+  snprintf(msg, sizeof msg, "reset uv=%s valve=%s, used at the next reset",
+           config::wire(g_cfg.uvReset()), config::wire(g_cfg.valveReset()));
+  reply(msg);
+}
+
 void run_command(const console::Command& c, clock::Now now) {
   char msg[160];
   bool ok = false;
@@ -351,6 +360,19 @@ void run_command(const console::Command& c, clock::Now now) {
       snprintf(msg, sizeof msg, "control_mode=%s",
                config::wire(static_cast<config::ControlMode>(c.arg)));
       reply(msg);
+      break;
+    case console::Kind::ResetUv:
+      g_ctl.setUvReset(static_cast<config::UvReset>(c.arg));
+      note_setting("uv_reset", true, now);
+      reply_reset();
+      break;
+    case console::Kind::ResetValve:
+      g_ctl.setValveReset(static_cast<config::ValveReset>(c.arg));
+      note_setting("valve_reset", true, now);
+      reply_reset();
+      break;
+    case console::Kind::ResetShow:
+      reply_reset();
       break;
     case console::Kind::NetWifi:
     case console::Kind::NetMqtt: {
@@ -537,6 +559,16 @@ void logic_task(void*) {
           post_event(storage::make_event(storage::EventKind::Panel, now, "enable"));
           g_ctl.panelEnable(now);
           break;
+        case PanelAction::NextReset: {
+          config::UvReset    uv    = g_cfg.uvReset();
+          config::ValveReset valve = g_cfg.valveReset();
+          config::next_reset(&uv, &valve);
+          g_ctl.setUvReset(uv);
+          g_ctl.setValveReset(valve);
+          LOG_I("logic", "panel reset uv=%s valve=%s", config::wire(uv), config::wire(valve));
+          note_setting("uv_reset, valve_reset", true, now);
+          break;
+        }
       }
     }
     console::Command c;
@@ -545,6 +577,11 @@ void logic_task(void*) {
     while (xQueueReceive(q_mqtt, &rq, 0) == pdTRUE) run_mqtt(rq, now);
 
     g_ctl.tick(di, now);
+    // FR-A8: until then the record that start-up saved stands.
+    if (g_ctl.validated()) {
+      warm_boot::save(g_ctl.warmRecord(now));
+      warm_boot::stop_backstop();
+    }
     const interlock::Outputs   out  = g_ctl.outputs();
     const controller::Snapshot snap = g_ctl.snapshot(now);
     const bool     restart   = g_ctl.restartDue(now);
@@ -632,6 +669,7 @@ void ui_task(void*) {
           case ui::Action::ClearLatches: pa = PanelAction::Clear;    break;
           case ui::Action::Shutdown:     pa = PanelAction::Shutdown; break;
           case ui::Action::Enable:       pa = PanelAction::Enable;   break;
+          case ui::Action::NextReset:    pa = PanelAction::NextReset; break;
           case ui::Action::None:         send = false;               break;
         }
         if (send && xQueueSend(q_panel, &pa, 0) != pdTRUE) LOG_E("ui", "panel action dropped");
@@ -687,6 +725,10 @@ void print_status() {
            static_cast<unsigned>(s.lamp.lamp_h_tenths / 10),
            static_cast<unsigned>(s.lamp.lamp_h_tenths % 10), static_cast<unsigned>(s.lamp.lamp_d),
            static_cast<unsigned>(s.lamp.starts), lamp::wire(s.lamp.status), s.pump_on, s.mains);
+  reply(m);
+  snprintf(m, sizeof m, "reset uv_reset=%s valve_reset=%s last_boot uv=%s valve=%s reason=%s",
+           config::wire(s.reset.uv_reset), config::wire(s.reset.valve_reset),
+           warm::wire(s.reset.uv), warm::wire(s.reset.valve), warm::wire(s.reset.reason));
   reply(m);
   snprintf(m, sizeof m, "control=%s boot=%s di=0x%02x valid=0x%02x uptime_s=%u log_dropped=%u",
            config::wire(s.control_mode), controller::wire(s.boot_reason), s.di_levels,
@@ -746,6 +788,7 @@ void handle_line(const char* line, bool net) {
     case console::Kind::Help:
       reply("status | reboot | quit | uv on|off|auto | valve open|closed|auto");
       reply("lamp replaced | ack <id> | ack all | control manual|auto confirm");
+      reply("reset show | reset uv off|hold confirm | reset valve close|reopen|hold confirm");
       reply("net show | net wifi <ssid> [<pass>] confirm");
       reply("net mqtt <host> <port> <user> [<pass>] confirm");
       reply("device id <id> confirm | console password <pass> confirm");
@@ -1403,7 +1446,8 @@ void begin_log_queue() {
   log::set_sink(queued_sink);
 }
 
-void start(controller::BootReason reason, int64_t rtc_unix, const char* fw) {
+void start(controller::BootReason reason, int64_t rtc_unix, const char* fw,
+           const warm::Boot& boot) {
   snprintf(g_link.fw, sizeof g_link.fw, "%s", fw);
   g_model = xSemaphoreCreateMutex();
   q_di    = xQueueCreate(1, sizeof(controller::DiFrame));
@@ -1424,9 +1468,6 @@ void start(controller::BootReason reason, int64_t rtc_unix, const char* fw) {
   q_outage = xQueueCreate(1, sizeof(OutageReply));
   q_dump   = xQueueCreate(8, sizeof(DumpLine));
   q_rtc    = xQueueCreate(1, sizeof(int64_t));
-
-  const interlock::Outputs off{false, false};
-  xQueueOverwrite(q_out, &off);
 
   g_clock.update(millis());
   int64_t step = 0;
@@ -1473,7 +1514,10 @@ void start(controller::BootReason reason, int64_t rtc_unix, const char* fw) {
   post_event(storage::make_event(storage::EventKind::Boot, g_clock.now(), "%s fw=%s",
                                  controller::wire(reason), fw));
   g_alerts.setObserver(&g_journal);
-  g_ctl.begin(reason, rep, g_clock.now());
+  g_ctl.begin(reason, rep, g_clock.now(), boot);
+  // Before io starts: its first pass writes a held relay on again, not off (FR-A8).
+  const interlock::Outputs out = g_ctl.outputs();
+  xQueueOverwrite(q_out, &out);
   if (AQUALINK_SIM) LOG_W("app", "SIMULATION BUILD: inputs simulated, relays held off");
 
   spawn(io_task, "io", 4096, 5, 1);

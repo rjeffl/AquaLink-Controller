@@ -150,7 +150,23 @@ void network(Screen* s, const View& v) {
   }
 }
 
-void prompt_row(Screen* s, const View& v) {
+// FR-A8: the two settings, what C would change them to, and what the last boot did.
+void warm_reset(Screen* s, const View& v) {
+  header(s, v, "Reset");
+  if (v.snap == nullptr) return;
+  const controller::ResetView& r = v.snap->reset;
+  config::UvReset    uv    = r.uv_reset;
+  config::ValveReset valve = r.valve_reset;
+  row(s, 1, "UV %s", config::wire(uv));
+  row(s, 2, "Valve %s", config::wire(valve));
+  config::next_reset(&uv, &valve);
+  row(s, 3, "C: UV %s", config::wire(uv));
+  row(s, 4, "   valve %s", config::wire(valve));
+  row(s, 5, "Was %s/%s", warm::wire(r.uv), warm::wire(r.valve));
+  row(s, 6, "%s", warm::wire(r.reason));
+}
+
+void prompt_row(Screen* s, Page p, const View& v) {
   constexpr size_t r = kRows - 1;
   if (v.armed != Action::None) {
     row(s, r, "%s", prompt(v.armed));
@@ -159,7 +175,7 @@ void prompt_row(Screen* s, const View& v) {
   }
   const bool held  = v.snap != nullptr && v.snap->shutdown_held;
   const bool latch = v.snap != nullptr && v.snap->any_latch;
-  row(s, r, "A>pg B:%s%s", held ? "on" : "off", latch ? " C:clear" : "");
+  row(s, r, "A>pg B:%s%s", held ? "on" : "off", latch ? " C:clear" : p == Page::Reset ? " C:set" : "");
 }
 
 }  // namespace
@@ -170,6 +186,7 @@ const char* title(Page p) {
     case Page::Pump:    return "pump";
     case Page::Alerts:  return "alerts";
     case Page::Network: return "network";
+    case Page::Reset:   return "reset";
     case Page::Count:   break;
   }
   return "";
@@ -181,9 +198,10 @@ void render(Page p, const View& v, Screen* out) {
     case Page::Pump:    pump(out, v);       break;
     case Page::Alerts:  alert_list(out, v); break;
     case Page::Network: network(out, v);    break;
+    case Page::Reset:   warm_reset(out, v); break;
     default:            summary(out, v);    break;
   }
-  prompt_row(out, v);
+  prompt_row(out, p, v);
 }
 
 }  // namespace aqualink::ui
