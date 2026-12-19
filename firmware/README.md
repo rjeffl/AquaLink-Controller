@@ -53,7 +53,8 @@ python3 scripts/ota_upload.py <controller-ip>
 
 The controller checks the signature before it switches slots, then reboots into the new
 image on trial. The image marks itself good once it reaches the broker. If it doesn't
-within 10 minutes, or it resets before then, the last good image boots. An update ends in
+within 10 minutes, or it resets before then, the last good image boots. If the valve opened
+less than `valve_min_open_s` ago, the reboot waits for the rest of it (FR-V10). An update ends in
 a reboot, so treat it as a maintenance event: in `manual` mode UV and the valve wait for
 a command afterwards.
 

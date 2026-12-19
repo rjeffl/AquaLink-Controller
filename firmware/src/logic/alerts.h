@@ -21,7 +21,8 @@
 
 namespace aqualink::alerts {
 
-// Order matches contract §5.4. Never renumber: values index static tables.
+// Never renumber: values index static tables and are stored in the event ring. An ID added
+// after contract revision 9 goes at the end, whatever its place in §5.4.
 enum class AlertId : uint8_t {
   // 1A
   UvFault, UvSenseFault, ValveCircuitFault, ValveBranchFault,
@@ -32,6 +33,8 @@ enum class AlertId : uint8_t {
   // 2
   CtFault, PumpStartDegraded, PumpShortCycle, PumpDryRun, PumpOverload,
   GeneratorFail, MainsLossShutdown, EnclosureFreeze, UnmeteredDraw, PressureDecay, AwayDecay,
+  // Added by contract revision 10 (1A)
+  ValveCloseUnconfirmed,
   Count
 };
 

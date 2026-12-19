@@ -416,18 +416,32 @@ void run_command(const console::Command& c, clock::Now now) {
         reply(msg);
       }
       break;
-    case console::Kind::Reboot:
-      // Commit what's pending first, as before an OTA reboot.
-      g_ctl.flush(now);
-      g_cfg_store.flush(static_cast<uint32_t>(g_clock.monoMs()));
-      reply("rebooting");
-      post_event(storage::make_event(storage::EventKind::Reboot, now, "console or ota"));
-      vTaskDelay(pdMS_TO_TICKS(500));  // let comms drain the reply, and store its queues
-      ESP.restart();
+    case console::Kind::Reboot: {
+      // The logic task restarts once the valve's minimum open time has passed (FR-V10).
+      const uint32_t wait = g_ctl.requestRestart(now);
+      if (wait == 0) {
+        reply("rebooting");
+      } else {
+        snprintf(msg, sizeof msg, "reboot deferred valve_min_open: in %u s",
+                 static_cast<unsigned>(wait));
+        reply(msg);
+      }
       break;
+    }
     default:
       break;
   }
+}
+
+// Commits what's pending, then gives comms and store time to drain their queues. The caller
+// restarts. Logic task, without g_model.
+void prepare_restart(const char* why, clock::Now now) {
+  xSemaphoreTake(g_model, portMAX_DELAY);
+  g_ctl.flush(now);
+  g_cfg_store.flush(static_cast<uint32_t>(g_clock.monoMs()));
+  xSemaphoreGive(g_model);
+  post_event(storage::make_event(storage::EventKind::Reboot, now, "%s", why));
+  vTaskDelay(pdMS_TO_TICKS(500));
 }
 
 // §4.7 step 7 and the effect, for a command that passed validation in comms.
@@ -533,6 +547,8 @@ void logic_task(void*) {
     g_ctl.tick(di, now);
     const interlock::Outputs   out  = g_ctl.outputs();
     const controller::Snapshot snap = g_ctl.snapshot(now);
+    const bool     restart   = g_ctl.restartDue(now);
+    const uint32_t open_hold = g_ctl.interlock().openHoldLeft(now);
     g_journal.observe(snap);
     static comms::HealthAlerts health;
     health.count = g_alerts.snapshot(health.recs, comms::kHealthMaxAlerts);
@@ -541,6 +557,12 @@ void logic_task(void*) {
     xQueueOverwrite(q_out, &out);
     xQueueOverwrite(q_state, &snap);
     xQueueOverwrite(q_health, &health);
+
+    if (restart) {
+      LOG_I("logic", "restarting");
+      prepare_restart("console or ota", now);
+      ESP.restart();
+    }
 
     // Trial boot after an OTA (FR-C5): good once the broker is reached, else roll back.
     if (g_trial) {
@@ -551,15 +573,12 @@ void logic_task(void*) {
           LOG_I("logic", "ota image marked good slot=%s", ota::running_label());
           break;
         case trial::Verdict::RollBack:
+          if (open_hold > 0) break;  // FR-V10: a planned restart too. Asked again next tick
           LOG_E("logic", "ota trial failed: no broker in %u s; rolling back",
                 static_cast<unsigned>(trial::kTrialTimeoutMs / 1000));
-          xSemaphoreTake(g_model, portMAX_DELAY);
-          g_ctl.flush(now);
-          g_cfg_store.flush(static_cast<uint32_t>(g_clock.monoMs()));
-          xSemaphoreGive(g_model);
-          post_event(storage::make_event(storage::EventKind::Reboot, now, "ota rollback: no broker"));
-          vTaskDelay(pdMS_TO_TICKS(500));  // let comms drain the line, and store its queues
+          prepare_restart("ota rollback: no broker", now);
           ota::roll_back();
+          break;
         default:
           break;
       }
@@ -658,9 +677,10 @@ void print_status() {
            interlock::wire(s.uv.mode), interlock::wire(s.uv.state), s.uv.power, s.uv.ready,
            static_cast<long>(s.uv.pending_s), s.uv.fault_latched, s.uv.sense_fault_latched);
   reply(m);
-  snprintf(m, sizeof m, "valve mode=%s state=%s relay=%d closed=%s dwell_s=%ld latch=%d/%d",
+  snprintf(m, sizeof m, "valve mode=%s state=%s relay=%d closed=%s dwell_s=%ld pending_s=%ld latch=%d/%d",
            interlock::wire(s.valve.mode), interlock::wire(s.valve.state), s.valve.relay,
            interlock::wire(s.valve.closed_reason), static_cast<long>(s.valve.dwell_s),
+           static_cast<long>(s.valve.pending_s),
            s.valve.circuit_fault_latched, s.valve.branch_fault_latched);
   reply(m);
   snprintf(m, sizeof m, "lamp h=%u.%u d=%u starts=%u status=%s pump=%d mains=%d",

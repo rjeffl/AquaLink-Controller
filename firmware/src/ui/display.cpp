@@ -56,9 +56,18 @@ void summary(Screen* s, const View& v) {
   const controller::Snapshot& n = *v.snap;
   const bool uv_latch = n.uv.fault_latched || n.uv.sense_fault_latched;
   const bool v_latch  = n.valve.circuit_fault_latched || n.valve.branch_fault_latched;
-  row(s, 1, "UV %s%s", interlock::wire(n.uv.state), uv_latch ? " LATCH" : "");
+  // A held change shows its countdown, unless a latch needs the row (FR-UV4, FR-V10).
+  if (!uv_latch && n.uv.pending == interlock::Pending::Off) {
+    row(s, 1, "UV off in %lds", static_cast<long>(n.uv.pending_s));
+  } else {
+    row(s, 1, "UV %s%s", interlock::wire(n.uv.state), uv_latch ? " LATCH" : "");
+  }
   s->alert[1] = uv_latch;
-  row(s, 2, "Valve %s%s", interlock::wire(n.valve.state), v_latch ? " LATCH" : "");
+  if (!v_latch && n.valve.pending_close) {
+    row(s, 2, "Valve close in %lds", static_cast<long>(n.valve.pending_s));
+  } else {
+    row(s, 2, "Valve %s%s", interlock::wire(n.valve.state), v_latch ? " LATCH" : "");
+  }
   s->alert[2] = v_latch;
   row(s, 3, "Pump %s", tri(n.pump_on, "on", "off"));
   row(s, 4, "Pressure: no sensor");
@@ -66,6 +75,8 @@ void summary(Screen* s, const View& v) {
   if (n.shutdown_held) {
     row(s, 6, "SHUTDOWN (panel)");
     s->alert[6] = true;
+  } else if (n.restart_s >= 0) {
+    row(s, 6, "Restart in %lds", static_cast<long>(n.restart_s));
   } else if (!n.started) {
     row(s, 6, "Waiting for inputs");
   }

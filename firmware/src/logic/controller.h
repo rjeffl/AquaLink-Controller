@@ -71,6 +71,7 @@ struct Snapshot {
   config::ControlMode   control_mode;
   bool                  buzzer;       // the `buzzer` setting, for the panel (FR-UI2)
   BootReason            boot_reason;
+  int32_t               restart_s;    // until a requested restart; -1 for none
   uint8_t               di_levels;
   uint8_t               di_valid;
 };
@@ -104,6 +105,12 @@ class Controller {
   void panelShutdown(Now now);
   void panelEnable(Now now);
 
+  // A console reboot or an OTA restart (FR-V10): it waits until the valve's minimum open time
+  // has passed. restartDue() is true once it may happen; the caller then restarts. Returns the
+  // seconds to wait. A request can't be cancelled, and asking again changes nothing.
+  uint32_t requestRestart(Now now);
+  bool     restartDue(Now now) const { return restart_wanted_ && ilk_.openHoldLeft(now) == 0; }
+
   // Before an OTA reboot: commits what's pending.
   bool flush(Now now);
 
@@ -126,6 +133,7 @@ class Controller {
 
   BootReason boot_reason_  = BootReason::PowerOn;
   bool       started_      = false;
+  bool       restart_wanted_ = false;
   DiFrame    di_{0, 0};
   uint32_t   saved_modes_rev_ = 0;
   uint32_t   modes_writes_    = 0;

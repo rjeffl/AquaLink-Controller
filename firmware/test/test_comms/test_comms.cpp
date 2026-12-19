@@ -48,6 +48,8 @@ controller::Snapshot base_snapshot() {
   s.valve.branch              = true;
   s.valve.closed_reason       = interlock::ClosedReason::UvNotReady;
   s.valve.dwell_s             = -1;
+  s.valve.pending_s           = -1;
+  s.restart_s                 = -1;
   s.lamp.lamp_h_tenths        = 123;
   s.lamp.lamp_d               = 4;
   s.lamp.replaced_unix_s      = 0;
@@ -217,6 +219,14 @@ void test_valve_and_pump_payloads() {
   TEST_ASSERT_EQUAL_STRING("uv_not_ready", doc["closed_reason"]);
   TEST_ASSERT_TRUE(doc["v12"].isNull());
   TEST_ASSERT_TRUE(doc["dwell_s"].isNull());
+  TEST_ASSERT_TRUE(doc["pending"].isNull());
+  TEST_ASSERT_TRUE(doc["pending_s"].isNull());
+  s.valve.pending_close = true;  // FR-V10
+  s.valve.pending_s     = 42;
+  n   = build_valve(s, buf, sizeof buf, false);
+  doc = parse(buf, n);
+  TEST_ASSERT_EQUAL_STRING("closed", doc["pending"]);
+  TEST_ASSERT_EQUAL_INT(42, doc["pending_s"]);
 
   n   = build_pump(s, buf, sizeof buf, false);
   doc = parse(buf, n);

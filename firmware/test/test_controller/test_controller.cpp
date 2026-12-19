@@ -317,6 +317,51 @@ void test_sim_plant_model() {
   TEST_ASSERT_EQUAL_HEX8(controller::kDiMains, p.inputs(open, 73));
 }
 
+// FR-V10, FW-22: a console reboot or OTA restart waits for the valve's minimum open time.
+void test_restart_waits_for_min_open() {
+  FakeNvs    nvs;
+  sim::Plant p;
+  Unit       u(nvs, p);
+  u.run_s(1);
+  TEST_ASSERT_FALSE(u.ctl.restartDue(u.now()));  // not asked for
+  TEST_ASSERT_EQUAL_INT32(-1, u.ctl.snapshot(u.now()).restart_s);
+  u.ctl.uvCommand(UvCmd::On, u.now());
+  u.ctl.valveCommand(ValveCmd::OpenRequest, u.now());
+  for (int i = 0; i < 25 * 500 && !u.valve(); ++i) u.step();
+  TEST_ASSERT_TRUE(u.valve());
+  u.run_s(10);
+  const uint32_t wait = u.ctl.requestRestart(u.now());
+  TEST_ASSERT_UINT32_WITHIN(2, 50, wait);
+  TEST_ASSERT_EQUAL_INT32(wait, u.ctl.snapshot(u.now()).restart_s);
+  u.run_s(wait - 2);
+  TEST_ASSERT_FALSE(u.ctl.restartDue(u.now()));
+  TEST_ASSERT_TRUE(u.valve());
+  u.run_s(3);
+  TEST_ASSERT_TRUE(u.ctl.restartDue(u.now()));
+}
+
+void test_restart_is_immediate_with_the_valve_closed() {
+  FakeNvs    nvs;
+  sim::Plant p;
+  Unit       u(nvs, p);
+  TEST_ASSERT_EQUAL_UINT32(0, u.ctl.requestRestart(u.now()));  // even before inputs settle
+  TEST_ASSERT_TRUE(u.ctl.restartDue(u.now()));
+}
+
+void test_protective_close_releases_a_held_restart() {
+  FakeNvs    nvs;
+  sim::Plant p;
+  Unit       u(nvs, p);
+  u.run_s(1);
+  u.ctl.uvCommand(UvCmd::On, u.now());
+  u.ctl.valveCommand(ValveCmd::OpenRequest, u.now());
+  for (int i = 0; i < 25 * 500 && !u.valve(); ++i) u.step();
+  u.run_s(5);
+  TEST_ASSERT_TRUE(u.ctl.requestRestart(u.now()) > 0);
+  u.ctl.panelShutdown(u.now());
+  TEST_ASSERT_TRUE(u.ctl.restartDue(u.now()));
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_relays_off_until_inputs_settle);
@@ -331,5 +376,8 @@ int main(int, char**) {
   RUN_TEST(test_config_reset_report_raises_alert);
   RUN_TEST(test_confirm_guard_rules);
   RUN_TEST(test_sim_plant_model);
+  RUN_TEST(test_restart_waits_for_min_open);
+  RUN_TEST(test_restart_is_immediate_with_the_valve_closed);
+  RUN_TEST(test_protective_close_releases_a_held_restart);
   return UNITY_END();
 }

@@ -116,6 +116,8 @@ size_t build_valve(const controller::Snapshot& s, char* out, size_t cap, bool co
   doc["branch"] = v.branch;
   enum_or_null(doc["closed_reason"], interlock::wire(v.closed_reason));
   set_or_null(doc["dwell_s"], v.dwell_s >= 0, v.dwell_s);
+  enum_or_null(doc["pending"], v.pending_close ? "closed" : "");
+  set_or_null(doc["pending_s"], v.pending_s >= 0, v.pending_s);
   doc["circuit_fault_latched"] = v.circuit_fault_latched;
   doc["branch_fault_latched"]  = v.branch_fault_latched;
   return emit(doc, out, cap);
