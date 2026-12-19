@@ -1,8 +1,8 @@
 # AquaLink — Water System Controller PRD
 
-**Version:** 0.22
+**Version:** 0.23
 **Date:** 2026-12-19
-**Supersedes:** v0.21 (2026-12-18). Earlier versions are in [`archive/`](./archive/) and git history
+**Supersedes:** v0.22 (2026-12-19). Earlier versions are in [`archive/`](./archive/) and git history
 **Status:** Draft for review
 **Review record:** [`archive/AquaLink-PRD-v0.2-review.md`](./archive/AquaLink-PRD-v0.2-review.md)
 **Hardware selection:** [`Hardware-selection-v0.4.md`](./Hardware-selection-v0.4.md),
@@ -12,6 +12,12 @@ below are not used in this document)
 **Implementation plan:** [`Implementation-plan.md`](./Implementation-plan.md)
 **MQTT and interface contract:** [`mqtt-contract.md`](./mqtt-contract.md)
 
+> **Changes from v0.22.** RISK-12 retires by design: with the valve on its own supply (D31),
+> its current no longer loads the controller's 12 V. The bench brownout and fuse-trip tests are
+> dropped, and BN-04 now checks the branch wiring and interlock with a switch as the Viqua
+> contact. The 1 A slow-blow fuse is proven on the real valve at cutover (DP-02). §6.5 and §12
+> follow.
+>
 > **Changes from v0.21.**
 > - **New goal G9:** minimize UV lamp on/off cycles.
 > - **Relay state through a warm reset is configurable (D32, FR-A8).** By default UV stays
@@ -1169,8 +1175,8 @@ together for years; after cutover it carries the valve branch only.
   the supply would sit in current limit, possibly at a voltage DI 5 still reads as live.
   DI 5 reports a blown fuse (FR-V8). The controller isn't affected. The
   legacy pump switch on DI 4 is on the same branch, so a lost branch also drops DI 4.
-- **Watch VIN on the INA226 during valve travel** at commissioning anyway. With D31 there
-  should be no dip.
+- **No brownout test is needed (2026-12-19).** The valve's current never flows through the
+  controller's 12 V, so valve travel can't pull VIN down.
 
 **5 V rules.**
 
@@ -1558,8 +1564,8 @@ over each part. Task-level detail is in the [implementation plan](./Implementati
 - MQTT and HA Discovery for the valve, UV, pump on/off and health; home/away from HA
 - P1 and P2 rewired to the Waveshare and Grove 5 V, with pressure firmware off
 - Before cutover: input dropout tests (FR-DI2), relay state through reset (RISK-8), valve
-  current measured on the existing installation (Q4, done: 0.692 A), a branch-fuse trip
-  on the bench with a dummy load on the valve supply (BN-04), and the §6.2 bench steps with
+  current measured on the existing installation (Q4, done: 0.692 A), the valve
+  branch and interlock on the bench with a switch as the Viqua contact (BN-04), and the §6.2 bench steps with
   the spare MIPAN
 
 **Exit:** Zen17, Z-Wave switch and Mimo2+ removed together, which frees the space for the
@@ -1715,7 +1721,7 @@ Waveshare runs on 12 V); the dedicated 5 V transducer supply (D22).
 | RISK-9 | ~~The AC module occupies the bus header GPIO.EXT needs~~ | **Retired 2026-12-09 (BN-01):** the AC module passes GPIO.EXT through. The 120 V breaker blocks it in the panel layout instead (§6.4) |
 | RISK-10 | ~~The Waveshare's 0–10 V input loads the CCT40-203's output below its 100 kΩ minimum~~ | **Retired 2026-12-18 (BN-07):** it does, by a fixed 3.4–3.5 % at 1.28 A and 13.70 A. A configurable firmware gain corrects it (FR-WP1) |
 | RISK-11 | ~~Ripple on the Grove 5 V degrades pressure readings~~ | **Retired 2026-12-18 (BN-06):** ratio noise is at most 0.125 psi peak-to-peak over 10 minutes, 4× below the publish deadband |
-| RISK-12 | Valve inrush on the shared 12 V browns out the controller | **Measured 2026-12-17 (DP-01):** 0.692 A over 250 ms, 94 % of the AC module with the other loads. The separate valve supply (D31) removes it; retire when BN-04 shows no VIN dip |
+| RISK-12 | Valve inrush on the shared 12 V browns out the controller | **Retired 2026-12-19, by design.** DP-01 measured 0.692 A over 250 ms, 94 % of the AC module with the other loads; the separate valve supply (D31) takes that current off the controller's 12 V |
 | RISK-13 | A short on the Waveshare feed trips the AC module and resets the controller; PWR-485's 2 A fuse is above the module's 1 A | Watertight enclosure; internal wiring strapped down; power connections checked for shorts before first live power; the valve closes on power loss (R-LEGACY-2) |
 | RISK-14 | ~~The temporary single-pin RS485 connectors work loose~~ | **Retired 2026-12-18:** replaced with the proper 3.96 mm connector. FR-P1's freshness detection still flags a lost bus as all channels stale at once |
 | RISK-15 | The valve loses power within about a minute of opening, before its capacitor is charged, and doesn't close fully. A UV fault, power loss or controller reset can all cause it, and the hardware interlock doesn't prevent it | Planned closes wait (FR-V10); an early close raises a warning; the manual gate valves are the backup. Present in the existing system too |
