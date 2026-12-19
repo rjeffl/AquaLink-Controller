@@ -169,6 +169,12 @@ size_t build_health(const controller::Snapshot& s, const HealthAlerts& a, const 
   JsonArray arr = doc["alerts"].to<JsonArray>();
   doc["alert_count"]  = a.count;
   doc["control_mode"] = config::wire(s.control_mode);
+  JsonObject rs = doc["reset"].to<JsonObject>();
+  rs["uv_reset"]    = config::wire(s.reset.uv_reset);
+  rs["valve_reset"] = config::wire(s.reset.valve_reset);
+  rs["uv"]          = warm::wire(s.reset.uv);
+  rs["valve"]       = warm::wire(s.reset.valve);
+  enum_or_null(rs["reason"], warm::wire(s.reset.reason));
   JsonObject aw = doc["away"].to<JsonObject>();
   enum_or_null(aw["reported"], away.reported < 0 ? "" : away.reported ? "away" : "home");
   aw["effective"] = away.effective ? "away" : "home";

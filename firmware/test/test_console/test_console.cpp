@@ -56,6 +56,21 @@ void test_control_needs_confirm() {
   TEST_ASSERT_EQUAL(static_cast<uint8_t>(config::ControlMode::Auto), c.arg);
 }
 
+void test_reset_settings() {
+  TEST_ASSERT_EQUAL(Kind::ResetShow, parse("reset show").kind);
+  auto c = parse("reset uv off confirm");
+  TEST_ASSERT_EQUAL(Kind::ResetUv, c.kind);
+  TEST_ASSERT_EQUAL(static_cast<uint8_t>(config::UvReset::Off), c.arg);
+  c = parse("reset valve hold confirm");
+  TEST_ASSERT_EQUAL(Kind::ResetValve, c.kind);
+  TEST_ASSERT_EQUAL(static_cast<uint8_t>(config::ValveReset::Hold), c.arg);
+  for (const char* bad : {"reset", "reset uv off", "reset valve hold", "reset uv reopen confirm",
+                          "reset valve off confirm", "reset valve hold now",
+                          "reset show confirm", "reset all off confirm"}) {
+    TEST_ASSERT_EQUAL_MESSAGE(Kind::Unknown, parse(bad).kind, bad);
+  }
+}
+
 void test_sim_knobs() {
   auto c = parse("sim lamp bad");
   TEST_ASSERT_EQUAL(Kind::Sim, c.kind);
@@ -189,6 +204,7 @@ int main(int, char**) {
   RUN_TEST(test_uv_and_valve);
   RUN_TEST(test_ack_and_lamp);
   RUN_TEST(test_control_needs_confirm);
+  RUN_TEST(test_reset_settings);
   RUN_TEST(test_sim_knobs);
   RUN_TEST(test_nothing_parses_as_a_clear);
   RUN_TEST(test_net_commands);

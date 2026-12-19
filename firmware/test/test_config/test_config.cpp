@@ -4,6 +4,8 @@
 
 #include <unity.h>
 
+#include <string>
+
 #include <cmath>
 #include <cstring>
 #include <initializer_list>
@@ -138,6 +140,26 @@ void test_revision_tracks_persisted_changes_only() {
   TEST_ASSERT_EQUAL_STRING("auto", wire(c.controlMode()));
 }
 
+// FR-A8: the defaults are option B, and the panel's steps reach every choice that differs.
+void test_reset_settings() {
+  Config c;
+  TEST_ASSERT_TRUE(c.uvReset() == UvReset::Hold);
+  TEST_ASSERT_TRUE(c.valveReset() == ValveReset::Reopen);
+  const uint32_t rev = c.revision();
+  c.setUvReset(UvReset::Hold);
+  TEST_ASSERT_EQUAL_UINT32(rev, c.revision());
+  c.setValveReset(ValveReset::Hold);
+  TEST_ASSERT_EQUAL_UINT32(rev + 1, c.revision());
+
+  UvReset    uv    = UvReset::Hold;
+  ValveReset valve = ValveReset::Reopen;
+  const char* const  want[] = {"hold hold", "hold close", "off close", "hold reopen"};
+  for (const char* w : want) {
+    next_reset(&uv, &valve);
+    TEST_ASSERT_EQUAL_STRING(w, (std::string(wire(uv)) + " " + wire(valve)).c_str());
+  }
+}
+
 void test_device_id_validation() {
   Config c;
   TEST_ASSERT_TRUE(valid_device_id("aqualink"));
@@ -195,6 +217,7 @@ int main(int, char**) {
   RUN_TEST(test_batch_is_all_or_nothing);
   RUN_TEST(test_batch_checks_cross_rules_on_the_result);
   RUN_TEST(test_revision_tracks_persisted_changes_only);
+  RUN_TEST(test_reset_settings);
   RUN_TEST(test_device_id_validation);
   RUN_TEST(test_calibration_table);
   RUN_TEST(test_tunable_table_has_no_local_settings);

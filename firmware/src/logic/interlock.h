@@ -8,7 +8,8 @@
 // hands outputs() to the `io` task.
 //
 // What it guarantees, and the tests check:
-// - Boot starts with both relays off. A stored latch keeps the valve closed (FR-V4, FR-UV7).
+// - Boot starts with both relays off, unless logic/warm_reset decided that one holds through
+//   a warm reset (FR-A8). A stored latch keeps the valve closed either way (FR-V4, FR-UV7).
 // - The valve relay is on only while UV is on and ready, no latch is set, the branch is
 //   live, no mains-loss or panel shutdown holds, the dwell has passed and an open is wanted.
 //   The dwell is the minimum closed time: it runs from any close and from boot, and delays
@@ -93,6 +94,38 @@ struct PersistedModes {
   ValveMode valve = ValveMode::Closed;
 };
 
+// What a warm reset carries over (FR-A8): saved each tick in RTC memory by logic/warm_reset.
+// Times are ages in seconds at the save, because the monotonic clock restarts at boot.
+struct Carry {
+  bool      uv_power       = false;
+  bool      valve_relay    = false;
+  UvMode    uv_mode        = UvMode::Off;
+  ValveMode valve_mode     = ValveMode::Closed;
+  bool      request_active = false;
+  bool      closed_by_cmd  = false;
+  bool      seen_ready     = false;  // FR-UV6: ready since this power-on
+  bool      not_ready      = true;   // DI 2
+  bool      branch_live    = false;
+  bool      powered        = false;  // DI 1 on an open valve
+  bool      power_seen     = false;
+  bool      close_unsure   = false;
+  uint32_t  uv_on_s        = 0;
+  uint32_t  branch_live_s  = 0;
+  uint32_t  powered_s      = 0;
+  uint32_t  opened_s       = 0;
+  uint16_t  open_hold_s    = 0;  // openHoldLeft(): above 0, a close now is early (FR-V10)
+};
+
+// How to start. The default is a cold boot: both relays off, nothing carried.
+struct Start {
+  bool    hold_uv    = false;  // the AC relay is on and stays on
+  bool    hold_valve = false;  // Relay 1 is on and stays on. Only with hold_uv
+  bool    resume     = false;  // an open request stays in force. Only with hold_uv
+  bool    crash_loop = false;  // both modes go off until a command or a panel enable
+  uint8_t latches    = 0;      // safety latches in force before a warm reset
+  Carry   carry;
+};
+
 struct UvView {
   UvMode      mode;
   UvState     state;
@@ -127,7 +160,17 @@ class Interlock {
   // Boot. Both relays off. Loads the persisted latches and re-lists their alerts, and
   // applies the persisted modes per control mode: in `manual`, UV off and valve closed
   // whatever was stored (contract §4.0).
-  void begin(const PersistedModes& stored, Now now);
+  // With `s.hold_uv` the saved UV state and timers carry on instead, and the valve's as
+  // `hold_valve` and `resume` say (FR-A8). A latch from either store drops both of those.
+  void begin(const PersistedModes& stored, Now now, const Start& s = Start{});
+
+  // FR-A8: validation didn't finish in time. Both relays off, as after a cold boot.
+  void dropHeld(Now now);
+
+  Carry   carry(Now now) const;
+  uint8_t latchMask() const;
+  // Something wants the valve open, whether or not the interlock allows it.
+  bool    openWanted() const { return wantValveOpen(); }
 
   // One evaluation. Call at the logic rate with fresh debounced inputs.
   void tick(const Inputs& in, Now now);

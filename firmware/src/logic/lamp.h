@@ -23,9 +23,10 @@
 //   `lamp_alarm_d`. It's raised on a change of status, so it notifies once per level, and
 //   resolved when the status returns to ok (a `lamp_replaced`, or a larger threshold).
 // - **Persistence**: one NVS record, "lamp". Hours, starts and age commit at most every
-//   kCommitIntervalS (flash wear), and at once on `lamp_replaced` or an entered date.
+//   kCommitIntervalS (flash wear), and at once on a start, `lamp_replaced` or an entered date.
+//   A start can't wait: after a reset that holds the relay (FR-A8) nothing would count it again.
 //   flush() commits before an OTA reboot. An unplanned reset loses at most
-//   kCommitIntervalS of hours and age, and the starts within it.
+//   kCommitIntervalS of hours and age.
 
 #pragma once
 
@@ -71,7 +72,9 @@ class Lamp {
 
   // Boot. Reads "lamp"; with no record (or an unreadable one) starts counting from now
   // and writes the record at once. Raises `lamp_age` if the lamp is already past a limit.
-  LoadResult begin(Now now);
+  // `held`: the relay stayed on through a warm reset (FR-A8), so this isn't a start, and hours
+  // count from the boot.
+  LoadResult begin(Now now, bool held = false);
 
   // One evaluation. `uv_power` is the interlock's AC relay output for this cycle.
   void tick(bool uv_power, Now now);
@@ -118,6 +121,7 @@ class Lamp {
   bool     last_power_     = false;
   uint32_t last_mono_s_    = 0;
   bool     dirty_          = false;
+  bool     start_unsaved_  = false;
   uint32_t last_commit_s_  = 0;
   Status   status_         = Status::Ok;
   uint32_t commits_        = 0;

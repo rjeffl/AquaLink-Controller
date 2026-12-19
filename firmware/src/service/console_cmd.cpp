@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <initializer_list>
 
 #include "comms/modbus.h"
 #include "config/config.h"
@@ -151,6 +152,27 @@ Command parse(const char* line) {
     c.kind = Kind::Control;
     if (is(b, "manual")) { c.arg = static_cast<uint8_t>(config::ControlMode::Manual); return c; }
     if (is(b, "auto"))   { c.arg = static_cast<uint8_t>(config::ControlMode::Auto);   return c; }
+    return unknown();
+  }
+  if (is(a, "reset")) {
+    if (is(b, "show") && w.n == 2) {
+      c.kind = Kind::ResetShow;
+      return c;
+    }
+    if (w.n != 4 || !confirmed) return unknown();
+    if (is(b, "uv")) {
+      c.kind = Kind::ResetUv;
+      for (config::UvReset v : {config::UvReset::Off, config::UvReset::Hold}) {
+        if (is(d, config::wire(v))) { c.arg = static_cast<uint8_t>(v); return c; }
+      }
+    }
+    if (is(b, "valve")) {
+      c.kind = Kind::ResetValve;
+      for (config::ValveReset v : {config::ValveReset::Close, config::ValveReset::Reopen,
+                                   config::ValveReset::Hold}) {
+        if (is(d, config::wire(v))) { c.arg = static_cast<uint8_t>(v); return c; }
+      }
+    }
     return unknown();
   }
   if (is(a, "net")) {

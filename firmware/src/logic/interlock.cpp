@@ -107,10 +107,12 @@ Interlock::Interlock(const config::Config& cfg, storage::LatchStore& latches,
                      alerts::AlertSink& alerts)
     : cfg_(cfg), store_(latches), alerts_(alerts) {}
 
-void Interlock::begin(const PersistedModes& stored, Now now) {
-  // FR-V4: closed and unpowered, whatever was stored.
+void Interlock::begin(const PersistedModes& stored, Now now, const Start& s) {
+  // FR-V4: closed and unpowered, whatever was stored. FR-A8's exceptions come last.
+  in_              = Inputs{};
   uv_power_        = false;
   valve_relay_     = false;
+  seen_ready_      = false;
   uv_off_since_    = now.mono_s;
   off_reason_      = UvOffReason::Boot;
   closed_at_       = now.mono_s;
@@ -120,7 +122,7 @@ void Interlock::begin(const PersistedModes& stored, Now now) {
   boot_hold_       = true;
   request_active_  = false;
   shutdown_        = false;
-  mains_loss_            = false;
+  mains_loss_      = false;
   branch_was_live_ = false;
   have_inputs_     = false;
   circuit_timing_  = false;
@@ -130,6 +132,8 @@ void Interlock::begin(const PersistedModes& stored, Now now) {
   // FR-UV7: re-list every persisted latch. An unreadable record sets them all.
   storage::LatchLoad ll = store_.load();
   for (int l = 0; l < kLatchCount; ++l) {
+    // In force before a warm reset but not in flash: the write failed, or never happened.
+    if ((s.latches & (1u << l)) && !store_.isSet(kLatchAlert[l])) store_.set(kLatchAlert[l], 0);
     latched_[l] = store_.isSet(kLatchAlert[l]);
     if (latched_[l]) alerts_.restoreSafety(kLatchAlert[l], store_.raisedUnix(kLatchAlert[l]), now);
   }
@@ -138,16 +142,106 @@ void Interlock::begin(const PersistedModes& stored, Now now) {
   UvMode    uv    = manual() ? UvMode::Off : stored.uv;
   ValveMode valve = manual() || stored.valve == ValveMode::OpenRequest ? ValveMode::Closed
                                                                       : stored.valve;
+  const Carry& c = s.carry;
+  const bool   hold_valve = s.hold_uv && s.hold_valve && !anyLatch();
+  const bool   resume     = s.hold_uv && s.resume && !anyLatch();
+  if (s.crash_loop) {
+    uv    = UvMode::Off;
+    valve = ValveMode::Closed;
+  } else if (s.hold_uv) {
+    // Ages count from the save, before this boot's clock started at 0; the subtraction wraps,
+    // and so does since().
+    uv_power_          = true;
+    uv_on_since_       = 0u - c.uv_on_s;
+    seen_ready_        = c.seen_ready;
+    off_reason_        = UvOffReason::None;
+    branch_was_live_   = c.branch_live;
+    branch_live_since_ = 0u - c.branch_live_s;
+    // The last inputs seen, until the first tick brings fresh ones.
+    in_.branch    = c.branch_live;
+    in_.not_ready = c.not_ready;
+    in_.v12       = c.powered;
+    uv            = c.uv_mode;
+    if (manual() && uv == UvMode::Auto) uv = UvMode::On;  // as applyControlMode()
+    valve = c.valve_mode;
+    if (manual() && valve == ValveMode::Auto) valve = ValveMode::OpenRequest;
+    if (valve == ValveMode::OpenRequest && !resume) valve = ValveMode::Closed;
+    request_active_ = valve == ValveMode::OpenRequest;
+    boot_hold_      = !(resume || hold_valve);
+    if (hold_valve) {
+      valve_relay_   = true;
+      opened_at_     = 0u - c.opened_s;
+      powered_       = c.powered;
+      power_seen_    = c.power_seen;
+      powered_since_ = 0u - c.powered_s;
+    }
+  }
   if (uv != stored.uv || valve != stored.valve) ++modes_rev_;
   uv_mode_       = uv;
   valve_mode_    = valve;
-  closed_by_cmd_ = !manual() && valve == ValveMode::Closed;
+  closed_by_cmd_ = valve == ValveMode::Closed && !s.crash_loop &&
+                   (s.hold_uv ? c.closed_by_cmd : !manual());
+
+  // FR-V10: the reset itself may have cut the valve's power too soon, or an earlier warning may
+  // still stand. Info alerts don't survive a reboot, so raise it again.
+  if (c.valve_relay && !hold_valve && c.open_hold_s > 0) {
+    warnEarlyClose(c.powered ? c.powered_s : c.opened_s, now);
+  } else if (c.close_unsure) {
+    close_unsure_ = true;
+    alerts_.raise(AlertId::ValveCloseUnconfirmed, alerts::Severity::Warning,
+                  "May be part open since an earlier power loss. Check it", now);
+  }
 
   LOG_I(kTag, "boot control=%s uv_mode=%s valve_mode=%s latch=%s uv=%d sense=%d circuit=%d "
               "branch=%d",
         config::wire(cfg_.controlMode()), wire(uv_mode_), wire(valve_mode_),
         ll == storage::LatchLoad::Corrupt ? "corrupt" : "ok", latched_[kUvFault],
         latched_[kUvSense], latched_[kCircuit], latched_[kBranch]);
+  if (s.hold_uv || s.crash_loop) {
+    LOG_W(kTag, "warm reset uv_held=%d valve_held=%d resume=%d crash_loop=%d", uv_power_,
+          valve_relay_, resume, s.crash_loop);
+  }
+}
+
+void Interlock::dropHeld(Now now) {
+  closeValve(now);
+  cancelRequest();
+  if (uv_power_) {
+    uv_power_     = false;
+    uv_off_since_ = now.mono_s;
+    off_reason_   = UvOffReason::Boot;
+  }
+  boot_hold_ = true;
+  if (manual()) setUvMode(UvMode::Off);
+  LOG_E(kTag, "held relays dropped");
+}
+
+Carry Interlock::carry(Now now) const {
+  Carry c;
+  c.uv_power       = uv_power_;
+  c.valve_relay    = valve_relay_;
+  c.uv_mode        = uv_mode_;
+  c.valve_mode     = valve_mode_;
+  c.request_active = request_active_;
+  c.closed_by_cmd  = closed_by_cmd_;
+  c.seen_ready     = seen_ready_;
+  c.not_ready      = in_.not_ready;
+  c.branch_live    = branch_was_live_;
+  c.powered        = powered_;
+  c.power_seen     = power_seen_;
+  c.close_unsure   = close_unsure_;
+  c.uv_on_s        = uv_power_ ? since(now, uv_on_since_) : 0;
+  c.branch_live_s  = branch_was_live_ ? since(now, branch_live_since_) : 0;
+  c.powered_s      = powered_ ? since(now, powered_since_) : 0;
+  c.opened_s       = valve_relay_ ? since(now, opened_at_) : 0;
+  c.open_hold_s    = static_cast<uint16_t>(openHoldLeft(now));  // at most 600
+  return c;
+}
+
+uint8_t Interlock::latchMask() const {
+  uint8_t m = 0;
+  for (int l = 0; l < kLatchCount; ++l) m = static_cast<uint8_t>(m | (latched_[l] ? 1u << l : 0u));
+  return m;
 }
 
 // --- helpers ------------------------------------------------------------------------------

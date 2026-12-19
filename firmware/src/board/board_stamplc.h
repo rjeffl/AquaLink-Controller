@@ -31,13 +31,26 @@ namespace aqualink {
 // panic, software) does not reset the AW9523B, so a reset in the middle of a pulse leaves
 // the relay energized until this write. A chip reset holds the AW9523B in reset through
 // GPIO 3, which this releases first. setup() calls this first.
-enum class EarlyOff : uint8_t { Ok, BusFailed, NoAck };
+enum class EarlyOff : uint8_t { Ok, BusFailed, NoAck, Held };  // Held: not written (FR-A8)
 struct EarlyOffReport {
   EarlyOff dc;  // AW9523B at 0x59, K1-K4
   EarlyOff ac;  // PI4IOE5V6408 at 0x44, the AC relay
 };
 EarlyOffReport board_relays_off_early();
-const char*    board_wire(EarlyOff r);  // "ok" | "bus_failed" | "no_ack"
+const char*    board_wire(EarlyOff r);  // "ok" | "bus_failed" | "no_ack" | "held"
+
+// FR-A8, after a CPU reset: what the expanders' pins are driving. A relay is on if its pin is
+// an output with its latch high.
+struct RelayLatches {
+  bool    ok = false;  // both expanders answered
+  uint8_t dc = 0;      // bit n is K(n+1)
+  bool    ac = false;
+};
+// The same write in two halves, for a boot that may hold a relay: read, then write off every
+// relay that isn't held. board_relays_write_early() must follow. Both run in under 1 ms when
+// the expanders answer.
+RelayLatches   board_latches_early();
+EarlyOffReport board_relays_write_early(bool hold_dc, bool hold_ac);
 
 // What the boot-time write returned, for a console that attaches after the banner has gone:
 // a power-on reset with USB unplugged leaves no banner to read.
@@ -51,13 +64,22 @@ uint32_t board_i2c_violations();
 
 // SPI on the board's LCD/SD pins, then M5StamPLC.begin(): the internal I2C bus, both IO
 // expanders, the LM75, INA226 and RTC, and the panel. Then the backlight on.
-void board_begin();
+//
+// M5GFX pulses GPIO 3, the panel's reset, and that resets both relay expanders. With a relay
+// held (FR-A8) the pin is frozen high through it, and with `hold_dc` the relay expander isn't set
+// up again, because the library's setup makes every relay pin an input first. Read the latches
+// back afterwards: BN-08 proves this on the hardware.
+void board_begin(bool hold_dc = false, bool hold_ac = false);
 
 // ---- `io` task only ---------------------------------------------------------------------
 
 // FR-UV1. Checks the AC module answers, then makes REL_EN an output, latch first so it
 // starts low. False if the module doesn't answer; the relay functions then fail too.
-bool board_ac_begin();
+// With `hold` (FR-A8) it writes nothing, and is false unless REL_EN is driven high.
+bool board_ac_begin(bool hold = false);
+
+// Both expanders' relay pins as they are now. Not ok if either doesn't answer.
+RelayLatches board_read_latches();
 
 // The AC module relay: the Viqua's mains (FR-UV1). One I2C write. False on no acknowledge.
 bool board_write_ac_relay(bool on);

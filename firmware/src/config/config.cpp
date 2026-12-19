@@ -106,6 +106,27 @@ const char* wire(SetError e) {
 }
 
 const char* wire(ControlMode m) { return m == ControlMode::Auto ? "auto" : "manual"; }
+const char* wire(UvReset v) { return v == UvReset::Hold ? "hold" : "off"; }
+const char* wire(ValveReset v) {
+  switch (v) {
+    case ValveReset::Reopen: return "reopen";
+    case ValveReset::Hold: return "hold";
+    default: return "close";
+  }
+}
+
+void next_reset(UvReset* uv, ValveReset* valve) {
+  if (*uv == UvReset::Off) {
+    *uv    = UvReset::Hold;
+    *valve = ValveReset::Reopen;
+  } else if (*valve == ValveReset::Reopen) {
+    *valve = ValveReset::Hold;
+  } else if (*valve == ValveReset::Hold) {
+    *valve = ValveReset::Close;
+  } else {
+    *uv = UvReset::Off;
+  }
+}
 
 SetError check(Key key, double value) {
   if (static_cast<size_t>(key) >= kKeyCount || !std::isfinite(value)) return SetError::WrongType;
@@ -178,6 +199,8 @@ Config::Config() { reset(); }
 void Config::reset() {
   for (size_t i = 0; i < kKeyCount; ++i) values_[i] = kKeys[i].def;
   control_mode_ = ControlMode::Manual;
+  uv_reset_     = UvReset::Hold;
+  valve_reset_  = ValveReset::Reopen;
   std::snprintf(device_id_, sizeof device_id_, "%s", kDefaultDeviceId);
   std::memset(cal_, 0, sizeof cal_);
   std::memset(&net_, 0, sizeof net_);
@@ -255,6 +278,18 @@ SetError Config::set(Key key, double value) {
 void Config::setControlMode(ControlMode m) {
   if (m == control_mode_) return;
   control_mode_ = m;
+  ++revision_;
+}
+
+void Config::setUvReset(UvReset v) {
+  if (v == uv_reset_) return;
+  uv_reset_ = v;
+  ++revision_;
+}
+
+void Config::setValveReset(ValveReset v) {
+  if (v == valve_reset_) return;
+  valve_reset_ = v;
   ++revision_;
 }
 

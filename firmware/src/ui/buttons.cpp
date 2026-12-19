@@ -11,7 +11,7 @@ Action Panel::press(Button b, uint32_t now_ms, bool shutdown_held, bool any_latc
   last_press_ms_ = now_ms;
   guard_.poll(now_ms);
   const bool   was_armed = guard_.armed() != Action::None;
-  const Action a         = guard_.press(b, now_ms, shutdown_held, any_latch);
+  const Action a         = guard_.press(b, now_ms, shutdown_held, any_latch, page_ == Page::Reset);
   // A pages only when it isn't cancelling an armed action.
   if (b == Button::A && !was_armed) {
     page_ = static_cast<Page>((static_cast<uint8_t>(page_) + 1) % kPageCount);

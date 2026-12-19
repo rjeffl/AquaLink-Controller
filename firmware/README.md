@@ -55,8 +55,24 @@ The controller checks the signature before it switches slots, then reboots into 
 image on trial. The image marks itself good once it reaches the broker. If it doesn't
 within 10 minutes, or it resets before then, the last good image boots. If the valve opened
 less than `valve_min_open_s` ago, the reboot waits for the rest of it (FR-V10). An update ends in
-a reboot, so treat it as a maintenance event: in `manual` mode UV and the valve wait for
-a command afterwards.
+a reboot, so treat it as a maintenance event. What happens to the water depends on the two
+settings below.
+
+## Warm resets (FW-23, FR-A8)
+
+By default a reboot, panic or watchdog reset keeps UV powered, and the valve closes and then
+reopens after about 30–40 s. Both go off, and in `manual` wait for a command, after a power
+loss, a third crash within 10 minutes, the first update from a build without FW-23, or
+anything else that makes the saved record doubtful. `status` gives the reason. Don't rely on
+held relays until BN-08 passes.
+
+```
+reset show                            # the settings, used at the next reset
+reset uv off|hold confirm
+reset valve close|reopen|hold confirm
+```
+
+The panel's "Reset" page changes the same settings: press C twice.
 
 ## Event and log rings (FW-11)
 

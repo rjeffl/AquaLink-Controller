@@ -79,6 +79,16 @@ struct Change {
 enum class ControlMode : uint8_t { Manual, Auto };  // contract §4.0; default Manual
 const char* wire(ControlMode m);                    // "manual" | "auto"
 
+// What each relay does through a warm reset (FR-A8, FW-23). Local settings, confirm-guarded,
+// never over MQTT. A change moves no relay: the next reset uses it.
+enum class UvReset : uint8_t { Off, Hold };                // default Hold
+enum class ValveReset : uint8_t { Close, Reopen, Hold };   // default Reopen
+const char* wire(UvReset v);     // "off" | "hold"
+const char* wire(ValveReset v);  // "close" | "reopen" | "hold"
+// The panel steps through the combinations that differ: hold/reopen (option B), hold/hold
+// (C), hold/close, off/close (A). With UV off the valve setting makes no difference.
+void next_reset(UvReset* uv, ValveReset* valve);
+
 inline constexpr size_t kDeviceIdMax = 32;  // contract: ^[a-z0-9_-]{1,32}$
 bool valid_device_id(const char* id);
 
@@ -147,6 +157,10 @@ class Config {
   // --- local settings (panel or console only) ---
   ControlMode controlMode() const { return control_mode_; }
   void        setControlMode(ControlMode m);
+  UvReset     uvReset() const { return uv_reset_; }
+  ValveReset  valveReset() const { return valve_reset_; }
+  void        setUvReset(UvReset v);
+  void        setValveReset(ValveReset v);
   const char* deviceId() const { return device_id_; }
   bool        setDeviceId(const char* id);
   const ChannelCal& calibration(size_t ch) const { return cal_[ch < kCalChannels ? ch : 0]; }
@@ -171,6 +185,8 @@ class Config {
 
   double      values_[kKeyCount];
   ControlMode control_mode_;
+  UvReset     uv_reset_;
+  ValveReset  valve_reset_;
   char        device_id_[kDeviceIdMax + 1];
   ChannelCal  cal_[kCalChannels];
   NetSettings net_;

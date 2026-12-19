@@ -92,25 +92,51 @@ void Controller::persistModes() {
   }
 }
 
-void Controller::begin(BootReason reason, const storage::LoadReport& cfg_report, Now now) {
+void Controller::begin(BootReason reason, const storage::LoadReport& cfg_report, Now now,
+                       const warm::Boot& boot) {
   boot_reason_ = reason;
   started_     = false;
   di_          = DiFrame{0, 0};
 
   const interlock::PersistedModes stored = loadModes();
-  ilk_.begin(stored, now);
+  ilk_.begin(stored, now, boot.start);
   // begin() may change the modes (manual control, contract §4.0): store what's in force.
   saved_modes_rev_ = ilk_.modesRevision();
   const interlock::PersistedModes in_force = ilk_.persistedModes();
   if (stored.uv != in_force.uv || stored.valve != in_force.valve) persistModes();
 
-  lamp_.begin(now);
+  const interlock::Outputs held = ilk_.outputs();
+  holding_   = held.uv_power;
+  uv_did_    = held.uv_power ? warm::UvDid::Held : warm::UvDid::Off;
+  reset_why_ = boot.reason;
+  const bool keep_valve = boot.start.hold_valve || boot.start.resume;
+  if (held.valve_relay) {
+    valve_did_ = warm::ValveDid::Held;
+  } else if (keep_valve && !ilk_.anyLatch()) {
+    valve_did_ = warm::ValveDid::Reopening;
+  } else {
+    valve_did_ = warm::ValveDid::Closed;
+    if (keep_valve) reset_why_ = warm::Reason::Latched;  // flash had a latch the record didn't
+  }
+  // Nothing was kept back if the setting wouldn't have kept it.
+  if ((reset_why_ == warm::Reason::ColdBoot || reset_why_ == warm::Reason::NoRecord) &&
+      cfg_.uvReset() == config::UvReset::Off) {
+    reset_why_ = warm::Reason::None;
+  }
+  for (size_t i = 0; i < warm::kPriorCrashes; ++i) {
+    crash_age_s_[i] = boot.record.crash_age_s[i];
+  }
+
+  lamp_.begin(now, held.uv_power);
 
   if (reason == BootReason::Watchdog || reason == BootReason::Panic ||
       reason == BootReason::Brownout) {
     char msg[alerts::kReasonCap];
-    std::snprintf(msg, sizeof msg, "Boot reason %s", wire(reason));
-    alerts_.raise(alerts::AlertId::UnexpectedReset, alerts::Severity::Warning, msg, now);
+    const bool loop = boot.start.crash_loop;
+    std::snprintf(msg, sizeof msg, loop ? "Crash loop (%s): UV off, valve closed" : "Boot reason %s",
+                  wire(reason));
+    alerts_.raise(alerts::AlertId::UnexpectedReset,
+                  loop ? alerts::Severity::Alarm : alerts::Severity::Warning, msg, now);
   }
   if (cfg_report.warn) {
     alerts_.raise(alerts::AlertId::ConfigReset, alerts::Severity::Warning, cfg_report.reason,
@@ -118,6 +144,8 @@ void Controller::begin(BootReason reason, const storage::LoadReport& cfg_report,
   }
   LOG_I(kTag, "begin boot=%s control=%s latched=%d", wire(reason),
         config::wire(cfg_.controlMode()), ilk_.anyLatch());
+  LOG_I(kTag, "reset uv=%s valve=%s reason=%s", warm::wire(uv_did_), warm::wire(valve_did_),
+        warm::wire(reset_why_));
 }
 
 interlock::Inputs Controller::mapInputs(const DiFrame& di) const {
@@ -134,18 +162,57 @@ interlock::Inputs Controller::mapInputs(const DiFrame& di) const {
 void Controller::tick(const DiFrame& di, Now now) {
   di_ = di;
   if (!started_) {
-    if ((di.valid & kDiInterlock) != kDiInterlock) return;  // relays stay off
+    if ((di.valid & kDiInterlock) != kDiInterlock) {
+      if (holding_ && now.mono_s >= warm::kValidateS) {
+        LOG_E(kTag, "not validated in %u s valid=0x%02x", static_cast<unsigned>(warm::kValidateS),
+              di.valid);
+        ilk_.dropHeld(now);
+        lamp_.tick(false, now);
+        holding_   = false;
+        uv_did_    = warm::UvDid::Off;
+        valve_did_ = warm::ValveDid::Closed;
+        reset_why_ = warm::Reason::NotValidated;
+        persistModes();
+      }
+      return;  // relays stay off, or as held
+    }
     started_ = true;
+    holding_ = false;
     LOG_I(kTag, "inputs settled levels=0x%02x", di.levels);
   }
   ilk_.tick(mapInputs(di), now);
   lamp_.tick(ilk_.outputs().uv_power, now);
+  followReopen();
   if (ilk_.modesRevision() != saved_modes_rev_) persistModes();
 }
 
 interlock::Outputs Controller::outputs() const {
-  if (!started_) return interlock::Outputs{false, false};
-  return ilk_.outputs();
+  const interlock::Outputs o = ilk_.outputs();
+  if (started_) return o;
+  // Before the first evaluation nothing turns on: a held relay may only stay on or go off.
+  return interlock::Outputs{holding_ && o.uv_power,
+                            holding_ && valve_did_ == warm::ValveDid::Held && o.valve_relay};
+}
+
+// `reopening` ends when the valve opens, or when something cancels the request.
+void Controller::followReopen() {
+  if (valve_did_ != warm::ValveDid::Reopening) return;
+  if (ilk_.outputs().valve_relay) {
+    valve_did_ = warm::ValveDid::Reopened;
+  } else if (!ilk_.openWanted() || ilk_.anyLatch() || ilk_.shutdownHeld()) {
+    valve_did_ = warm::ValveDid::Closed;
+  }
+}
+
+warm::Record Controller::warmRecord(Now now) const {
+  warm::Record r;
+  r.uv_reset    = cfg_.uvReset();
+  r.valve_reset = cfg_.valveReset();
+  r.latches     = ilk_.latchMask();
+  for (size_t i = 0; i < warm::kPriorCrashes; ++i) r.crash_age_s[i] = crash_age_s_[i];
+  warm::age(r.crash_age_s, now.mono_s);
+  r.carry = ilk_.carry(now);
+  return r;
 }
 
 interlock::CmdResult Controller::uvCommand(interlock::UvCmd cmd, Now now) {
@@ -209,6 +276,7 @@ Snapshot Controller::snapshot(Now now) const {
   s.control_mode  = cfg_.controlMode();
   s.buzzer        = cfg_.flag(config::Key::Buzzer);
   s.boot_reason   = boot_reason_;
+  s.reset         = ResetView{cfg_.uvReset(), cfg_.valveReset(), uv_did_, valve_did_, reset_why_};
   s.restart_s     = restart_wanted_ ? static_cast<int32_t>(ilk_.openHoldLeft(now)) : -1;
   s.di_levels     = di_.levels;
   s.di_valid      = di_.valid;

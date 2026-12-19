@@ -75,7 +75,28 @@ void test_a_pages_round() {
   p.press(Button::A, 2, false, false);
   TEST_ASSERT_EQUAL(Page::Network, p.page());
   p.press(Button::A, 3, false, false);
+  TEST_ASSERT_EQUAL(Page::Reset, p.page());
+  p.press(Button::A, 4, false, false);
   TEST_ASSERT_EQUAL(Page::Summary, p.page());
+}
+
+// FR-A8: C twice on the warm-reset page, and nowhere else. A latch keeps C for the clear.
+void test_reset_setting_needs_its_page_and_c_twice() {
+  Panel p;
+  for (uint32_t t = 0; p.page() != Page::Reset; t += 10) {
+    p.press(Button::C, t, false, false);
+    TEST_ASSERT_EQUAL(Action::None, p.armed());
+    p.press(Button::A, t + 1, false, false);
+  }
+  TEST_ASSERT_EQUAL(Action::None, p.press(Button::C, 100, false, false));
+  TEST_ASSERT_EQUAL(Action::NextReset, p.armed());
+  TEST_ASSERT_EQUAL(Action::NextReset, p.press(Button::C, 200, false, false));
+  p.press(Button::C, 300, false, true);
+  TEST_ASSERT_EQUAL(Action::ClearLatches, p.armed());
+  // A latch between the two presses doesn't turn the second into a clear.
+  p.press(Button::A, 400, false, false);
+  p.press(Button::C, 500, false, false);
+  TEST_ASSERT_EQUAL(Action::NextReset, p.press(Button::C, 600, false, true));
 }
 
 void test_a_cancels_without_paging() {
@@ -250,7 +271,7 @@ void test_armed_prompt_row() {
   ui::render(Page::Alerts, v, &sc);
   TEST_ASSERT_EQUAL_STRING("C again: clear", sc.line[ui::kRows - 1]);
   TEST_ASSERT_TRUE(sc.alert[ui::kRows - 1]);
-  for (Action a : {Action::ClearLatches, Action::Shutdown, Action::Enable}) {
+  for (Action a : {Action::ClearLatches, Action::Shutdown, Action::Enable, Action::NextReset}) {
     TEST_ASSERT_LESS_OR_EQUAL(ui::kCols, std::strlen(ui::prompt(a)));
   }
 }
@@ -381,12 +402,33 @@ void test_summary_shows_held_changes() {
   TEST_ASSERT_NOT_NULL(std::strstr(sc.line[2], "LATCH"));
 }
 
+void test_reset_page() {
+  controller::Snapshot s = snap_ok();
+  s.reset = {config::UvReset::Hold, config::ValveReset::Reopen, warm::UvDid::Held,
+             warm::ValveDid::Reopening, warm::Reason::NotValidated};
+  ui::Screen sc;
+  ui::render(Page::Reset, view(&s), &sc);
+  assert_fits(sc);
+  TEST_ASSERT_EQUAL_STRING("UV hold", sc.line[1]);
+  TEST_ASSERT_EQUAL_STRING("Valve reopen", sc.line[2]);
+  TEST_ASSERT_EQUAL_STRING("C: UV hold", sc.line[3]);
+  TEST_ASSERT_EQUAL_STRING("   valve hold", sc.line[4]);
+  TEST_ASSERT_EQUAL_STRING("Was held/reopening", sc.line[5]);
+  TEST_ASSERT_EQUAL_STRING("not_validated", sc.line[6]);
+  TEST_ASSERT_EQUAL_STRING("A>pg B:off C:set", sc.line[ui::kRows - 1]);
+  s.any_latch = true;
+  ui::render(Page::Reset, view(&s), &sc);
+  TEST_ASSERT_EQUAL_STRING("A>pg B:off C:clear", sc.line[ui::kRows - 1]);
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_clear_needs_c_twice_with_a_latch);
   RUN_TEST(test_other_button_or_timeout_cancels);
   RUN_TEST(test_b_shuts_down_or_enables);
   RUN_TEST(test_a_pages_round);
+  RUN_TEST(test_reset_setting_needs_its_page_and_c_twice);
+  RUN_TEST(test_reset_page);
   RUN_TEST(test_a_cancels_without_paging);
   RUN_TEST(test_panel_clear_only_from_c_twice);
   RUN_TEST(test_fault_forces_alert_page);

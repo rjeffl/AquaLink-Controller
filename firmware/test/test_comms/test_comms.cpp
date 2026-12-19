@@ -60,6 +60,8 @@ controller::Snapshot base_snapshot() {
   std::strcpy(s.rollup_reason, "OK");
   s.control_mode              = config::ControlMode::Manual;
   s.boot_reason               = controller::BootReason::PowerOn;
+  s.reset = {config::UvReset::Hold, config::ValveReset::Reopen, warm::UvDid::Held,
+             warm::ValveDid::Reopened, warm::Reason::None};
   s.di_levels                 = 0;
   s.di_valid                  = 0xFF;
   return s;
@@ -266,6 +268,11 @@ void test_health_payload_and_size_limit() {
   TEST_ASSERT_EQUAL_STRING("home", doc["away"]["effective"]);
   TEST_ASSERT_TRUE(doc["away"]["ha_online"].isNull());
   TEST_ASSERT_EQUAL_STRING("manual", doc["control_mode"]);
+  TEST_ASSERT_EQUAL_STRING("hold", doc["reset"]["uv_reset"]);
+  TEST_ASSERT_EQUAL_STRING("reopen", doc["reset"]["valve_reset"]);
+  TEST_ASSERT_EQUAL_STRING("held", doc["reset"]["uv"]);
+  TEST_ASSERT_EQUAL_STRING("reopened", doc["reset"]["valve"]);
+  TEST_ASSERT_TRUE(doc["reset"]["reason"].isNull());
   TEST_ASSERT_EQUAL_STRING("power_on", doc["device"]["boot_reason"]);
   TEST_ASSERT_EQUAL(-61, doc["device"]["wifi_rssi"].as<int>());
   // No credential anywhere (contract §1.5).

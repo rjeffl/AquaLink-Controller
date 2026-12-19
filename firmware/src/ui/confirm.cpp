@@ -11,6 +11,7 @@ const char* prompt(Action a) {
     case Action::ClearLatches: return "C again: clear";
     case Action::Shutdown:     return "B again: shut down";
     case Action::Enable:       return "B again: enable";
+    case Action::NextReset:    return "C again: change";
     case Action::None:         return "";
   }
   return "";
@@ -20,7 +21,8 @@ void ConfirmGuard::poll(uint32_t now_ms) {
   if (armed_ != Action::None && now_ms - armed_at_ >= kConfirmWindowMs) armed_ = Action::None;
 }
 
-Action ConfirmGuard::press(Button b, uint32_t now_ms, bool shutdown_held, bool any_latch) {
+Action ConfirmGuard::press(Button b, uint32_t now_ms, bool shutdown_held, bool any_latch,
+                           bool reset_page) {
   poll(now_ms);
   if (armed_ != Action::None) {
     const Action a = armed_;
@@ -29,6 +31,7 @@ Action ConfirmGuard::press(Button b, uint32_t now_ms, bool shutdown_held, bool a
   }
   Action want = Action::None;
   if (b == Button::C && any_latch) want = Action::ClearLatches;
+  if (b == Button::C && !any_latch && reset_page) want = Action::NextReset;
   if (b == Button::B) want = shutdown_held ? Action::Enable : Action::Shutdown;
   if (want != Action::None) {
     armed_    = want;
