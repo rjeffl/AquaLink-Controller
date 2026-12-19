@@ -4,8 +4,19 @@
 **Implements:** [PRD v0.7](./AquaLink-PRD.md) §8.1, §8.2, FR-M1 to FR-M4, FR-D6, FR-D7
 **Consumers:** FW-04 (alert registry), FW-03 (interlock, through the alert interface),
 FW-07 and later comms tasks, HA-01 and later HA tasks
-**Status:** Accepted, revision 9 (2026-12-11). Later changes are numbered revisions with a
+**Status:** Accepted, revision 10 (2026-12-19). Later changes are numbered revisions with a
 note here.
+
+> **Revision 10.** From PRD v0.22. Not in firmware yet; the plan task is named for each.
+> - **Warm resets** (FR-A8, FW-23): `state/health.reset` reports the two local settings and what
+>   the last boot did. In `manual`, UV power and an open request that were in force now carry on
+>   after a warm reset by default (§4.0), which revises the 2026-12-06 decision.
+> - **Valve minimum open time** (FR-V10, FW-22): config key `valve_min_open_s`,
+>   `state/valve.pending` and `pending_s`, and the `valve_close_unconfirmed` alert. A planned
+>   close or UV-off inside that time is `deferred`.
+> - **Temperatures** (§5.11, FW-24): the `state/temperature` topic, its entities, the key
+>   `uv_chamber_high_f`, and the alerts `freeze_risk`, `temp_probe` and `uv_chamber_hot`.
+>   `freeze_risk` replaces `enclosure_freeze`, which never shipped; that ID isn't reused.
 
 > **Revision 9.** From FW-11 (FR-A2): **`event/outage`** (§3.11) summarizes what happened
 > while the broker was out of reach, once per reconnect, with a `last_outage` Discovery
@@ -188,6 +199,7 @@ Firmware publishes no volume. Gallon totals (`water`, `total_increasing`) are HA
 | `state/pump` | pub | no | **1A partial**, 2 | §3.4: `running` from DI 4 in 1A |
 | `state/pressure` | pub | no | 1B | §3.5 |
 | `state/power` | pub | no | 2 | §3.6 |
+| `state/temperature` | pub | no | 2 | §3.6a |
 | `state/anomaly` | pub | no | 1B partial, 2 | §3.7 |
 | `state/config` | pub | no | 1B | §3.8: current runtime configuration |
 | `event/command` | pub | no | 1A | §3.9: result of every inbound command |
@@ -243,6 +255,7 @@ sees it, and device facts.
   ],
   "alert_count": 1,
   "control_mode": "manual",
+  "reset": {"uv_reset": "hold", "valve_reset": "reopen", "uv": "held", "valve": "reopened", "reason": null},
   "away": {"reported": "away", "effective": "home", "age_s": 2140, "ha_online": true},
   "device": {
     "fw": "0.1.0+g1a2b3c4",
@@ -261,6 +274,11 @@ sees it, and device facts.
 | `alerts` | array of alert records | 1A | Every record still listed (§5.2), most severe first, then newest first. At most 16; `alert_count` is the true count |
 | `alert_count` | integer | 1A | Listed records, including any beyond 16 |
 | `control_mode` | `manual` \| `auto` | 1A | §4.0. Read-only over MQTT |
+| `reset.uv_reset` | `off` \| `hold` | 1A | FR-A8 setting. Read-only over MQTT |
+| `reset.valve_reset` | `close` \| `reopen` \| `hold` | 1A | FR-A8 setting. Read-only over MQTT |
+| `reset.uv` | `off` \| `held` | 1A | What the last boot did with UV. `off` also if it was already off |
+| `reset.valve` | `closed` \| `reopening` \| `reopened` \| `held` | 1A | What the last boot did with the valve. `reopening` until the resumed request opens it; `closed` if that's cancelled |
+| `reset.reason` | `cold_boot` \| `no_record` \| `mismatch` \| `latched` \| `not_validated` \| `crash_loop` \| `null` | 1A | Why a relay that its setting would have kept was turned off. `null` if none was |
 | `away.reported` | `home` \| `away` \| `null` | 1A | Last `cmd/away` value received, `null` if none since boot |
 | `away.effective` | `home` \| `away` | 1A | What firmware acts on after the staleness rule (§4.3) |
 | `away.age_s` | integer or `null` | 1A | Seconds since the last `cmd/away` message |
@@ -287,7 +305,7 @@ ever powered outside AquaLink's relay.
 | `power` | boolean | 1A | AC module relay energized |
 | `ready` | boolean or `null` | 1A | Debounced DI 2, inverted: `true` = Viqua reports ready. `null` while the valve branch is lost (FR-V8), when DI 2 means nothing |
 | `warmup_remaining_s` | integer or `null` | 1A | Seconds left of the FR-UV3 timeout while `warming`, else `null` |
-| `pending` | `on` \| `off` \| `null` | 1A | A change held by FR-UV4 minimum on- or off-time |
+| `pending` | `on` \| `off` \| `null` | 1A | A change held by FR-UV4 minimum on- or off-time, or an `off` held by FR-V10 |
 | `pending_s` | integer or `null` | 1A | Seconds until `pending` takes effect |
 | `off_reason` | `boot` \| `command` \| `mains_loss` \| `panel_shutdown` \| `null` | 1A | Why power is off. `null` while on. HA's away sequence shows as `command` |
 | `fault_latched` | boolean | 1A | FR-UV6 latch, including the FR-UV3 timeout |
@@ -310,7 +328,9 @@ Deadband: `lamp_h` changes alone don't trigger a publish (a `lamp_starts` change
 | `v12` | boolean or `null` | 1A | Debounced DI 1: 12 V at the valve |
 | `branch` | boolean | 1A | Debounced DI 5: valve branch live after the fuse |
 | `closed_reason` | `boot` \| `command` \| `no_request` \| `uv_not_ready` \| `uv_fault` \| `valve_fault` \| `branch_lost` \| `mains_loss` \| `panel_shutdown` \| `null` | 1A | Why firmware holds the valve closed. `null` while open. With several, the first in this list order. `no_request`: `manual` control mode, and no open request is in force since the last close |
-| `dwell_s` | integer or `null` | 1A | Seconds until FR-V6 allows the next transition |
+| `dwell_s` | integer or `null` | 1A | Seconds until FR-V6's minimum closed time allows the next open |
+| `pending` | `closed` \| `null` | 1A | A planned close held by FR-V10's minimum open time |
+| `pending_s` | integer or `null` | 1A | Seconds until `pending` takes effect |
 | `circuit_fault_latched` | boolean | 1A | FR-V7 latch |
 | `branch_fault_latched` | boolean | 1A | FR-V8 latch |
 
@@ -378,6 +398,17 @@ Phase 2 fills `interval`. In 1B it's `null`.
 | `ride_throughs` | integer | Count since commissioning. HA keeps the trend |
 | `enclosure_f` | number, 0.1 °F | LM75 |
 | `vin_v` | number, 0.01 V | INA226 bus voltage (FR-PW7) |
+
+### 3.6a `state/temperature` — 2
+
+| Field | Type | Meaning |
+|---|---|---|
+| `tank_f` | number, 0.1 °F, or `null` | Pressure tank shell, AI6 |
+| `uv_chamber_f` | number, 0.1 °F, or `null` | Viqua chamber body, AI7 |
+| `pipe_air_f` | number, 0.1 °F, or `null` | Air beside the most exposed pipe, AI8 |
+| `faults` | object | `tank`, `uv_chamber`, `pipe_air`: each `open` \| `short` \| `rail` \| `modbus` \| `null`. The temperature is `null` while its fault is set |
+
+Deadband: 0.5 °F.
 
 ### 3.7 `state/anomaly` — 1B partial, 2
 
@@ -454,7 +485,8 @@ through the Zen17, and the Viqua contact keeps it safe.
 |---|---|---|
 | UV on | Only on a `cmd/uv on` or a panel enable | Whenever no mains-loss or panel shutdown holds it off |
 | Valve open | Only on a `cmd/valve open_request` or a panel enable, and only through the interlock | Whenever the interlock allows |
-| After a reboot or a mains-loss shutdown | UV off and valve closed until commanded | UV back on; valve opens when UV is ready |
+| After a warm reset (FR-A8) | Per `uv_reset` and `valve_reset`. By default UV stays on, and an open request in force resumes after validation | UV the same. The valve opens when the interlock allows, whatever `valve_reset` says |
+| After a power loss or a mains-loss shutdown | UV off and valve closed until commanded | UV back on; valve opens when UV is ready |
 | After firmware closes the valve or turns UV off | Stays that way until the next command | Reopens or repowers when the cause clears |
 
 - **`auto` is kept and fully built**, including UV restore after a reboot or mains-loss shutdown. It's off
@@ -465,17 +497,21 @@ through the Zen17, and the Viqua contact keeps it safe.
 - **In `manual`, an open request is one-shot.** It's `deferred` while only UV warm-up or
   the dwell holds it, and the valve opens when they clear. That matches today, where the
   Zen17 powers the circuit and the valve opens when the Viqua contact closes. Any close
-  cancels the request: a command, a latch, a mains-loss or panel shutdown, a reboot. The valve then
-  stays closed until a new request.
-- **Boot and mains-loss recovery in `manual`** (decided 2026-12-06). After a reboot, and when a
-  mains-loss shutdown ends, UV stays off and the valve stays closed until each gets a new command.
+  cancels the request: a command, a latch, a mains-loss or panel shutdown, a power loss. The valve
+  then stays closed until a new request. The close that FR-A8 makes during a warm reset with
+  `valve_reset` at `reopen` is the exception: the request survives it.
+- **Boot and mains-loss recovery in `manual`** (decided 2026-12-06, revised 2026-12-19). After a
+  boot that doesn't hold UV (a power loss, or FR-A8 turning it off), and when a mains-loss
+  shutdown ends, UV stays off and the valve stays closed until each gets a new command.
   Whenever firmware turns UV off in `manual`, its mode becomes `off`, so `state/uv` and
-  HA's switch show what will happen. The accepted cost: after any reset the house has no
+  HA's switch show what will happen. The accepted cost: after such a boot the house has no
   water until someone turns UV on and requests the valve, then waits out the warm-up.
 - **Changing the mode is local only:** from the panel or IF-02's local access path,
   confirm-guarded and persisted. The serial console does it on the bench. Once the panel is
   mounted, USB can't be reached. No MQTT command changes it, so HA can't hand control to the firmware. It's
   reported in `state/health.control_mode`.
+- **`uv_reset` and `valve_reset` (FR-A8)** are local settings under the same rule, reported in
+  `state/health.reset`.
 - **A change of mode changes nothing physical.** Going to `manual`, a UV mode of `auto`
   becomes `on`; a valve mode of `auto` becomes `open_request` if the valve is open, else
   `closed`. Going to `auto`, the modes stay until HA sends `auto`.
@@ -492,6 +528,8 @@ through the Zen17, and the Viqua contact keeps it safe.
 
 - A change inside the FR-UV4 minimum on- or off-time is `deferred` and applied when the
   timer expires. A later command replaces a deferred one.
+- `off` while the valve is inside its FR-V10 minimum open time is `deferred` with
+  `valve_min_open`, because turning UV off cuts the valve's 12 V.
 - `on`/`auto` while a UV latch is set is accepted. UV may run; the valve stays closed until
   the panel clears the latch.
 - **Why `on` equals `auto` in `auto` mode.** The PRD defines no case where firmware turns
@@ -507,9 +545,13 @@ through the Zen17, and the Viqua contact keeps it safe.
 | `auto` | `manual` | — | `rejected`, `control_mode` |
 | `closed` | either | `closed` | Close and stay closed (FR-V5 `force_closed`). Persisted |
 
+- `closed` inside the FR-V10 minimum open time is `deferred` with `valve_min_open`, and the valve
+  closes when it ends. An `open_request` or `auto` before then replaces it. Protective closes
+  never wait.
 - There's no `open` or force-open payload (FR-V5). The valve opens only through the
   interlock, and the hardware series contact still governs (R-LEGACY-1).
-- After boot the valve is closed until validation, whatever the persisted mode (FR-V4).
+- After boot the valve is closed until validation, whatever the persisted mode (FR-V4), except
+  after a warm reset with `valve_reset` at `hold` (FR-A8).
 
 ### 4.3 `cmd/away` — 1A, retained
 
@@ -571,6 +613,7 @@ the timer. `off` clears it.
 | `lamp_warn_d` | d | 335 | 30–730 | 1B | FR-UV5 |
 | `lamp_alarm_d` | d | 365 | 30–730, ≥ `lamp_warn_d` | 1B | FR-UV5 |
 | `valve_dwell_s` | s | 30 | 10–600 | 1B | FR-V6 |
+| `valve_min_open_s` | s | 60 | 60–600 | 1B | FR-V10 |
 | `valve_fault_debounce_s` | s | 5 | 2–30 | 1B | FR-V7 |
 | `away_stale_s` | s | 1800 | 900–7200 | 1B | §4.3 |
 | `p_window_s` | s | 10 | 2–60 | 1B | FR-P5 |
@@ -597,7 +640,8 @@ the timer. `off` clears it.
 | `ct_plaus_window_s` | s | 300 | 60–1800 | 2 | FR-WP11 |
 | `mains_alert_s` | s | 45 | 20–300 | 2 | FR-PW2 |
 | `mains_loss_delay_s` | s | 45 | 20–300 | 2 | FR-PW4 |
-| `freeze_f` | °F | 40 | 32–60 | 2 | FR-PW7 |
+| `freeze_f` | °F | 40 | 32–60 | 2 | FR-T3 |
+| `uv_chamber_high_f` | °F | unset, alert off | 70–160 | 2 | FR-T4 |
 | `unmetered_debounce_s` | s | 15 | 10–120 | 2 | FR-D1 |
 | `unmetered_alert_s` | s | 1200 | 300–7200 | 2 | FR-D3 |
 | `hydrant_expire_s` | s | 14400 | 900–43200 | 2 | FR-D2 |
@@ -608,8 +652,8 @@ The PRD sets the defaults; the ranges, and the `surge_end_ratio` default, are th
 contract's. **The ranges are frozen as v1** (revision 3). FW-02 enforces them. A bench or
 site result that needs a different range changes it through a numbered contract revision,
 recorded in the `docs/bench/` or `docs/commissioning/` file that found it. Calibration
-constants (FR-C3), the device ID, broker credentials and `control_mode` (§4.0) have no keys
-here. They're set from the panel or IF-02's local access path (the serial console on the
+constants (FR-C3, FR-C7), the device ID, broker credentials, `control_mode`, `uv_reset` and
+`valve_reset` (§4.0) have no keys here. They're set from the panel or IF-02's local access path (the serial console on the
 bench), never over MQTT.
 
 ### 4.7 Validation and rejection codes
@@ -691,7 +735,8 @@ with `". Clear at the panel"`.
 | `valve_circuit_fault` | safety | alarm | 1A | FR-V7, R-LEGACY-3 | Relay 1 on, UV ready, no 12 V at the valve past the debounce |
 | `valve_branch_fault` | safety | alarm | 1A | FR-V8 | DI 5 dead |
 | `lamp_age` | info | warning → alarm | 1A | FR-UV5 | Lamp days past `lamp_warn_d`, then `lamp_alarm_d` |
-| `unexpected_reset` | info | warning | 1A | FR-A4 | Boot reason is `watchdog`, `panic` or `brownout` |
+| `unexpected_reset` | info | warning → alarm | 1A | FR-A4, FR-A8 | Boot reason is `watchdog`, `panic` or `brownout`. An alarm if the crash-loop guard turned the relays off |
+| `valve_close_unconfirmed` | info | warning | 1A | FR-V10 | The valve lost power before `valve_min_open_s`, so it may not have closed fully. Resolves once it has been powered for the full minimum |
 | `config_reset` | info | warning | 1A | FR-C2 | Config schema mismatch forced defaults |
 | `pressure_sensor_p1` | info | alarm | 1B | FR-P4 | P1 invalid |
 | `pressure_sensor_p2` | info | warning | 1B | FR-P4 | P2 invalid |
@@ -706,7 +751,9 @@ with `". Clear at the panel"`.
 | `pump_overload` | info | alarm | 2 → 3 | FR-WP9 | |
 | `generator_fail` | info | alarm | 2 | FR-PW2 | Mains absent past `mains_alert_s` |
 | `mains_loss_shutdown` | info | alarm | 2 | FR-PW4 | Mains absent past `mains_loss_delay_s`: valve closed, UV off |
-| `enclosure_freeze` | info | alarm | 2 | FR-PW7 | Below `freeze_f` |
+| `freeze_risk` | info | alarm | 2 | FR-T3 | Tank or pipe-air probe below `freeze_f`. The reason names the probe |
+| `uv_chamber_hot` | info | warning | 2 | FR-T4 | UV chamber above `uv_chamber_high_f`, once that's set |
+| `temp_probe` | info | warning | 2 | FR-T2 | A probe reads open or shorted. The reason names it |
 | `unmetered_draw` | info | warning | 2 → 3 | FR-D3 | Escalation conditions |
 | `pressure_decay` | info | warning | 2 → 3 | FR-D4 | |
 | `away_decay` | info | warning | 2 → 3 | FR-D5 | Exceeds the commissioning baseline |
@@ -910,6 +957,9 @@ components. HA adds them and keeps the existing ones.
 | `ride_through` | sensor | `duration` / s | `state/power` `last_ride_through_s` | R/O | 2 | |
 | `enclosure_temp` | sensor | `temperature` / °F | `state/power` `enclosure_f` | R/O | 2 | |
 | `supply_voltage` | sensor | `voltage` / V | `state/power` `vin_v` | R/O | 2 | diag |
+| `tank_temp` | sensor | `temperature` / °F | `state/temperature` `tank_f` | R/O | 2 | `state_class: measurement` |
+| `uv_chamber_temp` | sensor | `temperature` / °F | `state/temperature` `uv_chamber_f` | R/O | 2 | `state_class: measurement` |
+| `pipe_air_temp` | sensor | `temperature` / °F | `state/temperature` `pipe_air_f` | R/O | 2 | `state_class: measurement` |
 | `unmetered_draw` | binary_sensor | — | `state/anomaly` `unmetered_draw` | R/O | 2 | FR-M2 |
 | `hydrant` | binary_sensor | — | `state/anomaly` `hydrant` | R/O | 2 | |
 | `hydrant_on` | button | — | — | `cmd/hydrant` `on` | 2 | FR-M2 "button for hydrant toggle" |
@@ -931,7 +981,7 @@ All are closed. Item 7 belongs to IF-02 and changes no topic or payload.
    run by HA as scripts through the ordinary commands, with each step confirmed in HA. No
    `cmd/service` actions are needed. The panel keeps its own shutdown and enable (FR-UI4).
 2. ~~**Boot and mains-loss recovery in `manual` (§4.0).**~~ Decided 2026-12-06: UV and the valve
-   both wait for a command.
+   both wait for a command. Revised 2026-12-19: a warm reset follows FR-A8 instead.
 3. ~~**Config ranges** in §4.6.~~ Decided 2026-12-07: frozen as v1, and changed only
    through a numbered revision.
 4. ~~**Phase 3 fast-path pump data.**~~ Decided: it goes in `state/pump.ext` (§3.4), not a

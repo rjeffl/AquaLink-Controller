@@ -77,7 +77,8 @@ pressure data only drives that alert today.
 ```
 Phase 1A — valve and UV (critical); removes Zen17, Z-Wave switch, Mimo2+
   IF-01 ─► FW-01 ─┬─► FW-02, FW-03, FW-04, FW-21 (pure logic) ─┐
-                  ├─► FW-05 (board) ───────────────────────────┼─► FW-06 integration ─► FW-07, FW-08, FW-19
+                  ├─► FW-05 (board) ───────────────────────────┼─► FW-06 integration ─► FW-07, FW-08, FW-19,
+                  │                                            │                        FW-22 ─► FW-23 ─► BN-08
                   └─► FW-10 (Modbus) ─┐                 │                          │
   BN-01 bench build ─► BN-02, BN-03, BN-04 ─────────────┘                          │
                       └──────────────┴─► BN-06 (spare MIPAN) ─────────────────┐    │
@@ -533,6 +534,44 @@ until Phase 1B.
   behavior while it's on. Can ship by OTA after DP-02.
 - **Done when:** on the bench with WiFi off, a phone pairs with the shown passkey, reads the
   log ring and changes the log level, and the console turns itself off at the timeout.
+
+#### [ ] FW-22 Valve minimum open and closed times
+
+- **Depends on:** FW-03, FW-06, FW-07, FW-19
+- **Covers:** FR-V6, FR-V10, RISK-15; contract revision 10 (`valve_min_open_s`,
+  `state/valve.pending`, `valve_close_unconfirmed`)
+- **Work:** In `logic/interlock.cpp`, time the valve's powered span from DI 1 and hold planned
+  closes, UV-off commands, console reboots and OTA restarts until `valve_min_open_s` has
+  passed. Protective closes stay immediate. Raise `valve_close_unconfirmed` on an early loss of
+  power. The minimum closed time already exists as `valve_dwell_s` (30 s, from any close and
+  from boot); add tests that pin it to FR-V6's wording. Show the time left on the panel.
+  The warning after an unplanned reset needs FW-23's saved record, so it lands there.
+- **Done when:** native tests show that every planned close waits, that every latch, UV not
+  ready, branch loss, mains-loss and panel shutdown closes at once inside the minimum, and that
+  an early close raises the warning. Tests are exhaustive and reviewed before merge, as for
+  FW-03.
+
+#### [ ] FW-23 Relay state through a warm reset
+
+- **Depends on:** FW-22
+- **Covers:** G9, FR-A4, FR-A7, FR-A8, D32, RISK-16; contract revision 10 (`state/health.reset`)
+- **Work:** SAFETY-CRITICAL.
+  - **Saved record:** an Arduino-free module for the RTC-memory record: version, checksum,
+    relay states, settings, timers, latch state and the crash-loop count. The boot decision is
+    a pure function of the record, the reset reason and the expanders' latches.
+  - **Every place that writes a relay off at boot** must follow that decision:
+    `board_relays_off_early()`, `M5StamPLC.begin()`'s expander B setup, `board_ac_begin()`,
+    `Interlock::begin()`, the controller's wait for settled inputs, and the first `io` pass.
+  - **Display start without the GPIO 3 pulse.** Try M5Unified's `clear_display = false`, which
+    selects `init_without_reset()`. Check in the installed source that its retries never
+    reset the panel.
+  - **Settings:** `uv_reset` and `valve_reset` as local settings beside `control_mode`, on the
+    console and panel, confirm-guarded.
+  - **Lamp:** a held relay isn't a lamp start, and lamp hours carry on.
+- **Done when:** native tests cover options A, B and C in both control modes, every reason to
+  turn the relays off, a stored latch, timers carried over, validation timing out, and the
+  crash-loop guard. Reviewed before merge. BN-08 proves the hardware half.
+
 ### Bench
 
 Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, verdict.
@@ -608,14 +647,28 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
   12 V, 5 W bulbs. Run it with USB unplugged, because USB can hide a brownout, and watch the
   DC terminal with a DMM on min/max, because `env:stamplc` doesn't report VIN yet.
 
+#### [ ] BN-08 Held relays through a warm reset
+
+- **Depends on:** FW-23, BN-02
+- **Covers:** FR-A7, FR-A8, RISK-16
+- **Work:** Repeat BN-02 with a logic analyzer on GPIO 3 and on the AC relay and K1 drive
+  signals, with no live load. For options A, B and C, force software, panic, interrupt-watchdog and
+  task-watchdog resets, and an OTA with its trial boot and a rollback. Then a USB chip reset, a
+  power cycle, a crash loop, and a boot with a corrupted record. Measure the boot time added
+  to a held relay.
+- **Done when:** over at least 20 resets of each kind, a held relay's drive never drops, and
+  every case that should turn the relays off does. **If a held relay drops, the defaults go
+  back to option A** (`uv_reset` off, `valve_reset` close) and Phase 1A continues with that.
+
 #### [ ] BN-05 Phase 1A soak and fault injection
 
-- **Depends on:** FW-06 to FW-08, BN-02 to BN-04
+- **Depends on:** FW-06 to FW-08, FW-22, FW-23, BN-02 to BN-04, BN-08
 - **Covers:** Phase 1A acceptance, FR-A1, FR-A4
 - **Work:** Run the bench panel with the dummy valve load and a toggle switch standing in for
   the Viqua contact, for at least 72 hours. Inject faults: open the NC wire, blow the branch
   fuse, hold "not ready" past warm-up, kill Wi-Fi, stop the broker, force a watchdog reset
-  with the valve open, and cycle controller power.
+  with the valve open (with each FR-A8 option), drop the valve's power inside its minimum open
+  time, and cycle controller power.
 - **Done when:** every injected fault produces the PRD's response, and the soak log shows no
   unexpected resets. **This is the gate for DP-02.**
 
@@ -704,7 +757,9 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
      on the Waveshare and the Grove 5 V breakout, wired as BN-06 proved on the bench.
      Pressure firmware stays off.
   6. Verify each Phase 1A function live, including one real UV fault latch and panel clear
-     (cut Viqua power after warm-up), and pump on/off against an actual pump run.
+     (cut Viqua power after warm-up), and pump on/off against an actual pump run. Restart once
+     from the console with UV ready and the valve open past its minimum: the lamp stays lit and
+     the valve closes and reopens (FR-A8).
   7. Disable every Indigo script for this subsystem.
 - **Done when:** the valve opens only with the UV ready, every fault in BN-05 that can be
   safely repeated in place behaves the same, pump on/off tracks the pump, and HA shows the
@@ -863,8 +918,8 @@ time after FW-04.
 - **Depends on:** FW-03, FW-06
 - **Covers:** FR-PW1 to FR-PW7
 - **Work:** `sensors/power.cpp`. Mains sense on DI 3, generator-failure alert, mains-loss shutdown,
-  restore recovery blocked by any safety latch, ride-through timing, enclosure temperature,
-  VIN.
+  restore recovery blocked by any safety latch, ride-through timing, enclosure temperature
+  (reported only; the freeze alert is FW-24's), VIN.
 - **Done when:** native tests cover a normal transfer, a generator failure, a mains-loss shutdown, and
   recovery with and without a latch.
 
@@ -953,6 +1008,30 @@ time after FW-04.
   and an electrician if preferred). Install the mains-sense adapter. Flash Phase 2 firmware.
 - **Done when:** pump cycles, mains state, and unmetered draw appear in HA.
 
+#### [ ] FW-24 Water temperature
+
+- **Depends on:** FW-12, three NTC probes and resistors
+- **Covers:** §5.11, FR-T1 to FR-T4, FR-C7, D33; contract revision 10 (`state/temperature`)
+- **Work:** `sensors/temperature.cpp`, Arduino-free: ratio to AI3, thermistor conversion,
+  averaging, open and short detection, calibration per channel. The alerts, topic, Discovery
+  entities and a console calibration command. No new driver: the Modbus poll already reads
+  AI6–AI8. Stays disabled by config until DP-08. Ships by OTA any time after Phase 1B; nothing
+  else waits for it.
+- **Done when:** native tests cover the conversion, each probe fault, a bad rail and each alert,
+  and on the bench all three probes are within ±2 °F of a reference in ice water and at one
+  warm point after calibration.
+
+#### [ ] DP-08 Temperature probes in place
+
+- **Depends on:** FW-24, DP-04
+- **Covers:** FR-T1, FR-T3
+- **Work:** A written step list first. Mount the tank and UV chamber probes with thermal paste, a
+  clamp or tape, and foam; put the third beside the most exposed pipe. Land the dividers on
+  AI6–AI8. Confirm P1 and P2 haven't moved. Add the three temperatures and the freeze
+  notification to HA. After a few weeks, set `uv_chamber_high_f` from the readings.
+- **Done when:** all three read plausibly in HA and the freeze alert fires in a test with
+  `freeze_f` raised.
+
 #### [ ] DP-06 Commissioning sequence
 
 - **Depends on:** DP-05, HA-05
@@ -1031,11 +1110,14 @@ NUT; WellLink correlation in HA; leak sensors on DI 6–8.
 | 1A | FW-19 | OTA and TCP console (gates DP-02) | Bench |
 | 1B | FW-20 | BLE console | Bench |
 | 1A | FW-21 | UV lamp hours and lamp age | — |
+| 1A | FW-22 | Valve minimum open and closed times | — |
+| 1A | FW-23 | Relay state through a warm reset | Bench (BN-08) |
 | 1A | BN-01 | Bench build and bring-up | Bench |
 | 1A | BN-02 | Relay state through reset | Bench |
 | 1A | BN-03 | Input dropout | Bench |
 | 1A | BN-04 | Valve branch, dummy load | Bench |
 | 1A | BN-05 | Soak and fault injection | Bench |
+| 1A | BN-08 | Held relays through a warm reset | Bench |
 | 1A | HA-01 | Package, valve/UV dashboard, alerts | — |
 | 1A | DP-01 | As-is record, valve current, rollback | Site |
 | 1A | DP-02 | Phase 1A cutover | Site |
@@ -1052,6 +1134,7 @@ NUT; WellLink correlation in HA; leak sensors on DI 6–8.
 | 2 | FW-15 | Power and UPS | — |
 | 2 | FW-16 | Leak and anomaly | — |
 | 2 | FW-17 | Capture, commissioning hooks | Bench |
+| 2 | FW-24 | Water temperature (after 1B, independent) | Bench |
 | 2 | BN-07 | CT loading | CCT40 |
 | 2 | HA-03 | Service counters, hydrant | — |
 | 2 | HA-04 | Flow leak detection | — |
@@ -1059,6 +1142,7 @@ NUT; WellLink correlation in HA; leak sensors on DI 6–8.
 | 2 | HA-06 | Drawdown and trending | — |
 | 2 | HA-08 | Guided away shutdown and return | Bench |
 | 2 | DP-05 | Phase 2 install | Site |
+| 2 | DP-08 | Temperature probes in place | Site |
 | 2 | DP-06 | Commissioning sequence | Site |
 | 3 | HA-07 | Filter fit, service life | — |
 | 3 | DP-07 | Threshold tuning | — |

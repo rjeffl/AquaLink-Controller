@@ -1,8 +1,8 @@
 # AquaLink — Water System Controller PRD
 
-**Version:** 0.21
-**Date:** 2026-12-18
-**Supersedes:** v0.20 (2026-12-17). Earlier versions are in [`archive/`](./archive/) and git history
+**Version:** 0.22
+**Date:** 2026-12-19
+**Supersedes:** v0.21 (2026-12-18). Earlier versions are in [`archive/`](./archive/) and git history
 **Status:** Draft for review
 **Review record:** [`archive/AquaLink-PRD-v0.2-review.md`](./archive/AquaLink-PRD-v0.2-review.md)
 **Hardware selection:** [`Hardware-selection-v0.4.md`](./Hardware-selection-v0.4.md),
@@ -12,6 +12,19 @@ below are not used in this document)
 **Implementation plan:** [`Implementation-plan.md`](./Implementation-plan.md)
 **MQTT and interface contract:** [`mqtt-contract.md`](./mqtt-contract.md)
 
+> **Changes from v0.21.**
+> - **New goal G9:** minimize UV lamp on/off cycles.
+> - **Relay state through a warm reset is configurable (D32, FR-A8).** By default UV stays
+>   powered, and the valve closes and then reopens once the interlock is validated. Two local
+>   settings select this, both off (the behavior until now), or both held. FR-A4, FR-A7,
+>   FR-V4, FR-V9 and FR-C5 follow; RISK-16 is new.
+> - **Minimum open time (FR-V10).** The valve needs about a minute of power to charge the
+>   capacitor that closes it, so planned closes wait. R-LEGACY-2 and RISK-15 record what that
+>   means for an early loss of power. FR-V6 is restated as the matching minimum closed time.
+> - **Water temperature (D33, §5.11):** three thermistors on Waveshare AI6–AI8, added after
+>   Phase 1A. The freeze alert moves to them from the StamPLC's LM75, which reads warm.
+> - §7.3 gives each FR its own paragraph.
+>
 > **Changes from v0.20.** BN-06 passes and retires RISK-1 and RISK-11. Every Waveshare channel
 > refreshes at 25 Hz, so FR-P1 polls at 25 Hz. Two-point calibration is enough (FR-C3), and
 > the unfiltered Grove 5 V stays (D22). BN-07 finds that AI4 costs the CT a
@@ -178,6 +191,7 @@ deployed, HA correlates their data (§3.3).
 | G6 | Detect pump, tank, and leak faults that are currently invisible |
 | G7 | **Remove this subsystem's dependency on Indigo**, which is being retired |
 | G8 | Preserve and strengthen the fail-safe behavior of the UV interlock |
+| G9 | Minimize UV lamp on/off cycles, since each one shortens lamp life. G8 takes priority where they conflict |
 
 ### 1.3 Non-goals (v1)
 
@@ -263,7 +277,8 @@ firmware when the UV is not ready. Firmware may close the valve; it may never ov
 interlock.
 
 **R-LEGACY-2.** Loss of controller power results in a closed valve (inherent — the valve closes
-when 12 V is removed).
+when 12 V is removed). The valve closes on a capacitor that takes about a minute to charge, so
+this holds only once it has been powered that long (FR-V10, RISK-15).
 
 **R-LEGACY-3.** "Relay 1 energized (valve open commanded) but no 12 V sensed at the valve"
 remains a detected and reported fault. With independent UV sensing (§5.4) this condition
@@ -278,7 +293,7 @@ unresolved mix of UV and wiring causes.
 
 Viqua AC power control; valve 12 V control and valve-power sense; independent Viqua dry-contact
 sense with plausibility checking; high-rate dual pressure acquisition and derived pressure
-metrics; pump current monitoring and cycle analytics; pressure-decay leak detection;
+metrics; water and pipe temperature; pump current monitoring and cycle analytics; pressure-decay leak detection;
 low-pressure-cutoff warning; mains-present sense and UPS ride-through behavior; local control
 logic with autonomous fail-safe; local display, buttons, and physical fault clear; MQTT with HA
 Discovery; direct subscription to Droplet's MQTT topics.
@@ -398,7 +413,7 @@ Known constraints that shape the design:
   Inputs are polled, not interrupt-driven. That's acceptable for slow states.
 - **A CPU reset resets neither relay expander.** A software, panic or watchdog reset leaves
   the AW9523B's relays and the AC module's `REL_EN` where they were until firmware writes
-  the latch (GateLink R-3.5j; BN-02). FR-A7 covers this. A chip reset (power-on, brownout,
+  the latch (GateLink R-3.5j; BN-02). FR-A7 covers this. FR-A8 uses it to keep UV powered. A chip reset (power-on, brownout,
   USB) holds both expanders in reset through GPIO 3, which turns their relays off.
 - **The inputs have thin margin at 12 V.** The EL3H4 gets about 1.76 mA of LED current at
   12 V, and a worst-case part can read below logic high (§6.6).
@@ -612,13 +627,17 @@ sense. The valve has no position feedback and reports no travel, so `open` means
 open.
 
 **FR-V4.** Default on boot is **closed**, pending UV-ready and interlock validation. Never restore
-an open valve without revalidating.
+an open valve without revalidating. The one exception is a warm reset with `valve_reset` set
+to `hold` (FR-A8), where the valve stays open while validation runs against a 10 s limit.
 
 **FR-V5.** Commanded modes: `auto`, `force_closed`, `open_request`. There is no force-open —
 opening always requires the interlock. In `manual` control mode (FR-V9) `auto` isn't
 available and `open_request` is one-shot.
 
-**FR-V6.** Rate-limit valve transitions (minimum dwell, default 30 s).
+**FR-V6. Minimum closed time.** Once the valve loses power, don't repower it until a
+configurable dwell has passed (`valve_dwell_s`, default 30 s, range 10–600 s), so that it
+finishes closing first. U.S. Solid gives 6–8 s of travel. The dwell runs from any close, for any
+reason, and from boot. It delays only opening, never a close.
 
 **FR-V7. Valve circuit fault.** It's a valve circuit fault when Relay 1 is **energized (valve
 open commanded)**, DI 2 shows UV ready, and DI 1 has shown no 12 V for longer than a debounce
@@ -643,12 +662,32 @@ firmware may turn UV on or open the valve by itself.
   panel, the valve through the interlock. After any close (command, latch, mains-loss or
   panel shutdown, reboot) the valve stays closed until the next open command. Likewise, after a
   reboot or the end of a mains-loss shutdown, UV stays off until commanded on. The accepted cost is
-  that any reset leaves the house without water until someone acts.
+  that such a reset leaves the house without water until someone acts. **A warm reset is the
+  exception:** with FR-A8's default settings, UV power and an open request that were in force
+  before it carry on after it. That resumes a person's command; it isn't a new one.
 - **`auto`:** firmware opens the valve whenever the interlock allows, and restores UV after
   a reboot or a mains-loss shutdown. It's kept and built, but off while the mode is `manual`.
 - **Protective actions are the same in both.** The mode governs only the step back on.
 - The mode is changed only at the panel or the service console (FR-DX6), confirm-guarded,
   never over MQTT. Contract §4.0 has the detail.
+
+**FR-V10. Minimum open time.** The MSV00039 is a 2-wire auto-return valve: it closes on an
+internal capacitor, charged while the valve is powered. U.S. Solid says to power it for
+"approximately one minute" for it to close when power is removed
+([product page](https://ussolid.com/products/motorized-ball-valve-3-4-stainless-steel-ball-valve-with-manual-function-full-port-9-24v-ac-dc-and-2-wire-auto-return-setup-by-u-s-solid-html),
+read 2026-12-19). Once opened, keep the valve powered for a configurable minimum
+(`valve_min_open_s`, default 60 s, range 60–600 s), timed from when DI 1 first shows 12 V.
+- **Planned closes wait.** A close command, a UV-off command (which would drop the valve's
+  12 V at the Viqua contact), a console reboot or an OTA restart is deferred until the minimum
+  has passed, and the time left is reported.
+- **Protective closes never wait.** A latch, UV not ready, a mains-loss shutdown or a panel
+  shutdown de-energizes Relay 1 at once. Firmware never delays one to charge the capacitor.
+- **An early close is reported.** If the valve loses power before the minimum for any reason,
+  raise a warning that it may not have closed fully, naming the manual gate valve as the
+  backup. The valve has no position feedback, so firmware can't confirm it. This includes an
+  unplanned controller reset, so the open time must be recoverable at the next boot.
+
+FR-V6's minimum closed time is the counterpart: it delays the next open, not a close.
 
 ### 5.6 Well pump monitoring
 
@@ -747,7 +786,8 @@ additional hardware.
 
 **FR-PW7.** Publish enclosure temperature (LM75) and **controller supply voltage** (INA226
 bus voltage, which reads VIN). The INA226 doesn't measure controller current on this board.
-Alert below a freeze-risk threshold (default 40 °F).
+The LM75 is for enclosure health only. On GateLink's StamPLC it typically reads 5–10° warmer
+than ambient from board heating, so it can't give a freeze warning. FR-T3 does that.
 
 ### 5.8 Leak and anomaly detection
 
@@ -873,6 +913,33 @@ recorded data.
 **FR-HA11. Consumption and pressure-sag trending.** Trend household consumption over time, and
 correlate draw against pressure sag to characterize the system curve at specific fixtures.
 
+### 5.11 Water temperature
+
+Added after Phase 1A (D33). Information and alerts only: no temperature reading moves the valve
+or switches UV.
+
+**FR-T1.** Measure three temperatures with external probes on the Waveshare (§6.2), and publish
+them in °F at 0.1° resolution:
+
+| Probe | Place | Purpose |
+|---|---|---|
+| Tank | Pressure tank's steel shell, low, under foam | Water temperature |
+| UV chamber | Viqua's metal chamber body, under foam | Chamber temperature, including heating when no water flows |
+| Pipe air | Air beside the most exposed pipe | Early freeze warning. 20 gal of water cools slowly, so a pipe can freeze before the tank reads cold |
+
+**FR-T2. Conversion and validity.** Compute each thermistor's resistance from its channel's
+ratio to the 5 V rail on AI3, so rail drift cancels, then convert with the probe's published
+constants. Average over at least 10 s. A reading near 0 V means an open probe and near the rail
+a shorted one; either marks that probe invalid and raises a warning. A stale Waveshare or an
+invalid rail (FR-P4) marks all three invalid, without a warning per probe. Target accuracy is
+±2 °F after calibration (FR-C7).
+
+**FR-T3. Freeze alert.** Alert when the tank or pipe-air probe is below `freeze_f`
+(default 40 °F), naming the probe.
+
+**FR-T4. UV chamber high temperature.** Alert above `uv_chamber_high_f`. It has no default and
+the alert stays off until it's set, after a few weeks of readings show what's normal.
+
 ---
 
 ## 6. Hardware design
@@ -943,7 +1010,16 @@ Channel assignment:
 | AI3 | 5 V transducer rail | 0–10 V | Differential across the transducer rail, at the node the transducers see |
 | AI4 | Pump current, CCT40-203 | 0–10 V | No jumper. The input loads the CT by about 3.5 %, corrected in firmware (FR-WP1) |
 | AI5 | Reserved | — | Phase 3 option (§6.4) |
-| AI6–8 | Spare | — | — |
+| AI6 | Tank temperature | 0–10 V | Thermistor divider, below. Fitted after Phase 1A |
+| AI7 | UV chamber temperature | 0–10 V | Same |
+| AI8 | Pipe-air temperature | 0–10 V | Same |
+
+**Thermistor dividers (D33).** Each channel has a waterproof 10 kΩ NTC probe from the 5 V
+transducer rail to AIN+, and a 10 kΩ 0.1 % resistor from AIN+ to the 5 V common, with AIN− on
+the common. A typical probe (β 3950) gives about 1.2 V at 32 °F and 2.5 V at 77 °F, or roughly
+0.1 °F per count. The input's own impedance sits in parallel with the fixed resistor, so it
+folds into one effective resistance per channel that FR-C7 calibrates. Each divider draws at
+most 0.5 mA from the rail. The probes must be electrically insulated from the metal they touch.
 
 **Commissioning configuration:** write the range codes to `4x1000–1003`, set 115200 baud
 with no parity in `4x2000`, and keep the factory address, 1. The service console's
@@ -1174,6 +1250,7 @@ src/
     droplet.cpp         — Droplet subscription, derived flow, deadband, freshness
   sensors/
     pressure.cpp        — scaling, ratiometric correction, filtering, auto-zero
+    temperature.cpp     — thermistor conversion, probe validity (§5.11)
     pump.cpp            — current, cycle detection, start-transient capture
     power.cpp           — mains sense, ride-through timing
   logic/
@@ -1207,6 +1284,7 @@ flags.
 ### 7.3 Autonomy
 
 **FR-A1.** All protective behavior executes with Wi-Fi and MQTT down.
+
 **FR-A2.** On MQTT loss, continue locally, buffer events to the flash event ring (D29),
 publish a summary on reconnect (`event/outage`) — not a full replay of high-rate data.
 Events are boots, alerts, UV and valve changes, commands, panel actions, setting changes, the
@@ -1215,18 +1293,68 @@ worked out from the ring, so a reboot during the outage doesn't lose it. The rin
 1,300 events or more. A write cut off by power loss costs only that record. Writes are budgeted
 so that a storm can't wear out the flash; safety alerts, boots and panel actions are exempt, and
 what's left out is counted.
+
 **FR-A3.** MQTT LWT marks the device offline; every entity uses availability topics.
-**FR-A4.** Hardware watchdog enabled; a firmware fault reboots to safe defaults — valve closed,
-latched faults preserved.
+
+**FR-A4.** Hardware watchdog enabled; a firmware fault reboots to the state FR-A8 allows, with
+latched faults preserved. By default that's valve closed and UV power held.
+
 **FR-A5.** Inbound commands are validated and range-checked; malformed commands are rejected and
 logged, never partially applied.
+
 **FR-A6.** No inbound command may clear a latched safety fault (§5.4, §5.5).
-**FR-A7. Relays off first.** The first thing `setup()` does is write every relay off: the
-AW9523B output latch, and the AC module expander's `REL_EN`. Nothing else runs before it. An
-expander isn't reset by a CPU reset, so this write is what makes FR-A4's "valve closed" true.
-On the bench it lands about 170 ms after a software reset and 240 ms after a panic (BN-02).
-After a chip reset the AC module's expander answers about 6 ms after GPIO 3 goes high, so
-the write retries for up to 20 ms. Log the write's result for a console that attaches later.
+
+**FR-A7. Relays first.** The first thing `setup()` does is put every relay in a known state: the
+AW9523B output latch, and the AC module expander's `REL_EN`. Nothing else runs before it. It
+writes every relay off, except one that FR-A8 says to hold. A CPU reset doesn't reset the
+expanders, so without this write the relays would stay wherever they were. On the bench it
+lands about 170 ms after a software reset and 240 ms after a panic (BN-02). After a chip reset
+the AC module's expander answers about 6 ms after GPIO 3 goes high, so the write retries for up
+to 20 ms. Log the write's result for a console that attaches later.
+
+**FR-A8. Relay state through a warm reset (G9, D32).** A warm reset is any CPU reset: software
+(OTA, console reboot), panic or watchdog. Two persisted settings decide what each relay does:
+
+| Setting | Values | Default |
+|---|---|---|
+| `uv_reset` | `off`: UV powers off. `hold`: the AC relay stays as it was, with no lamp cycle | `hold` |
+| `valve_reset` | `close`: closes and waits, per FR-V9. `reopen`: closes, then resumes the open request once the interlock is validated. `hold`: stays open through the reset | `reopen` |
+
+| Option | `uv_reset` | `valve_reset` | Lamp cycle | Water interruption |
+|---|---|---|---|---|
+| A | `off` | `close` | Yes | Until someone acts, in `manual` |
+| **B (default)** | `hold` | `reopen` | No | About 30–40 s, mostly FR-V6's dwell |
+| C | `hold` | `hold` | No | None |
+
+- **The valve depends on UV.** With `uv_reset` at `off`, the Viqua contact drops the valve's
+  12 V, so `reopen` and `hold` act as `close`.
+- **The hardware interlock is unaffected.** The Viqua contact stays in series (R-LEGACY-1), so
+  a held Relay 1 can't keep the valve open when UV isn't ready.
+- **A saved record decides, checked before any relay is held.** Firmware keeps the relay
+  states, both settings, the interlock's timers and the latch state in RTC memory, which
+  survives a CPU reset but not a power loss. It's versioned and checksummed. If it's missing,
+  invalid or from an incompatible version, or the expanders' latches don't match it, every
+  relay goes off.
+- **A latched safety fault always closes the valve,** whatever the settings. UV may still hold,
+  since a latch never turns UV off.
+- **Timers carry over:** UV on-time, warm-up progress, whether the Viqua has been ready, how
+  long the valve branch has been live, and the valve's open time. A reset can't restart the
+  warm-up window, hide a lost-ready fault (FR-UV6) or count a lamp start that didn't happen
+  (FR-UV5).
+- **Validation has a 10 s limit.** If the inputs haven't settled and the interlock hasn't run
+  within 10 s of boot, every relay goes off.
+- **Crash-loop guard.** The third panic or watchdog reset within 10 minutes turns every relay
+  off. In either control mode they stay off until a command or a panel enable. Planned
+  restarts don't count.
+- **Chip resets aren't covered.** Power-on, brownout and USB resets drop both relays in
+  hardware (§4.4).
+- **Local settings only.** Both are set from the panel or the service console, confirm-guarded,
+  never over MQTT, and are reported in `state/health` with what the last boot did. A change
+  takes effect at the next reset and moves no relay.
+
+The display library pulses GPIO 3 during startup, which resets both expanders and would drop a
+held relay. Firmware must start the display without that pulse. BN-08 proves this on the bench;
+if it can't be made reliable, the default goes back to option A.
 
 ### 7.4 Time
 
@@ -1251,6 +1379,7 @@ Payload fields, units, cadence, command validation and the Discovery entity list
 | `state/uv` | pub | power state, ready, lamp hours, latched fault, sense fault |
 | `state/valve` | pub | state, mode, 12 V sense |
 | `state/power` | pub | mains present, ride-through history, enclosure temp, supply voltage |
+| `state/temperature` | pub | tank, UV chamber and pipe-air temperatures, probe faults (§5.11) |
 | `state/anomaly` | pub | unmetered draw, decay rate, low-pressure warning, Droplet freshness |
 | `state/health` | pub, retained | roll-up, active alerts, reasons |
 | `state/config` | pub | Current runtime configuration (FR-C1) |
@@ -1318,8 +1447,8 @@ from the panel, with the network down. Confirm-guarded.
 
 **FR-C1.** All thresholds, intervals, and calibration constants in NVS with compile-time defaults,
 and viewable on the display. Thresholds and intervals are settable over MQTT (contract §4.6).
-Calibration constants, the device ID, broker credentials and `control_mode` are set only from
-the panel or the service console (FR-DX6).
+Calibration constants, the device ID, broker credentials, `control_mode`, `uv_reset` and
+`valve_reset` are set only from the panel or the service console (FR-DX6).
 
 **FR-C2.** Config schema versioned, with defined migration or reset-with-warning on mismatch.
 
@@ -1344,9 +1473,10 @@ mounted, so OTA is required, and it must work before the Phase 1A cutover.
 - **Authenticated.** The upload needs the console password, and the image carries a
   signature that firmware checks before switching slots. ArduinoOTA's password check alone
   isn't enough.
-- **Never automatic.** An update ends in a reboot, and in `manual` mode UV and the valve then
-  wait for a command (FR-V9). So the house has no water until UV is turned on and the valve
-  requested. Updates are started by a person, and HA's return script restores the system.
+- **Never automatic.** An update ends in a reboot. With FR-A8's defaults UV stays on and the
+  valve closes for about 30–40 s. The new image must read the old one's saved record, or every
+  relay goes off; then in `manual` mode the house has no water until UV is turned on and the
+  valve requested. So updates are started by a person.
 - **Last resort: USB.** If OTA, WiFi and BLE all fail, a low-profile USB-C adapter reaches
   the installed StamPLC's port without taking the panel down. It's never the planned path.
 
@@ -1355,6 +1485,10 @@ fixture with nothing else running, and compare it with the sum of the MQTT `volu
 Repeat at a low and a high flow rate. This also settles whether the Droplet app's
 calibration applies to the MQTT stream (RISK-5). Set the FR-FL4 deadband from the idle noise
 recorded overnight.
+
+**FR-C7. Temperature calibration.** Check each probe in an ice bath and at one warm point
+against a reference thermometer, and store the effective resistance and offset per channel.
+Repeat after replacing a probe or the Waveshare.
 
 ---
 
@@ -1386,7 +1520,8 @@ and reading the log and event rings — are available over two local paths:
   it needs someone standing there. Keeping BLE off otherwise saves its RAM and leaves the
   radio to WiFi.
 
-Changes that can't be undone at a glance (`control_mode`, calibration, credentials) are
+Changes that can't be undone at a glance (`control_mode`, `uv_reset`, `valve_reset`,
+calibration, credentials) are
 confirm-guarded as at the panel. **Neither console can clear a latched safety fault**
 (FR-A6): that stays the panel button alone. USB serial remains for the bench.
 
@@ -1412,8 +1547,9 @@ over each part. Task-level detail is in the [implementation plan](./Implementati
 - Repo scaffolded with the GateLink board layer copied in.
 
 ### Phase 1A — Valve and UV cutover (critical path)
-- Viqua AC power control through the AC module relay
-- Valve control with the reversed-order series interlock
+- Viqua AC power control through the AC module relay, held through a warm reset (FR-A8)
+- Valve control with the reversed-order series interlock, and minimum open and closed times
+  (FR-V6, FR-V10)
 - 12 V valve sense, valve circuit fault, and valve-branch sense
 - Independent Viqua NC sense, the latched UV fault (§5.4), and UV sense plausibility
   (FR-UV8). These are new, and they're why Phase 1A is already better than today
@@ -1442,6 +1578,8 @@ data drives only that alert today.
 - CCT40-203 on AI4 at 0–10 V, with start-transient capture and the CT plausibility check
   (FR-WP11)
 - Mains sense and ride-through timing
+- Water temperature probes and freeze alert (§5.11). Independent of the rest of Phase 2, and the
+  freeze alert is live from the start
 - Droplet subscription, unmetered-draw state, and hydrant toggle
 - Droplet container test (FR-C6)
 - Analytics running in **log-only mode** — computed and trended, no alerting
@@ -1485,6 +1623,8 @@ Prices are indicative only. Items marked **verify** have open selection criteria
 | *(Fallback)* 12 V → 5 V linear regulator, DIN carrier | Transducer 5 V | Only if bench step 6 calls for it |
 | Spare Honeywell MIPAN2XX100PSAAX | Bench transducer, then installed spare | On order. Lets §6.2 steps 4 and 6 run on the bench (D28) |
 | Input buffer parts, if needed | FR-DI2 outcome | BSS138/2N7002, 1 kΩ, 100 kΩ per channel, plus a small 24 V supply |
+| 10 kΩ NTC probes, waterproof, insulated ×3, plus a spare | Tank, UV chamber and pipe-air temperature (§5.11) | After Phase 1A. 1 % or better, with published constants |
+| 10 kΩ 0.1 % resistors ×3 | Thermistor dividers (§6.2) | On the terminal blocks |
 
 ### 13.2 Pump monitoring
 
@@ -1555,6 +1695,8 @@ Waveshare runs on 12 V); the dedicated 5 V transducer supply (D22).
 | D29 | microSD card | **Closed 2026-12-07** — none. A sealed-in card adds FAT corruption on power loss, SPI sharing with the LCD and a failure nobody can service, for data the flash partition and HA already hold |
 | D30 | MQTT client and broker access | **Closed 2026-12-07** — espMqttClient 1.7.3 (QoS 1); own Mosquitto user, port 1883, no TLS; broker ACL so only HA's user publishes `cmd/*` (contract §1.5) |
 | D31 | Valve power | **Closed 2026-12-17** — the valve branch runs from the existing 12 V, 2 A wall supply, on the UPS (the built enclosure has no room for a DIN supply), through a 1 A slow-blow fuse, then Viqua COM → NO → Relay 1 (FR-UV2); its 0 V joins the controller's at EXCON_COM; DI 5 senses it. Reason: DP-01's 0.692 A puts the shared AC module at 94 % before the start-up peak (RISK-12) |
+| D32 | Relay state through a warm reset | **Closed 2026-12-19** — configurable per relay (FR-A8). Default: hold UV, close the valve, reopen it after validation. Both off, and both held, stay available as settings in case holding UV or reopening causes trouble. Reason: each UV power cycle shortens lamp life (G9) |
+| D33 | Temperature sensing | **Closed 2026-12-19** — three 10 kΩ thermistors on Waveshare AI6–AI8, after Phase 1A. No new supply or driver: firmware already polls all eight channels. DS18B20 probes on Grove port C were the alternative |
 
 ---
 
@@ -1576,6 +1718,8 @@ Waveshare runs on 12 V); the dedicated 5 V transducer supply (D22).
 | RISK-12 | Valve inrush on the shared 12 V browns out the controller | **Measured 2026-12-17 (DP-01):** 0.692 A over 250 ms, 94 % of the AC module with the other loads. The separate valve supply (D31) removes it; retire when BN-04 shows no VIN dip |
 | RISK-13 | A short on the Waveshare feed trips the AC module and resets the controller; PWR-485's 2 A fuse is above the module's 1 A | Watertight enclosure; internal wiring strapped down; power connections checked for shorts before first live power; the valve closes on power loss (R-LEGACY-2) |
 | RISK-14 | ~~The temporary single-pin RS485 connectors work loose~~ | **Retired 2026-12-18:** replaced with the proper 3.96 mm connector. FR-P1's freshness detection still flags a lost bus as all channels stale at once |
+| RISK-15 | The valve loses power within about a minute of opening, before its capacitor is charged, and doesn't close fully. A UV fault, power loss or controller reset can all cause it, and the hardware interlock doesn't prevent it | Planned closes wait (FR-V10); an early close raises a warning; the manual gate valves are the backup. Present in the existing system too |
+| RISK-16 | A held relay stays on with no working firmware behind it, after a hang, a crash loop or a bad saved record | The Viqua contact still closes the valve in hardware; checked record, 10 s validation limit and crash-loop guard (FR-A8); BN-08; either relay can be set back to off |
 
 ### 15.1 Droplet drift, 2026-11-03 to 11-14
 
@@ -1654,4 +1798,6 @@ modified core. Anyone who ships binaries without this source should check LGPL �
     2026-12-06:** kept, and run in HA through the ordinary commands (§4.2).
 12. ~~In `manual` control mode, whether UV returns to its commanded state after a reset or
     a mains-loss shutdown ends, or waits for a command like the valve does (FR-V9).~~ **Answered
-    2026-12-06:** it waits for a command.
+    2026-12-06:** it waits for a command. **Revised 2026-12-19 (D32):** after a warm reset, UV
+    holds and the open request resumes by default (FR-A8). A power loss or a mains-loss
+    shutdown still waits.
