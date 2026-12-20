@@ -166,6 +166,25 @@ void warm_reset(Screen* s, const View& v) {
   row(s, 6, "%s", warm::wire(r.reason));
 }
 
+// FR-C8: one feature's setting, and what C would change it to.
+void feature_page(Screen* s, const View& v) {
+  header(s, v, "Feature");
+  if (v.snap == nullptr) return;
+  const size_t i = static_cast<size_t>(v.feature);
+  if (i >= config::kFeatureCount) return;
+  const config::FeatureMode now  = v.snap->features[i];
+  const config::FeatureMode next = config::next_mode(now);
+  row(s, 1, "%s %u/%u", config::wire(v.feature), static_cast<unsigned>(i + 1),
+      static_cast<unsigned>(config::kFeatureCount));
+  row(s, 2, "Now %s", config::wire(now));
+  row(s, 3, "C: %s", config::wire(next));
+  // The one setting that can close the valve and cut UV (FR-PW4).
+  if (v.feature == config::Feature::Mains) {
+    row(s, 5, "On: water shuts off");
+    row(s, 6, "if mains is lost");
+  }
+}
+
 void prompt_row(Screen* s, Page p, const View& v) {
   constexpr size_t r = kRows - 1;
   if (v.armed != Action::None) {
@@ -175,7 +194,9 @@ void prompt_row(Screen* s, Page p, const View& v) {
   }
   const bool held  = v.snap != nullptr && v.snap->shutdown_held;
   const bool latch = v.snap != nullptr && v.snap->any_latch;
-  row(s, r, "A>pg B:%s%s", held ? "on" : "off", latch ? " C:clear" : p == Page::Reset ? " C:set" : "");
+  row(s, r, "A>pg B:%s%s", held ? "on" : "off", latch                                          ? " C:clear"
+      : p == Page::Reset || p == Page::Feature ? " C:set"
+                                               : "");
 }
 
 }  // namespace
@@ -187,6 +208,7 @@ const char* title(Page p) {
     case Page::Alerts:  return "alerts";
     case Page::Network: return "network";
     case Page::Reset:   return "reset";
+    case Page::Feature: return "feature";
     case Page::Count:   break;
   }
   return "";
@@ -199,6 +221,7 @@ void render(Page p, const View& v, Screen* out) {
     case Page::Alerts:  alert_list(out, v); break;
     case Page::Network: network(out, v);    break;
     case Page::Reset:   warm_reset(out, v); break;
+    case Page::Feature: feature_page(out, v); break;
     default:            summary(out, v);    break;
   }
   prompt_row(out, p, v);

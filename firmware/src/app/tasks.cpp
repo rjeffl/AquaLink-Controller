@@ -7,6 +7,7 @@
 #include <Arduino.h>
 #include <WiFi.h>
 #include <espMqttClient.h>
+#include <esp_heap_caps.h>
 #include <esp_sntp.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
@@ -84,7 +85,14 @@ clock::Clock           g_clock;  // logic task only, after start()
 SemaphoreHandle_t      g_model = nullptr;
 
 // --- queues -------------------------------------------------------------------------------
-enum class PanelAction : uint8_t { Clear, Shutdown, Enable, NextReset };
+enum class PanelAction : uint8_t { Clear, Shutdown, Enable, NextReset, SetFeature };
+
+// SetFeature carries what the page showed, so a console change in between can't alter it.
+struct PanelMsg {
+  PanelAction         action;
+  config::Feature     feature = config::Feature::Count;
+  config::FeatureMode mode    = config::FeatureMode::Off;
+};
 
 struct LogLine {
   uint8_t len;
@@ -95,11 +103,12 @@ QueueHandle_t q_di     = nullptr;  // controller::DiFrame, mailbox
 QueueHandle_t q_out    = nullptr;  // interlock::Outputs, mailbox
 QueueHandle_t q_state  = nullptr;  // controller::Snapshot, mailbox
 QueueHandle_t q_btn    = nullptr;  // uint8_t button bits
-QueueHandle_t q_panel  = nullptr;  // PanelAction, written by ui only
+QueueHandle_t q_panel  = nullptr;  // PanelMsg, written by ui only
 QueueHandle_t q_cmd    = nullptr;  // console::Command
 QueueHandle_t q_sim    = nullptr;  // console::Command (Kind::Sim)
 QueueHandle_t q_log    = nullptr;  // LogLine
 QueueHandle_t q_mqtt   = nullptr;  // MqttRequest, comms -> logic
+QueueHandle_t q_config = nullptr;  // ConfigRequest, comms -> logic
 QueueHandle_t q_result = nullptr;  // MqttResult, logic -> comms
 QueueHandle_t q_health = nullptr;  // comms::HealthAlerts, mailbox
 QueueHandle_t q_net    = nullptr;  // ui::NetView, mailbox, comms -> ui
@@ -126,6 +135,10 @@ struct MqttRequest {
   char           topic[16];
   uint8_t        payload[64];
   uint8_t        len;
+};
+struct ConfigRequest {  // `cmd/config`, on its own queue because it's large
+  MqttRequest      rq;
+  comms::ConfigSet set;
 };
 struct MqttResult {
   char    topic[16];
@@ -327,6 +340,28 @@ void reply_reset() {
   reply(msg);
 }
 
+void reply_features() {
+  for (size_t i = 0; i < config::kFeatureCount; ++i) {
+    const auto f = static_cast<config::Feature>(i);
+    char       msg[48];
+    snprintf(msg, sizeof msg, "feature %s=%s", config::wire(f), config::wire(g_cfg.feature(f)));
+    reply(msg);
+  }
+}
+
+// FR-C8: each info alert's setting, and what the features make of it now.
+void reply_alerts() {
+  for (size_t i = 0; i < alerts::kAlertCount; ++i) {
+    const auto id = static_cast<alerts::AlertId>(i);
+    if (alerts::info(id).cls == alerts::AlertClass::Safety) continue;
+    char msg[96];
+    snprintf(msg, sizeof msg, "alert %s setting=%s now=%s", alerts::info(id).wire_id,
+             config::wire(g_cfg.alertNotify(id)),
+             g_alerts.suppressed(id) ? "off" : g_alerts.logOnly(id) ? "log_only" : "notify");
+    reply(msg);
+  }
+}
+
 void run_command(const console::Command& c, clock::Now now) {
   char msg[160];
   bool ok = false;
@@ -381,6 +416,35 @@ void run_command(const console::Command& c, clock::Now now) {
       break;
     case console::Kind::ResetShow:
       reply_reset();
+      break;
+    case console::Kind::FeatureSet: {
+      const auto m = static_cast<config::FeatureMode>(c.arg);
+      g_ctl.setFeature(c.feature, m, now);
+      snprintf(msg, sizeof msg, "feature %s=%s", config::wire(c.feature), config::wire(m));
+      post_event(storage::make_event(storage::EventKind::Setting, now, "%s", msg));
+      reply(msg);
+      break;
+    }
+    case console::Kind::FeatureShow:
+      reply_features();
+      break;
+    case console::Kind::AlertSet: {
+      const auto n = static_cast<config::AlertNotify>(c.arg);
+      ok           = g_ctl.setAlertNotify(c.alert, n, now);
+      snprintf(msg, sizeof msg, "alert %s=%s", alerts::info(c.alert).wire_id, config::wire(n));
+      if (ok) post_event(storage::make_event(storage::EventKind::Setting, now, "%s", msg));
+      reply(ok ? msg : "rejected: a safety alert always notifies");
+      break;
+    }
+    case console::Kind::AlertShow:
+      reply_alerts();
+      break;
+    case console::Kind::DataReset:
+      // Saved at once, so the reply is true. Latches, settings and the rings are untouched.
+      ok = g_ctl.benchDataReset(now);
+      ok = g_cfg_store.flush(static_cast<uint32_t>(g_clock.monoMs())) && ok;
+      reply(ok ? "bench data reset, saved" : "bench data reset, save failed");
+      post_event(storage::make_event(storage::EventKind::Setting, now, "bench data reset"));
       break;
     case console::Kind::NetWifi:
     case console::Kind::NetMqtt: {
@@ -474,8 +538,9 @@ void prepare_restart(const char* why, clock::Now now) {
   vTaskDelay(pdMS_TO_TICKS(500));
 }
 
-// §4.7 step 7 and the effect, for a command that passed validation in comms.
-void run_mqtt(const MqttRequest& rq, clock::Now now) {
+// §4.7's cross-key rules and step 7, and the effect, for a command that passed validation in
+// comms. `set` is for Action::Config only.
+void run_mqtt(const MqttRequest& rq, const comms::ConfigSet* set, clock::Now now) {
   MqttResult r{};
   std::memcpy(r.topic, rq.topic, sizeof r.topic);
   std::memcpy(r.payload, rq.payload, rq.len);
@@ -508,6 +573,13 @@ void run_mqtt(const MqttRequest& rq, clock::Now now) {
     case comms::Action::LampReplaced:
       g_ctl.lampReplaced(now);
       break;
+    case comms::Action::Config: {
+      if (set == nullptr) break;
+      const auto cr = g_ctl.configCommand(set->changes, set->n);
+      result        = interlock::wire(cr.result);
+      reason        = cr.reason;
+      break;
+    }
     default:
       result = "rejected";
       reason = "unknown_value";
@@ -549,9 +621,9 @@ void logic_task(void*) {
     xQueuePeek(q_di, &di, 0);
 
     xSemaphoreTake(g_model, portMAX_DELAY);
-    PanelAction pa;
-    while (xQueueReceive(q_panel, &pa, 0) == pdTRUE) {
-      switch (pa) {
+    PanelMsg pm;
+    while (xQueueReceive(q_panel, &pm, 0) == pdTRUE) {
+      switch (pm.action) {
         case PanelAction::Clear:
           LOG_W("logic", "panel clear");
           post_event(storage::make_event(storage::EventKind::Panel, now, "clear"));
@@ -577,12 +649,23 @@ void logic_task(void*) {
           note_setting("uv_reset, valve_reset", true, now);
           break;
         }
+        case PanelAction::SetFeature: {
+          char what[48];
+          snprintf(what, sizeof what, "feature %s=%s", config::wire(pm.feature),
+                   config::wire(pm.mode));
+          LOG_I("logic", "panel %s", what);
+          g_ctl.setFeature(pm.feature, pm.mode, now);
+          post_event(storage::make_event(storage::EventKind::Setting, now, "%s", what));
+          break;
+        }
       }
     }
     console::Command c;
     while (xQueueReceive(q_cmd, &c, 0) == pdTRUE) run_command(c, now);
     MqttRequest rq;
-    while (xQueueReceive(q_mqtt, &rq, 0) == pdTRUE) run_mqtt(rq, now);
+    while (xQueueReceive(q_mqtt, &rq, 0) == pdTRUE) run_mqtt(rq, nullptr, now);
+    static ConfigRequest cr;
+    while (xQueueReceive(q_config, &cr, 0) == pdTRUE) run_mqtt(cr.rq, &cr.set, now);
 
     g_ctl.tick(di, now);
     // FR-A8: until then the record that start-up saved stands.
@@ -671,16 +754,22 @@ void ui_task(void*) {
         if (!(bits & (1u << i))) continue;
         const ui::Action a = panel.press(kOrder[i], ms, have && snap.shutdown_held,
                                          have && snap.any_latch);
-        PanelAction pa;
-        bool        send = true;
+        PanelMsg pm{};
+        bool     send = true;
         switch (a) {
-          case ui::Action::ClearLatches: pa = PanelAction::Clear;    break;
-          case ui::Action::Shutdown:     pa = PanelAction::Shutdown; break;
-          case ui::Action::Enable:       pa = PanelAction::Enable;   break;
-          case ui::Action::NextReset:    pa = PanelAction::NextReset; break;
+          case ui::Action::ClearLatches: pm.action = PanelAction::Clear;    break;
+          case ui::Action::Shutdown:     pm.action = PanelAction::Shutdown; break;
+          case ui::Action::Enable:       pm.action = PanelAction::Enable;   break;
+          case ui::Action::NextReset:    pm.action = PanelAction::NextReset; break;
+          case ui::Action::NextFeature:
+            pm.action  = PanelAction::SetFeature;
+            pm.feature = panel.feature();
+            pm.mode    = config::next_mode(snap.features[static_cast<size_t>(pm.feature)]);
+            send       = have;
+            break;
           case ui::Action::None:         send = false;               break;
         }
-        if (send && xQueueSend(q_panel, &pa, 0) != pdTRUE) LOG_E("ui", "panel action dropped");
+        if (send && xQueueSend(q_panel, &pm, 0) != pdTRUE) LOG_E("ui", "panel action dropped");
       }
     }
 
@@ -692,7 +781,8 @@ void ui_task(void*) {
 
     const size_t   n_recs = std::min(health.count, comms::kHealthMaxAlerts);
     const ui::View view{have ? &snap : nullptr, health.recs, n_recs, health.count,
-                        have_net ? &net : nullptr, panel.armed(), AQUALINK_SIM != 0};
+                        have_net ? &net : nullptr, panel.armed(), AQUALINK_SIM != 0,
+                        panel.feature()};
     ui::render(panel.page(), view, &screen);
     for (size_t r = 0; r < ui::kRows; ++r) {
       if (!drawn_once || std::strcmp(screen.line[r], shown.line[r]) != 0 ||
@@ -738,6 +828,12 @@ void print_status() {
            config::wire(s.reset.uv_reset), config::wire(s.reset.valve_reset),
            warm::wire(s.reset.uv), warm::wire(s.reset.valve), warm::wire(s.reset.reason));
   reply(m);
+  int n = snprintf(m, sizeof m, "features");
+  for (size_t i = 0; i < config::kFeatureCount; ++i) {
+    n += snprintf(m + n, sizeof m - n, " %s=%s", config::wire(static_cast<config::Feature>(i)),
+                  config::wire(s.features[i]));
+  }
+  reply(m);
   snprintf(m, sizeof m, "control=%s boot=%s di=0x%02x valid=0x%02x uptime_s=%u log_dropped=%u",
            config::wire(s.control_mode), controller::wire(s.boot_reason), s.di_levels,
            s.di_valid, static_cast<unsigned>(s.mono_s), static_cast<unsigned>(g_log_dropped));
@@ -781,6 +877,36 @@ void print_modbus() {
   }
 }
 
+// FR-DX7. The same capabilities for all three, so they compare.
+comms::Memory read_memory() {
+  constexpr uint32_t kCaps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+  return comms::Memory{static_cast<uint32_t>(heap_caps_get_free_size(kCaps)),
+                       static_cast<uint32_t>(heap_caps_get_minimum_free_size(kCaps)),
+                       static_cast<uint32_t>(heap_caps_get_largest_free_block(kCaps))};
+}
+
+// FR-DX7: the heap, and each task's lowest free stack since it started, in bytes. The core is
+// built without the FreeRTOS task list, so the system's tasks are looked up by name.
+void print_memory() {
+  char                m[96];
+  const comms::Memory h = read_memory();
+  snprintf(m, sizeof m, "heap free=%u min=%u largest=%u", static_cast<unsigned>(h.free_b),
+           static_cast<unsigned>(h.min_free_b), static_cast<unsigned>(h.largest_block_b));
+  reply(m);
+  auto line = [&m](const char* name, TaskHandle_t t) {
+    if (t == nullptr) return;
+    snprintf(m, sizeof m, "stack %s min_free=%u", name,
+             static_cast<unsigned>(uxTaskGetStackHighWaterMark(t)));
+    reply(m);
+  };
+  for (const char* name : {"io", "logic", "ui", "comms", "store", "loopTask", "arduino_events",
+                           "sys_evt", "esp_timer", "Tmr Svc", "wifi", "tiT", "ipc0", "ipc1"}) {
+    line(name, xTaskGetHandle(name));
+  }
+  line("idle0", xTaskGetIdleTaskHandleForCPU(0));
+  line("idle1", xTaskGetIdleTaskHandleForCPU(1));
+}
+
 // Where the running dump goes. Comms only.
 enum class DumpTo : uint8_t { None, Serial, Net };
 DumpTo g_dump_to = DumpTo::None;
@@ -800,6 +926,10 @@ void handle_line(const char* line, bool net) {
       reply("status | reboot | quit | uv on|off|auto | valve open|closed|auto");
       reply("lamp replaced | ack <id> | ack all | control manual|auto confirm");
       reply("reset show | reset uv off|hold confirm | reset valve close|reopen|hold confirm");
+      reply("feature show | feature <name> off|observe|on confirm");
+      reply("  pressure, pump, mains, droplet, temperature");
+      reply("alert show | alert <id> log_only|notify|default confirm");
+      reply("memory show | data reset confirm (bench calibration and lamp record)");
       reply("net show | net wifi <ssid> [<pass>] confirm");
       reply("net mqtt <host> <port> <user> [<pass>] confirm");
       reply("device id <id> confirm | console password <pass> confirm");
@@ -881,6 +1011,9 @@ void handle_line(const char* line, bool net) {
     case console::Kind::StorageStatus:
       ask_store(StoreRequest::What::Status, 0);
       return;
+    case console::Kind::MemoryShow:
+      print_memory();
+      return;
     case console::Kind::ModbusShow:
       print_modbus();
       return;
@@ -935,6 +1068,11 @@ struct Link {
   bool                 outage_due    = false;  // ask store for the outage summary
   uint16_t             outage_packet = 0;      // event/outage waiting for its PUBACK
   bool                 force_all     = false;
+  bool                 disc_due      = false;
+  uint32_t             next_disc_ms  = 0;      // after a failed Discovery publish
+  config::FeatureMode  disc_features[config::kFeatureCount] = {};  // as Discovery has them
+  bool                 config_due    = false;  // state/config (§3.8)
+  uint32_t             next_config_ms = 0;
   comms::AwayTracker   away;
   comms::TopicGate     gate_uv, gate_valve, gate_pump, gate_health;
   // Reassembly of a message the client hands over in pieces.
@@ -945,8 +1083,8 @@ struct Link {
 };
 Link g_link;
 
-char g_out[comms::kStateMaxBytes + 64];
-char g_cmp[comms::kStateMaxBytes + 64];
+char g_out[comms::kLargeStateMaxBytes + 64];
+char g_cmp[comms::kLargeStateMaxBytes + 64];
 char g_disc[comms::kDiscoveryMaxBytes];
 
 void topic(char* out, size_t cap, const char* rel) { snprintf(out, cap, "%s%s", g_link.base, rel); }
@@ -979,10 +1117,13 @@ void handle_message(const char* full_topic, const uint8_t* p, size_t len) {
   const char* rel = full_topic + base_len;
   if (std::strncmp(rel, "cmd/", 4) != 0) return;
 
-  const comms::Inbound in = comms::validate(rel, p, len);
+  static ConfigRequest cr;  // ~700 bytes: off the stack
+  const comms::Inbound in = comms::validate(rel, p, len, &cr.set);
   if (in.action == comms::Action::None) {
-    LOG_W("comms", "rejected %s %s", rel, in.code);  // FR-A5
-    publish_event(rel, p, len, "rejected", in.code);
+    char why[64];
+    snprintf(why, sizeof why, "%s%s%s", in.code, in.key[0] ? ": " : "", in.key);
+    LOG_W("comms", "rejected %s %s", rel, why);  // FR-A5
+    publish_event(rel, p, len, "rejected", why);
     return;
   }
   if (in.action == comms::Action::Away) {
@@ -996,7 +1137,14 @@ void handle_message(const char* full_topic, const uint8_t* p, size_t len) {
   snprintf(rq.topic, sizeof rq.topic, "%s", rel);
   rq.len = static_cast<uint8_t>(len < sizeof rq.payload ? len : sizeof rq.payload);
   std::memcpy(rq.payload, p, rq.len);
-  if (xQueueSend(q_mqtt, &rq, 0) != pdTRUE) publish_event(rel, p, len, "rejected", "busy");
+  bool sent;
+  if (in.action == comms::Action::Config) {
+    cr.rq = rq;
+    sent  = xQueueSend(q_config, &cr, 0) == pdTRUE;
+  } else {
+    sent = xQueueSend(q_mqtt, &rq, 0) == pdTRUE;
+  }
+  if (!sent) publish_event(rel, p, len, "rejected", "busy");
 }
 
 void on_message(const espMqttClientTypes::MessageProperties&, const char* t, const uint8_t* p,
@@ -1145,7 +1293,7 @@ void publish_states(uint32_t ms) {
   const comms::DeviceInfo dev{l.fw, config::kSchema,
                               WiFi.status() == WL_CONNECTED ? static_cast<int32_t>(WiFi.RSSI())
                                                             : INT32_MIN,
-                              ip};
+                              ip, read_memory()};
   const size_t   nc = comms::build_health(s, health, away, dev, g_cmp, sizeof g_cmp, true);
   const uint32_t h  = comms::fnv1a(g_cmp, nc);
   if (l.gate_health.due(h, ms, force)) {
@@ -1154,6 +1302,47 @@ void publish_states(uint32_t ms) {
     if (n > 0 && l.mqtt.publish(t, 1, true, reinterpret_cast<const uint8_t*>(g_out), n) != 0) {
       l.gate_health.sent(h, ms);
     }
+  }
+}
+
+// Discovery, on connect, on HA birth, and when a feature setting changes (FR-C8).
+void publish_discovery(uint32_t ms) {
+  Link&                l = g_link;
+  controller::Snapshot s{};
+  if (xQueuePeek(q_state, &s, 0) != pdTRUE) return;
+  if (l.force_all || std::memcmp(s.features, l.disc_features, sizeof s.features) != 0) {
+    l.disc_due = true;
+  }
+  if (!l.disc_due || static_cast<int32_t>(ms - l.next_disc_ms) < 0) return;
+  const size_t n = comms::build_discovery(l.device_id, l.fw, s.features, g_disc, sizeof g_disc);
+  char         t[96];
+  snprintf(t, sizeof t, "homeassistant/device/%s/config", l.device_id);
+  if (n == 0 || l.mqtt.publish(t, 1, true, reinterpret_cast<const uint8_t*>(g_disc), n) == 0) {
+    LOG_E("comms", "discovery publish failed len=%u", static_cast<unsigned>(n));
+    l.next_disc_ms = ms + 10000;
+    return;
+  }
+  l.disc_due     = false;
+  l.next_disc_ms = ms;
+  std::memcpy(l.disc_features, s.features, sizeof l.disc_features);
+  LOG_I("comms", "discovery len=%u", static_cast<unsigned>(n));
+}
+
+// §3.8: on connect, on HA birth, after every accepted cmd/config, and every 60 s.
+void publish_config(uint32_t ms) {
+  Link& l = g_link;
+  if (l.force_all || static_cast<int32_t>(ms - l.next_config_ms) >= 0) l.config_due = true;
+  if (!l.config_due) return;
+  static double values[config::kKeyCount];
+  xSemaphoreTake(g_model, portMAX_DELAY);
+  for (size_t i = 0; i < config::kKeyCount; ++i) values[i] = g_cfg.get(static_cast<config::Key>(i));
+  xSemaphoreGive(g_model);
+  const size_t n = comms::build_config(values, now_seen(), g_out, sizeof g_out);
+  char         t[96];
+  topic(t, sizeof t, "state/config");
+  if (n > 0 && l.mqtt.publish(t, 0, false, reinterpret_cast<const uint8_t*>(g_out), n) != 0) {
+    l.config_due     = false;
+    l.next_config_ms = ms + 60000;
   }
 }
 
@@ -1218,18 +1407,15 @@ void link_service(uint32_t ms) {
   }
   if (!l.mqtt.connected()) return;
 
-  if (l.force_all) {
-    const size_t n = comms::build_discovery(l.device_id, l.fw, g_disc, sizeof g_disc);
-    char         t[96];
-    snprintf(t, sizeof t, "homeassistant/device/%s/config", l.device_id);
-    if (n == 0 || l.mqtt.publish(t, 1, true, reinterpret_cast<const uint8_t*>(g_disc), n) == 0) {
-      LOG_E("comms", "discovery publish failed len=%u", static_cast<unsigned>(n));
-    }
-  }
+  publish_discovery(ms);
   MqttResult r;
   while (xQueueReceive(q_result, &r, 0) == pdTRUE) {
     publish_event(r.topic, r.payload, r.len, r.result, r.reason);
+    if (std::strcmp(r.topic, "cmd/config") == 0 && std::strcmp(r.result, "accepted") == 0) {
+      l.config_due = true;
+    }
   }
+  publish_config(ms);
   publish_states(ms);
   l.force_all = false;
   const StoreRequest rq{StoreRequest::What::Outage, l.gen};
@@ -1465,10 +1651,11 @@ void start(controller::BootReason reason, int64_t rtc_unix, const char* fw,
   q_out   = xQueueCreate(1, sizeof(interlock::Outputs));
   q_state = xQueueCreate(1, sizeof(controller::Snapshot));
   q_btn   = xQueueCreate(8, sizeof(uint8_t));
-  q_panel = xQueueCreate(4, sizeof(PanelAction));
+  q_panel = xQueueCreate(4, sizeof(PanelMsg));
   q_cmd   = xQueueCreate(8, sizeof(console::Command));
   q_sim   = xQueueCreate(8, sizeof(console::Command));
   q_mqtt   = xQueueCreate(8, sizeof(MqttRequest));
+  q_config = xQueueCreate(4, sizeof(ConfigRequest));
   q_result = xQueueCreate(8, sizeof(MqttResult));
   q_health = xQueueCreate(1, sizeof(comms::HealthAlerts));
   q_net    = xQueueCreate(1, sizeof(ui::NetView));

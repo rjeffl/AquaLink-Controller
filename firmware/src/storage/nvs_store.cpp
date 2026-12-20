@@ -13,7 +13,11 @@
 //   103      console password (FW-19); data = the characters, no NUL. Absent = unset
 //   104      uv_reset (FW-23); data = u8 (0 off, 1 hold)
 //   105      valve_reset (FW-23); data = u8 (0 close, 1 reopen, 2 hold)
+//   106      per-alert log-only settings (FW-25); data = n × (alert ID u8, config::AlertNotify
+//            u8), only those not at the default
 //   110 + ch calibration for channel ch; data = n u8, then n × (volts f32, psi f32)
+//   120 + f  feature setting (FW-25), f = config::Feature; data = u8 (0 off, 1 observe, 2 on).
+//            Absent or unreadable = off
 // A reader skips IDs it doesn't know, so a dropped setting needs no migration step.
 //
 // "latch" layout: magic "AQLT" | version u8 | mask u8 | 4 × raised unix s i64 | CRC-32 u32
@@ -49,7 +53,9 @@ constexpr uint8_t kIdNet         = 102;
 constexpr uint8_t kIdConsolePass = 103;
 constexpr uint8_t kIdUvReset     = 104;
 constexpr uint8_t kIdValveReset  = 105;
+constexpr uint8_t kIdAlertNotify = 106;
 constexpr uint8_t kIdCalBase     = 110;
+constexpr uint8_t kIdFeatureBase = 120;
 
 void put16(uint8_t* p, uint16_t v) {
   p[0] = static_cast<uint8_t>(v);
@@ -153,6 +159,21 @@ size_t encode_config(const Config& cfg, uint8_t* out, size_t cap) {
   if (!put_record(out, cap, &pos, kIdUvReset, buf, 1)) return 0;
   buf[0] = static_cast<uint8_t>(cfg.valveReset());
   if (!put_record(out, cap, &pos, kIdValveReset, buf, 1)) return 0;
+  for (size_t i = 0; i < config::kFeatureCount; ++i) {
+    buf[0] = static_cast<uint8_t>(cfg.feature(static_cast<config::Feature>(i)));
+    if (!put_record(out, cap, &pos, static_cast<uint8_t>(kIdFeatureBase + i), buf, 1)) return 0;
+  }
+  {
+    uint8_t set[2 * alerts::kAlertCount];
+    size_t  n = 0;
+    for (size_t i = 0; i < alerts::kAlertCount; ++i) {
+      const config::AlertNotify an = cfg.alertNotify(static_cast<alerts::AlertId>(i));
+      if (an == config::AlertNotify::Default) continue;
+      set[n++] = static_cast<uint8_t>(i);
+      set[n++] = static_cast<uint8_t>(an);
+    }
+    if (n > 0 && !put_record(out, cap, &pos, kIdAlertNotify, set, n)) return 0;
+  }
   const char* id = cfg.deviceId();
   if (!put_record(out, cap, &pos, kIdDeviceId, reinterpret_cast<const uint8_t*>(id),
                   std::strlen(id)))
@@ -283,6 +304,21 @@ LoadReport decode_config(const uint8_t* data, size_t len, Config& cfg, const Mig
       const bool ok = n == 1 && d[0] <= static_cast<uint8_t>(config::ValveReset::Hold);
       cfg.setValveReset(ok ? static_cast<config::ValveReset>(d[0]) : config::ValveReset::Close);
       if (!ok) ++r.defaulted;
+    } else if (id >= kIdFeatureBase && id < kIdFeatureBase + config::kFeatureCount) {
+      const bool ok = n == 1 && d[0] <= static_cast<uint8_t>(config::FeatureMode::On);
+      cfg.setFeature(static_cast<config::Feature>(id - kIdFeatureBase),
+                     ok ? static_cast<config::FeatureMode>(d[0]) : config::FeatureMode::Off);
+      if (!ok) ++r.defaulted;
+    } else if (id == kIdAlertNotify) {
+      // An alert this firmware doesn't know, or a safety one, is refused and counted.
+      for (size_t i = 0; i + 1 < n; i += 2) {
+        if (d[i] >= alerts::kAlertCount ||
+            !cfg.setAlertNotify(static_cast<alerts::AlertId>(d[i]),
+                                static_cast<config::AlertNotify>(d[i + 1]))) {
+          ++r.defaulted;
+        }
+      }
+      if (n % 2 != 0) ++r.defaulted;
     } else if (id == kIdDeviceId) {
       char s[config::kDeviceIdMax + 1] = {};
       if (n <= config::kDeviceIdMax) std::memcpy(s, d, n);

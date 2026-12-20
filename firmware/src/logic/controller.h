@@ -83,6 +83,7 @@ struct Snapshot {
   bool                  buzzer;       // the `buzzer` setting, for the panel (FR-UI2)
   BootReason            boot_reason;
   ResetView             reset;
+  config::FeatureMode   features[config::kFeatureCount];  // FR-C8
   int32_t               restart_s;    // until a requested restart; -1 for none
   uint8_t               di_levels;
   uint8_t               di_valid;
@@ -115,6 +116,22 @@ class Controller {
   // FR-A8, the same rule. No relay moves: the next reset uses it.
   void                 setUvReset(config::UvReset v) { cfg_.setUvReset(v); }
   void                 setValveReset(config::ValveReset v) { cfg_.setValveReset(v); }
+
+  // FR-C8, the same rule (contract §4.0a, §5.1). The alerts follow at once.
+  void                 setFeature(config::Feature f, config::FeatureMode m, Now now);
+  bool                 setAlertNotify(alerts::AlertId id, config::AlertNotify n, Now now);
+  // FR-PW4: the power module's mains-loss decision (FW-15). features::mains_loss_hold() lets it
+  // reach the interlock only with `mains` at `on`.
+  void                 requestMainsLoss(bool lost) { mains_loss_request_ = lost; }
+
+  // `cmd/config` (contract §4.6): all the changes or none. Rejected with `out_of_range` and the
+  // key at fault, or `ignored` if every value is already in force.
+  interlock::CmdResult configCommand(const config::Change* changes, size_t n);
+
+  // FR-C9: clears what the unit learned or counted on the bench: pressure calibration and the
+  // lamp's hours, starts and date. Settings, modes and latches stay, and no relay moves. A task
+  // that adds learned or counted data clears it here. False if the lamp write failed.
+  bool                 benchDataReset(Now now);
 
   // --- panel, after the ui task's confirm guard (FR-UI3, FR-UI4) ---
   void panelClear(Now now);
@@ -161,6 +178,8 @@ class Controller {
   warm::ValveDid valve_did_  = warm::ValveDid::Closed;
   warm::Reason   reset_why_  = warm::Reason::ColdBoot;
   uint32_t       crash_age_s_[warm::kPriorCrashes] = {warm::kNoCrash, warm::kNoCrash};  // at boot
+  bool       mains_loss_request_ = false;
+  char       cfg_reason_[48]     = {};
   DiFrame    di_{0, 0};
   uint32_t   saved_modes_rev_ = 0;
   uint32_t   modes_writes_    = 0;

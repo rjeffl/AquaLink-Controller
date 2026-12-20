@@ -74,6 +74,26 @@ reset valve close|reopen|hold confirm
 
 The panel's "Reset" page changes the same settings: press C twice.
 
+## Features, settings and memory (FW-25)
+
+Five features, `pressure`, `pump`, `mains`, `droplet` and `temperature`, are each `off` (the
+default), `observe` or `on` (FR-C8). `observe` measures and publishes without notifying. Only
+`mains` at `on` can move a relay: it closes the valve and cuts UV on a mains loss. Until a
+feature's own task is done, its setting only shows or hides its thresholds in HA.
+
+```
+feature show
+feature <name> off|observe|on confirm          # also on the panel: its page, then C twice
+alert show                                     # each alert's setting, and what it does now
+alert <id> log_only|notify|default confirm     # safety alerts always notify
+memory show                                    # heap, and each task's lowest free stack
+data reset confirm                             # before installation: calibration and lamp record
+```
+
+None of these can be changed over MQTT. Thresholds can, through `cmd/config` or HA's number
+entities (contract §4.6). `data reset` keeps every setting and never clears a latched fault.
+`src/logic/features.h` says how a later task adds a feature's code.
+
 ## Event and log rings (FW-11)
 
 Both are in the flash `storage` partition and survive reboots.

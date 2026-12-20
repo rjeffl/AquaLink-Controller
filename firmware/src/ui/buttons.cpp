@@ -11,10 +11,19 @@ Action Panel::press(Button b, uint32_t now_ms, bool shutdown_held, bool any_latc
   last_press_ms_ = now_ms;
   guard_.poll(now_ms);
   const bool   was_armed = guard_.armed() != Action::None;
-  const Action a         = guard_.press(b, now_ms, shutdown_held, any_latch, page_ == Page::Reset);
+  const Action page_c    = page_ == Page::Reset     ? Action::NextReset
+                           : page_ == Page::Feature ? Action::NextFeature
+                                                    : Action::None;
+  const Action a         = guard_.press(b, now_ms, shutdown_held, any_latch, page_c);
   // A pages only when it isn't cancelling an armed action.
   if (b == Button::A && !was_armed) {
-    page_ = static_cast<Page>((static_cast<uint8_t>(page_) + 1) % kPageCount);
+    const size_t next = static_cast<size_t>(feature_) + 1;
+    if (page_ == Page::Feature && next < config::kFeatureCount) {
+      feature_ = static_cast<config::Feature>(next);
+    } else {
+      page_    = static_cast<Page>((static_cast<uint8_t>(page_) + 1) % kPageCount);
+      feature_ = config::Feature::Pressure;
+    }
   }
   return a;
 }
@@ -26,7 +35,13 @@ Beep Panel::poll(uint32_t now_ms, const PanelInputs& in) {
   seen_seq_            = in.notify_seq;
 
   // FR-UI2: a fault that starts, or a new alert while one holds, takes the screen.
-  if (fault && (!fault_ || new_alert)) page_ = Page::Alerts;
+  // A setting armed on the page it replaces is dropped: C there must mean clear.
+  if (fault && (!fault_ || new_alert)) {
+    page_ = Page::Alerts;
+    if (guard_.armed() == Action::NextReset || guard_.armed() == Action::NextFeature) {
+      guard_.cancel();
+    }
+  }
   fault_ = fault;
   if (now_ms - last_press_ms_ >= kIdleReturnMs && guard_.armed() == Action::None) {
     page_ = home();

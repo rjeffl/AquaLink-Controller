@@ -195,6 +195,19 @@ bool Lamp::replaced(Now now) {
   return commit(now);
 }
 
+bool Lamp::forget(Now now) {
+  accrue(last_power_, now);
+  hours_s_    = 0;
+  starts_     = 0;
+  epoch_unix_ = now.unix_s;
+  age_s_      = 0;
+  replaced_   = false;
+  dirty_      = true;
+  LOG_I(kTag, "lamp record forgotten: counting from now");
+  evaluate(now);
+  return commit(now);
+}
+
 bool Lamp::enterReplaced(int64_t replaced_unix_s, uint32_t hours_s, Now now) {
   if (replaced_unix_s < clock::kMinPlausibleUnix || now.unix_s == 0 ||
       replaced_unix_s > now.unix_s) {

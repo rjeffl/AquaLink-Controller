@@ -164,7 +164,7 @@ Firmware publishes no volume. Gallon totals (`water`, `total_increasing`) are HA
 | `status` | 1 | yes | On connect (`online`) and as LWT (`offline`) |
 | Discovery | 1 | yes | On connect and on HA birth |
 | `state/health` | 1 | yes | On change and every 60 s |
-| Other `state/*` | 0 | no | On change and every 60 s, except `state/pressure` (FR-P8) and `state/config` (§3.8) |
+| Other `state/*` | 0 | no | On change and every 60 s, except `state/pressure` (FR-P8) |
 | `event/*` | 1 | no | When the event happens |
 | `cmd/*` (inbound) | 1 | per command | — |
 
@@ -456,8 +456,8 @@ Deadband: 0.5 °F.
 
 The runtime configuration (FR-C1): `{"ts", "uptime_s", "schema": 1, "values": {<key>: <value>, ...}}`
 with every key from §4.6 that the firmware has, whatever the feature settings. A key not yet set
-is `null`. Published on connect, on HA birth, and after every accepted `cmd/config`, with no
-heartbeat. HA number entities read their state from it. It never holds a local setting, a
+is `null`. Published on connect, on HA birth, after every accepted `cmd/config`, and every 60 s,
+so an entity that Discovery has just added gets its value. HA number entities read their state from it. It never holds a local setting, a
 calibration constant or a credential.
 
 ### 3.9 `event/command` — 1A
@@ -729,6 +729,13 @@ the timer. `off` clears it.
 | `hydrant_expire_s` | s | 14400 | 900–43200 | 2 | FR-D2 |
 | `decay_rate_psi_min` | psi/min | set at commissioning | 0.1–10 | 2 | FR-D4 |
 | `buzzer` | boolean | false | — | 1B | FR-UI2 |
+
+**Which feature a key belongs to** (§4.0a) decides only when its entity is offered (§6.2):
+`pressure` has `p_*`, `lp_*` and `decay_rate_psi_min`; `pump` has `pump_*`, `surge_end_ratio`,
+`short_cycle_*`, `dry_run_pct`, `max_run_s`, `overload_ratio` and `ct_plaus_*`; `mains` has
+`mains_*`; `droplet` has `flow_deadband_gpm`, `qualify_min_gpm`, `unmetered_*` and
+`hydrant_expire_s`; `temperature` has `freeze_f` and `uv_chamber_high_f`. The rest are always
+offered.
 
 The PRD sets the defaults; the ranges, and the `surge_end_ratio` default, are this
 contract's. **The ranges are frozen as v1** (revision 3). FW-02 enforces them. A bench or

@@ -6,6 +6,7 @@
 
 #include <ArduinoJson.h>
 
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 
@@ -175,6 +176,16 @@ size_t build_health(const controller::Snapshot& s, const HealthAlerts& a, const 
   rs["uv"]          = warm::wire(s.reset.uv);
   rs["valve"]       = warm::wire(s.reset.valve);
   enum_or_null(rs["reason"], warm::wire(s.reset.reason));
+  JsonObject fs = doc["features"].to<JsonObject>();
+  for (size_t i = 0; i < config::kFeatureCount; ++i) {
+    fs[config::wire(static_cast<config::Feature>(i))] = config::wire(s.features[i]);
+  }
+  if (!compare) {
+    JsonObject m = doc["memory"].to<JsonObject>();
+    m["free_b"]          = dev.memory.free_b;
+    m["min_free_b"]      = dev.memory.min_free_b;
+    m["largest_block_b"] = dev.memory.largest_block_b;
+  }
   JsonObject aw = doc["away"].to<JsonObject>();
   enum_or_null(aw["reported"], away.reported < 0 ? "" : away.reported ? "away" : "home");
   aw["effective"] = away.effective ? "away" : "home";
@@ -188,7 +199,7 @@ size_t build_health(const controller::Snapshot& s, const HealthAlerts& a, const 
   enum_or_null(d["ip"], dev.ip);
 
   // As many records as fit the §1.2 limit, in list order.
-  const size_t limit = cap < kStateMaxBytes ? cap : kStateMaxBytes;
+  const size_t limit = cap < kLargeStateMaxBytes ? cap : kLargeStateMaxBytes;
   const size_t n     = a.count < kHealthMaxAlerts ? a.count : kHealthMaxAlerts;
   for (size_t i = 0; i < n; ++i) {
     add_alert(arr, a.recs[i]);
@@ -198,6 +209,22 @@ size_t build_health(const controller::Snapshot& s, const HealthAlerts& a, const 
     }
   }
   return emit(doc, out, limit);
+}
+
+size_t build_config(const double* values, clock::Now now, char* out, size_t cap) {
+  JsonDocument doc;
+  stamp(doc, now.mono_s, now.unix_s);
+  doc["schema"] = config::kSchema;
+  JsonObject o  = doc["values"].to<JsonObject>();
+  for (size_t i = 0; i < config::kKeyCount; ++i) {
+    const config::KeyInfo& ki = config::info(static_cast<config::Key>(i));
+    if (ki.type == config::Type::Bool) {
+      o[ki.name] = values[i] == 1.0;
+    } else {
+      set_or_null(o[ki.name], !std::isnan(values[i]), values[i]);
+    }
+  }
+  return emit(doc, out, cap < kLargeStateMaxBytes ? cap : kLargeStateMaxBytes);
 }
 
 size_t build_event(const char* rel_topic, const uint8_t* payload, size_t len, const char* result,

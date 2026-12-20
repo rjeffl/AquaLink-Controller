@@ -175,6 +175,43 @@ Command parse(const char* line) {
     }
     return unknown();
   }
+  if (is(a, "feature")) {
+    if (is(b, "show") && w.n == 2) {
+      c.kind = Kind::FeatureShow;
+      return c;
+    }
+    config::FeatureMode m;
+    if (w.n != 4 || !confirmed || !config::parse_feature(b, &c.feature) ||
+        !config::parse_feature_mode(d, &m)) {
+      return unknown();
+    }
+    c.kind = Kind::FeatureSet;
+    c.arg  = static_cast<uint8_t>(m);
+    return c;
+  }
+  if (is(a, "alert")) {
+    if (is(b, "show") && w.n == 2) {
+      c.kind = Kind::AlertShow;
+      return c;
+    }
+    if (w.n != 4 || !confirmed || !alerts::parse_id(b, &c.alert)) return unknown();
+    for (config::AlertNotify v : {config::AlertNotify::Default, config::AlertNotify::LogOnly,
+                                  config::AlertNotify::Notify}) {
+      if (!is(d, config::wire(v))) continue;
+      c.kind = Kind::AlertSet;  // a safety alert parses; the configuration refuses it
+      c.arg  = static_cast<uint8_t>(v);
+      return c;
+    }
+    return unknown();
+  }
+  if (is(a, "memory") && is(b, "show") && w.n == 2) {
+    c.kind = Kind::MemoryShow;
+    return c;
+  }
+  if (is(a, "data") && is(b, "reset") && w.n == 3 && confirmed) {
+    c.kind = Kind::DataReset;
+    return c;
+  }
   if (is(a, "net")) {
     if (is(b, "show") && w.n == 2) {
       c.kind = Kind::NetShow;

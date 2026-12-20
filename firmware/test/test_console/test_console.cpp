@@ -198,6 +198,29 @@ void test_storage_commands() {
   }
 }
 
+// FW-25: features, per-alert log-only, the bench data reset and memory.
+void test_feature_commands() {
+  auto c = parse("feature mains on confirm");
+  TEST_ASSERT_EQUAL(Kind::FeatureSet, c.kind);
+  TEST_ASSERT_TRUE(c.feature == config::Feature::Mains);
+  TEST_ASSERT_EQUAL(static_cast<uint8_t>(config::FeatureMode::On), c.arg);
+  c = parse("alert pump_dry_run notify confirm");
+  TEST_ASSERT_EQUAL(Kind::AlertSet, c.kind);
+  TEST_ASSERT_TRUE(c.alert == alerts::AlertId::PumpDryRun);
+  TEST_ASSERT_EQUAL(static_cast<uint8_t>(config::AlertNotify::Notify), c.arg);
+  TEST_ASSERT_EQUAL(Kind::DataReset, parse("data reset confirm").kind);
+  TEST_ASSERT_EQUAL(Kind::FeatureShow, parse("feature show").kind);
+  TEST_ASSERT_EQUAL(Kind::AlertShow, parse("alert show").kind);
+  TEST_ASSERT_EQUAL(Kind::MemoryShow, parse("memory show").kind);
+  for (const char* bad :
+       {"feature mains on", "feature valve on confirm", "feature uv off confirm",
+        "feature mains auto confirm", "feature mains confirm", "alert pump_dry_run notify",
+        "alert nope notify confirm", "alert pump_dry_run off confirm", "data reset",
+        "data reset latches confirm", "data", "memory", "memory reset confirm"}) {
+    TEST_ASSERT_EQUAL_MESSAGE(Kind::Unknown, parse(bad).kind, bad);
+  }
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_basic_commands);
@@ -214,5 +237,6 @@ int main(int, char**) {
   RUN_TEST(test_log_and_quit);
   RUN_TEST(test_ota_begin);
   RUN_TEST(test_storage_commands);
+  RUN_TEST(test_feature_commands);
   return UNITY_END();
 }

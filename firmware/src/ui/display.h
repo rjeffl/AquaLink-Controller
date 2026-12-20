@@ -48,6 +48,7 @@ struct View {
   const NetView*              net;          // nullptr until comms's first pass
   Action                      armed;
   bool                        sim;  // the stamplc_sim build
+  config::Feature             feature = config::Feature::Pressure;  // the feature page's
 };
 
 const char* title(Page p);

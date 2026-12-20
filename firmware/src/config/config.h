@@ -9,14 +9,16 @@
 // - **Tunables**: the contract §4.6 keys. Settable over `cmd/config` within the frozen v1
 //   ranges, all-or-nothing per message (FR-A5). No range lets a key disable a latch, a
 //   debounce, the interlock or the panel-only clear.
-// - **Local settings**: `control_mode`, `device_id` and pressure calibration. Set only from
-//   the panel or the service console (FR-C1, FR-DX6); no key in the tunable table reaches
-//   them. Broker credentials join this group in a later schema (FW-07).
+// - **Local settings**: `control_mode`, `device_id`, calibration, credentials, the feature
+//   settings (FR-C8) and the per-alert log-only settings. Set only from the panel or the
+//   service console (FR-C1, FR-DX6); no key in the tunable table reaches them.
 
 #pragma once
 
 #include <cstddef>
 #include <cstdint>
+
+#include "logic/alerts.h"
 
 namespace aqualink::config {
 
@@ -89,6 +91,22 @@ const char* wire(ValveReset v);  // "close" | "reopen" | "hold"
 // (C), hold/close, off/close (A). With UV off the valve setting makes no difference.
 void next_reset(UvReset* uv, ValveReset* valve);
 
+// Feature activation (FR-C8; contract §4.0a). Local settings, confirm-guarded, never over
+// MQTT. logic/features has what each setting allows. Values are stored: append, never reorder.
+enum class Feature : uint8_t { Pressure, Pump, Mains, Droplet, Temperature, Count };
+inline constexpr size_t kFeatureCount = static_cast<size_t>(Feature::Count);
+enum class FeatureMode : uint8_t { Off, Observe, On };  // default, and if unreadable: Off
+const char* wire(Feature f);      // "pressure" | "pump" | "mains" | "droplet" | "temperature"
+const char* wire(FeatureMode m);  // "off" | "observe" | "on"
+bool parse_feature(const char* name, Feature* out);
+bool parse_feature_mode(const char* name, FeatureMode* out);
+FeatureMode next_mode(FeatureMode m);  // the panel's step: off, observe, on, off
+
+// Whether an info alert notifies (FR-C8; contract §5.1). Default: what the catalog says.
+// A safety alert has no such setting.
+enum class AlertNotify : uint8_t { Default, LogOnly, Notify };
+const char* wire(AlertNotify n);  // "default" | "log_only" | "notify"
+
 inline constexpr size_t kDeviceIdMax = 32;  // contract: ^[a-z0-9_-]{1,32}$
 bool valid_device_id(const char* id);
 
@@ -150,7 +168,8 @@ class Config {
   bool     isSet(Key key) const;
 
   // All are checked, against each other too, before any applies (FR-A5). On failure
-  // nothing changes and *bad (if given) is the index of the first change at fault.
+  // nothing changes and *bad (if given) is the index of the first change at fault. Values
+  // already in force don't move revision().
   SetError apply(const Change* changes, size_t n, size_t* bad = nullptr);
   SetError set(Key key, double value);
 
@@ -161,6 +180,13 @@ class Config {
   ValveReset  valveReset() const { return valve_reset_; }
   void        setUvReset(UvReset v);
   void        setValveReset(ValveReset v);
+  FeatureMode feature(Feature f) const;  // Off for anything out of range
+  void        setFeature(Feature f, FeatureMode m);
+  AlertNotify alertNotify(alerts::AlertId id) const;
+  // False, and nothing changes, for a safety alert: those always notify.
+  bool        setAlertNotify(alerts::AlertId id, AlertNotify n);
+  // The catalog's default with the saved setting over it. False for a safety alert.
+  bool        alertLogOnly(alerts::AlertId id) const;
   const char* deviceId() const { return device_id_; }
   bool        setDeviceId(const char* id);
   const ChannelCal& calibration(size_t ch) const { return cal_[ch < kCalChannels ? ch : 0]; }
@@ -181,12 +207,15 @@ class Config {
 
  private:
   static size_t idx(Key k) { return static_cast<size_t>(k); }
-  static SetError crossCheck(const double* v);
+  // On failure *a and *b (if given) are the pair that breaks its rule.
+  static SetError crossCheck(const double* v, Key* a = nullptr, Key* b = nullptr);
 
   double      values_[kKeyCount];
   ControlMode control_mode_;
   UvReset     uv_reset_;
   ValveReset  valve_reset_;
+  FeatureMode features_[kFeatureCount];
+  AlertNotify notify_[alerts::kAlertCount];
   char        device_id_[kDeviceIdMax + 1];
   ChannelCal  cal_[kCalChannels];
   NetSettings net_;
