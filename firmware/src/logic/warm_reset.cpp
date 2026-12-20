@@ -7,13 +7,16 @@
 //   0 magic "AQWR" | 4 version u8 | 5 sequence u32 | 9 flags u16 | 11 uv mode u8 |
 //   12 valve mode u8 | 13 uv_reset u8 | 14 valve_reset u8 | 15 latches u8 |
 //   16 crash ages 2 x u32 | 24 uv_on_s u32 | 28 branch_live_s u32 | 32 powered_s u32 |
-//   36 opened_s u32 | 40 open_hold_s u16 | 42 zero x 2 | 44 CRC-32 u32 over bytes 0-43
+//   36 opened_s u32 | 40 open_hold_s u16 | 42 spares u8 | 43 zero | 44 CRC-32 u32 over
+//   bytes 0-43
+// Version 2 (FW-26) added the spare relays.
 // Any change of layout or meaning needs a new version: the next boot then reads `no_record`.
 
 #include "logic/warm_reset.h"
 
 #include <cstring>
 
+#include "logic/spare_io.h"
 #include "storage/nvs_store.h"
 
 namespace aqualink::warm {
@@ -27,7 +30,7 @@ using interlock::UvMode;
 using interlock::ValveMode;
 
 constexpr uint8_t kMagic[4] = {'A', 'Q', 'W', 'R'};
-constexpr uint8_t kVersion  = 1;
+constexpr uint8_t kVersion  = 2;
 constexpr size_t  kCrcAt    = kSlotLen - 4;
 
 // Flag bits, in this order.
@@ -52,7 +55,8 @@ bool valid(const uint8_t* s) {
          get(s + 9, 2) < (2u << kForceOffBit) && s[11] <= static_cast<uint8_t>(UvMode::Auto) &&
          s[12] <= static_cast<uint8_t>(ValveMode::Auto) &&
          s[13] <= static_cast<uint8_t>(UvReset::Hold) &&
-         s[14] <= static_cast<uint8_t>(ValveReset::Hold) && s[15] <= 0x0F;
+         s[14] <= static_cast<uint8_t>(ValveReset::Hold) && s[15] <= 0x0F &&
+         (s[42] & ~spare::kRelayBits) == 0;
 }
 
 // The newest valid slot, or -1.
@@ -115,6 +119,7 @@ bool load(const uint8_t* mem, Record* out) {
   r.carry.powered_s     = get(s + 32, 4);
   r.carry.opened_s      = get(s + 36, 4);
   r.carry.open_hold_s   = static_cast<uint16_t>(get(s + 40, 2));
+  r.spares              = s[42];
   *out                  = r;
   return true;
 }
@@ -141,6 +146,7 @@ void save(uint8_t* mem, const Record& r) {
   put(s + 32, r.carry.powered_s, 4);
   put(s + 36, r.carry.opened_s, 4);
   put(s + 40, r.carry.open_hold_s, 2);
+  s[42] = r.spares & spare::kRelayBits;
   put(s + kCrcAt, storage::crc32(s, kCrcAt), 4);
   std::memcpy(mem + (last == 0 ? kSlotLen : 0), s, kSlotLen);
 }
@@ -155,6 +161,8 @@ void drop(Boot* b, Reason why) {
   b->start.hold_uv    = false;
   b->start.hold_valve = false;
   b->start.resume     = false;
+  b->hold_spares      = 0;
+  b->record.spares    = 0;
   b->reason           = why;
   // From the state before the reset, not the record: that may already show the valve closed.
   b->record.carry = b->start.carry;
@@ -201,16 +209,20 @@ Boot decide(const Record* rec, Kind kind, const Latches& on) {
     drop(&b, Reason::NotValidated);
     return b;
   }
-  if (!on.ok || on.other_on || on.uv_on != c.uv_power || on.valve_on != c.valve_relay) {
-    drop(&b, keep_uv || on.uv_on || on.valve_on ? Reason::Mismatch : Reason::None);
+  if (!on.ok || on.spares != rec->spares || on.uv_on != c.uv_power ||
+      on.valve_on != c.valve_relay) {
+    const bool any = keep_uv || on.uv_on || on.valve_on || rec->spares != 0 || on.spares != 0;
+    drop(&b, any ? Reason::Mismatch : Reason::None);
     return b;
   }
   if (!keep_uv) {
     // The Viqua contact drops the valve's 12 V with UV off, so the valve closes too.
     drop(&b, Reason::None);
+    b.hold_spares = b.record.spares = rec->spares;
     return b;
   }
 
+  b.hold_spares       = rec->spares;
   b.start.hold_uv     = true;
   b.reason            = Reason::None;
   const bool opening  = (c.valve_relay || c.request_active) && c.valve_mode != ValveMode::Closed;

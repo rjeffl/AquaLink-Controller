@@ -34,6 +34,7 @@ enum class Action : uint8_t {
   Ack,           // alert
   AckInfoAlerts,
   LampReplaced,
+  SpareRelay,    // spare; arg: 1 on, 0 off
   Config,        // the changes are in the ConfigSet
 };
 
@@ -47,6 +48,7 @@ struct Inbound {
   Action          action = Action::None;
   uint8_t         arg    = 0;
   alerts::AlertId alert  = alerts::AlertId::Count;
+  config::Spare   spare  = config::Spare::Count;
   const char*     code   = "";  // when action is None, a §4.7 code
   const char*     key    = "";  // the `cmd/config` key at fault, if one the firmware knows
 };

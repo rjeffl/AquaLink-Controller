@@ -189,6 +189,20 @@ Command parse(const char* line) {
     c.arg  = static_cast<uint8_t>(m);
     return c;
   }
+  if (is(a, "spare")) {
+    if (is(b, "show") && w.n == 2) {
+      c.kind = Kind::SpareShow;
+      return c;
+    }
+    const bool on = is(d, "enable");
+    if (w.n != 4 || !confirmed || !config::parse_spare(b, &c.spare) ||
+        (!on && !is(d, "disable"))) {
+      return unknown();
+    }
+    c.kind = Kind::SpareSet;
+    c.arg  = on ? 1 : 0;
+    return c;
+  }
   if (is(a, "alert")) {
     if (is(b, "show") && w.n == 2) {
       c.kind = Kind::AlertShow;

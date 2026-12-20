@@ -41,6 +41,10 @@ void fill(Modes& m, config::FeatureMode v) {
   for (auto& x : m) x = v;
 }
 
+using Spares = bool[config::kSpareCount];
+constexpr Spares kNoSpares  = {};
+constexpr Spares kAllSpares = {true, true, true, true, true, true};
+
 controller::Snapshot base_snapshot() {
   controller::Snapshot s{};
   s.mono_s                    = 100;
@@ -162,9 +166,8 @@ void test_no_command_can_clear_a_latch() {
 
 void test_later_phase_topics_are_unknown() {
   TEST_ASSERT_EQUAL_STRING("unknown_value", v("cmd/hydrant", "on").code);
-  // FW-26's spare relays, and the relays that never get a topic.
-  for (const char* t : {"cmd/relay1", "cmd/relay2", "cmd/relay3", "cmd/relay4", "cmd/relay5",
-                        "cmd/valve_relay", "cmd/ac"}) {
+  // The relays that never get a topic.
+  for (const char* t : {"cmd/relay1", "cmd/relay5", "cmd/valve_relay", "cmd/ac"}) {
     TEST_ASSERT_EQUAL_STRING("unknown_value", v(t, "on").code);
   }
 }
@@ -422,14 +425,17 @@ void test_discovery() {
   static char buf[kDiscoveryMaxBytes];
   Modes       modes;
   fill(modes, config::FeatureMode::Observe);
-  size_t      n = build_discovery("aqualink", "0.1.0+gabc1234", modes, buf, sizeof buf);
+  size_t      n = build_discovery("aqualink", "0.1.0+gabc1234", modes, kAllSpares, buf, sizeof buf);
+  char        msg[48];
+  std::snprintf(msg, sizeof msg, "default ID %u bytes", static_cast<unsigned>(n));
+  TEST_MESSAGE(msg);
   TEST_ASSERT_TRUE(n > 0);
   JsonDocument doc;
   TEST_ASSERT_EQUAL(DeserializationError::Ok, deserializeJson(doc, buf, n).code());
   TEST_ASSERT_EQUAL_STRING("aqualink_aqualink", doc["dev"]["ids"][0]);
   TEST_ASSERT_EQUAL_STRING("aqualink/aqualink/status", doc["avty_t"]);
   JsonObjectConst cmps = doc["cmps"];
-  TEST_ASSERT_EQUAL(38 + 39, cmps.size());  // contract §6.2: fixed rows, config numbers
+  TEST_ASSERT_EQUAL(44 + 39, cmps.size());  // contract §6.2: fixed rows, config numbers
 
   const char* keys[] = {"health", "health_reason", "alert_count", "control_mode", "uv_enable",
                         "uv_power", "uv_state", "uv_ready", "uv_fault", "uv_sense_fault",
@@ -440,7 +446,8 @@ void test_discovery() {
                         "ack_info_alerts", "away_effective", "wifi_rssi", "last_command",
                         "last_outage", "heap_free", "heap_min", "heap_largest",
                         "feature_pressure", "feature_pump", "feature_mains", "feature_droplet",
-                        "feature_temperature", "cfg_valve_dwell_s", "cfg_lp_warn_psi"};
+                        "feature_temperature", "relay2", "relay3", "relay4", "input6",
+                        "input7", "input8", "cfg_valve_dwell_s", "cfg_lp_warn_psi"};
   for (const char* k : keys) {
     JsonObjectConst c = cmps[k];
     TEST_ASSERT_FALSE_MESSAGE(c.isNull(), k);
@@ -452,7 +459,7 @@ void test_discovery() {
   for (const char* k : {"uv_fault", "uv_sense_fault", "valve_circuit_fault",
                         "valve_branch_fault", "health", "control_mode", "feature_pressure",
                         "feature_pump", "feature_mains", "feature_droplet",
-                        "feature_temperature"}) {
+                        "feature_temperature", "input6", "input7", "input8"}) {
     TEST_ASSERT_TRUE_MESSAGE(cmps[k]["cmd_t"].isNull(), k);
   }
   // Every command a component can send is one validate() accepts, and none clears.
@@ -503,7 +510,7 @@ void test_discovery_follows_the_features() {
       Modes modes;
       fill(modes, config::FeatureMode::Off);
       modes[static_cast<size_t>(on.f)] = m;
-      const size_t n                   = build_discovery("aqualink", "v", modes, buf, sizeof buf);
+      const size_t n                   = build_discovery("aqualink", "v", modes, kNoSpares, buf, sizeof buf);
       auto         doc                 = parse(buf, n);
       for (const auto& r : rows) {
         JsonObjectConst c = doc["cmps"][r.key];
@@ -517,18 +524,100 @@ void test_discovery_follows_the_features() {
   }
 }
 
+// FR-A9, FR-DI4: each spare's entity is offered only while it's enabled.
+void test_discovery_follows_the_spares() {
+  static char buf[kDiscoveryMaxBytes];
+  Modes       modes;
+  fill(modes, config::FeatureMode::Off);
+  for (int mask = 0; mask < 64; ++mask) {
+    Spares en;
+    for (size_t i = 0; i < config::kSpareCount; ++i) en[i] = mask >> i & 1;
+    const size_t n   = build_discovery("aqualink", "v", modes, en, buf, sizeof buf);
+    auto         doc = parse(buf, n);
+    for (size_t i = 0; i < config::kSpareCount; ++i) {
+      const char*     key = config::wire(static_cast<config::Spare>(i));
+      JsonObjectConst c   = doc["cmps"][key];
+      TEST_ASSERT_EQUAL_STRING(i < 3 ? "switch" : "binary_sensor", c["p"]);
+      TEST_ASSERT_EQUAL_MESSAGE(en[i], c.size() > 1, key);
+      if (en[i] && i < 3) {
+        TEST_ASSERT_EQUAL_STRING((std::string("aqualink/aqualink/cmd/") + key).c_str(), c["cmd_t"]);
+      }
+    }
+  }
+}
+
+void test_spare_payload() {
+  auto s               = base_snapshot();
+  s.spare_enabled[0]   = true;   // relay2, off
+  s.spare_enabled[2]   = true;   // relay4, on
+  s.spare_enabled[3]   = true;   // input6, on
+  s.spare_enabled[4]   = true;   // input7, invalid
+  s.spare_relays       = 0x08;
+  s.di_levels          = 0x20 | 0x80;  // input8 is on too, but disabled
+  s.di_valid           = 0xFF & ~0x40;
+  s.valve.relay        = true;
+  char         b[kStateMaxBytes];
+  const size_t n   = build_spare(s, b, sizeof b, false);
+  auto         doc = parse(b, n);
+  TEST_ASSERT_TRUE(doc["relay2"].is<bool>());
+  TEST_ASSERT_FALSE(doc["relay2"].as<bool>());
+  TEST_ASSERT_TRUE(doc["relay4"].as<bool>());
+  TEST_ASSERT_TRUE(doc["input6"].as<bool>());
+  for (const char* k : {"\"relay3\":null", "\"input7\":null", "\"input8\":null"}) {
+    TEST_ASSERT_NOT_NULL_MESSAGE(std::strstr(b, k), k);
+  }
+  TEST_ASSERT_NOT_NULL(std::strstr(b, "\"enabled\":[\"relay2\",\"relay4\",\"input6\",\"input7\"]"));
+  TEST_ASSERT_NULL(std::strstr(b, "relay1"));
+  TEST_ASSERT_EQUAL(100, doc["uptime_s"].as<int>());
+  // A change publishes; time alone doesn't.
+  char c[kStateMaxBytes];
+  build_spare(s, b, sizeof b, true);
+  s.mono_s += 30;
+  build_spare(s, c, sizeof c, true);
+  TEST_ASSERT_EQUAL_STRING(b, c);
+  s.spare_relays = 0;
+  build_spare(s, c, sizeof c, true);
+  TEST_ASSERT_NOT_EQUAL(0, std::strcmp(b, c));
+}
+
+// §4.2a: three topics, two payloads, and nothing that names K1 or the AC relay.
+void test_spare_relay_commands() {
+  struct { const char* t; config::Spare s; } const ok[] = {{"cmd/relay2", config::Spare::Relay2},
+                                                           {"cmd/relay3", config::Spare::Relay3},
+                                                           {"cmd/relay4", config::Spare::Relay4}};
+  for (const auto& o : ok) {
+    for (int on = 0; on < 2; ++on) {
+      const auto r = v(o.t, on ? "on" : "off");
+      TEST_ASSERT_EQUAL(Action::SpareRelay, r.action);
+      TEST_ASSERT_TRUE(r.spare == o.s);
+      TEST_ASSERT_EQUAL(on, r.arg);
+    }
+    for (const char* p : {"", "ON", "on ", "auto", "toggle", "1", "true", "{\"state\":\"on\"}"}) {
+      TEST_ASSERT_EQUAL_STRING_MESSAGE("malformed", v(o.t, p).code, p);
+    }
+  }
+  for (const char* t : {"cmd/relay1", "cmd/relay0", "cmd/relay5", "cmd/relay", "cmd/relay22",
+                        "cmd/relay2/", "cmd/relay2/1", "cmd/relay 2", "cmd/Relay2", "cmd/relay02",
+                        "cmd/relay_ac", "cmd/ac", "cmd/input6", "relay2"}) {
+    for (const char* p : {"on", "off"}) {
+      TEST_ASSERT_EQUAL_MESSAGE(Action::None, v(t, p).action, t);
+      TEST_ASSERT_EQUAL_STRING_MESSAGE("unknown_value", v(t, p).code, t);
+    }
+  }
+}
+
 void test_discovery_worst_case_fits() {
   static char buf[kDiscoveryMaxBytes];
   Modes       modes;
   fill(modes, config::FeatureMode::On);
   const std::string id(config::kDeviceIdMax, 'x');
-  const size_t      n = build_discovery(id.c_str(), "10.10.10+g0123456789-dirty", modes, buf,
-                                        sizeof buf);
+  const size_t      n = build_discovery(id.c_str(), "10.10.10+g0123456789-dirty", modes,
+                                        kAllSpares, buf, sizeof buf);
   char msg[48];
   std::snprintf(msg, sizeof msg, "worst case %u bytes", static_cast<unsigned>(n));
   TEST_MESSAGE(msg);
   TEST_ASSERT_GREATER_THAN(0, n);
-  TEST_ASSERT_EQUAL(0, build_discovery(id.c_str(), "v", modes, buf, 4096));  // too small: nothing
+  TEST_ASSERT_EQUAL(0, build_discovery(id.c_str(), "v", modes, kAllSpares, buf, 4096));  // too small: nothing
 }
 
 // --- away ---------------------------------------------------------------------------------
@@ -621,6 +710,9 @@ int main(int, char**) {
   RUN_TEST(test_discovery);
   RUN_TEST(test_discovery_follows_the_features);
   RUN_TEST(test_discovery_worst_case_fits);
+  RUN_TEST(test_discovery_follows_the_spares);
+  RUN_TEST(test_spare_payload);
+  RUN_TEST(test_spare_relay_commands);
   RUN_TEST(test_away_staleness);
   RUN_TEST(test_publish_gate);
   RUN_TEST(test_outage_payload);

@@ -10,7 +10,8 @@
 //   ranges, all-or-nothing per message (FR-A5). No range lets a key disable a latch, a
 //   debounce, the interlock or the panel-only clear.
 // - **Local settings**: `control_mode`, `device_id`, calibration, credentials, the feature
-//   settings (FR-C8) and the per-alert log-only settings. Set only from the panel or the
+//   settings (FR-C8), the spare I/O enables (FR-A9, FR-DI4) and the per-alert log-only
+//   settings. Set only from the panel or the
 //   service console (FR-C1, FR-DX6); no key in the tunable table reaches them.
 
 #pragma once
@@ -102,6 +103,14 @@ bool parse_feature(const char* name, Feature* out);
 bool parse_feature_mode(const char* name, FeatureMode* out);
 FeatureMode next_mode(FeatureMode m);  // the panel's step: off, observe, on, off
 
+// Spare relays K2-K4 and spare inputs DI 6-8 (FR-A9, FR-DI4; contract §3.12). Each has a local
+// enable, default off, confirm-guarded, never over MQTT. K1 and the AC relay have no value here.
+// Values are stored as bits: append, never reorder.
+enum class Spare : uint8_t { Relay2, Relay3, Relay4, Input6, Input7, Input8, Count };
+inline constexpr size_t kSpareCount = static_cast<size_t>(Spare::Count);
+const char* wire(Spare s);  // "relay2" ... "input8"
+bool parse_spare(const char* name, Spare* out);
+
 // Whether an info alert notifies (FR-C8; contract §5.1). Default: what the catalog says.
 // A safety alert has no such setting.
 enum class AlertNotify : uint8_t { Default, LogOnly, Notify };
@@ -182,6 +191,8 @@ class Config {
   void        setValveReset(ValveReset v);
   FeatureMode feature(Feature f) const;  // Off for anything out of range
   void        setFeature(Feature f, FeatureMode m);
+  bool        spareEnabled(Spare s) const;  // false for anything out of range
+  void        setSpareEnabled(Spare s, bool on);
   AlertNotify alertNotify(alerts::AlertId id) const;
   // False, and nothing changes, for a safety alert: those always notify.
   bool        setAlertNotify(alerts::AlertId id, AlertNotify n);
@@ -215,6 +226,7 @@ class Config {
   UvReset     uv_reset_;
   ValveReset  valve_reset_;
   FeatureMode features_[kFeatureCount];
+  bool        spares_[kSpareCount];
   AlertNotify notify_[alerts::kAlertCount];
   char        device_id_[kDeviceIdMax + 1];
   ChannelCal  cal_[kCalChannels];

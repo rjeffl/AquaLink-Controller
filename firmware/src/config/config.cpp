@@ -177,6 +177,29 @@ bool parse_feature_mode(const char* name, FeatureMode* out) {
   return false;
 }
 
+const char* wire(Spare s) {
+  switch (s) {
+    case Spare::Relay2: return "relay2";
+    case Spare::Relay3: return "relay3";
+    case Spare::Relay4: return "relay4";
+    case Spare::Input6: return "input6";
+    case Spare::Input7: return "input7";
+    case Spare::Input8: return "input8";
+    case Spare::Count:  break;
+  }
+  return "";
+}
+
+bool parse_spare(const char* name, Spare* out) {
+  for (size_t i = 0; name != nullptr && i < kSpareCount; ++i) {
+    if (std::strcmp(wire(static_cast<Spare>(i)), name) == 0) {
+      *out = static_cast<Spare>(i);
+      return true;
+    }
+  }
+  return false;
+}
+
 FeatureMode next_mode(FeatureMode m) {
   return m == FeatureMode::Off       ? FeatureMode::Observe
          : m == FeatureMode::Observe ? FeatureMode::On
@@ -257,6 +280,7 @@ void Config::reset() {
   uv_reset_     = UvReset::Hold;
   valve_reset_  = ValveReset::Reopen;
   for (FeatureMode& m : features_) m = FeatureMode::Off;
+  for (bool& s : spares_) s = false;
   for (AlertNotify& n : notify_) n = AlertNotify::Default;
   std::snprintf(device_id_, sizeof device_id_, "%s", kDefaultDeviceId);
   std::memset(cal_, 0, sizeof cal_);
@@ -372,6 +396,18 @@ void Config::setFeature(Feature f, FeatureMode m) {
   const size_t i = static_cast<size_t>(f);
   if (i >= kFeatureCount || m > FeatureMode::On || features_[i] == m) return;
   features_[i] = m;
+  ++revision_;
+}
+
+bool Config::spareEnabled(Spare s) const {
+  const size_t i = static_cast<size_t>(s);
+  return i < kSpareCount && spares_[i];
+}
+
+void Config::setSpareEnabled(Spare s, bool on) {
+  const size_t i = static_cast<size_t>(s);
+  if (i >= kSpareCount || spares_[i] == on) return;
+  spares_[i] = on;
   ++revision_;
 }
 

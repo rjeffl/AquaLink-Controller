@@ -31,7 +31,7 @@ namespace aqualink {
 // panic, software) does not reset the AW9523B, so a reset in the middle of a pulse leaves
 // the relay energized until this write. A chip reset holds the AW9523B in reset through
 // GPIO 3, which this releases first. setup() calls this first.
-enum class EarlyOff : uint8_t { Ok, BusFailed, NoAck, Held };  // Held: not written (FR-A8)
+enum class EarlyOff : uint8_t { Ok, BusFailed, NoAck, Held };  // Held: kept on (FR-A8)
 struct EarlyOffReport {
   EarlyOff dc;  // AW9523B at 0x59, K1-K4
   EarlyOff ac;  // PI4IOE5V6408 at 0x44, the AC relay
@@ -50,7 +50,9 @@ struct RelayLatches {
 // relay that isn't held. board_relays_write_early() must follow. Both run in under 1 ms when
 // the expanders answer.
 RelayLatches   board_latches_early();
-EarlyOffReport board_relays_write_early(bool hold_dc, bool hold_ac);
+// `hold_dc` has the bits of the K relays to keep on, which must be on already: the write leaves
+// them as they are and turns the rest off.
+EarlyOffReport board_relays_write_early(uint8_t hold_dc, bool hold_ac);
 
 // What the boot-time write returned, for a console that attaches after the banner has gone:
 // a power-on reset with USB unplugged leaves no banner to read.
@@ -66,9 +68,9 @@ uint32_t board_i2c_violations();
 // expanders, the LM75, INA226 and RTC, and the panel. Then the backlight on.
 //
 // M5GFX pulses GPIO 3, the panel's reset, and that resets both relay expanders. With a relay
-// held (FR-A8) the pin is frozen high through it, and with `hold_dc` the relay expander isn't set
-// up again, because the library's setup makes every relay pin an input first. Read the latches
-// back afterwards: BN-08 proves this on the hardware.
+// held (FR-A8) the pin is frozen high through it. With `hold_dc`, meaning any of K1-K4 is held,
+// the relay expander isn't set up again, because the library's setup makes every relay pin an
+// input first. Read the latches back afterwards: BN-08 proves this on the hardware.
 void board_begin(bool hold_dc = false, bool hold_ac = false);
 
 // ---- `io` task only ---------------------------------------------------------------------

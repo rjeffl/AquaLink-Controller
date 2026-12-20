@@ -11,7 +11,7 @@
 //   A  cancel (otherwise, in ui/buttons, the next page)
 //   B  panel shutdown, or enable while a shutdown holds (FR-UI4)
 //   C  clear latched safety faults (FR-UI3), the only clear there is. With no latch, on a
-//      page with a setting (warm reset, feature), that setting's next choice
+//      page with a setting (warm reset, feature, spare), that setting's next choice
 
 #pragma once
 
@@ -22,7 +22,8 @@ namespace aqualink::ui {
 inline constexpr uint32_t kConfirmWindowMs = 5000;
 
 enum class Button : uint8_t { A, B, C };
-enum class Action : uint8_t { None, ClearLatches, Shutdown, Enable, NextReset, NextFeature };
+enum class Action : uint8_t { None, ClearLatches, Shutdown, Enable, NextReset, NextFeature,
+                              NextSpare };
 
 const char* prompt(Action a);  // "C again: clear", ...; fits one panel row
 

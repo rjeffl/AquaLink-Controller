@@ -14,7 +14,7 @@
 namespace aqualink::warm_boot {
 
 // The first thing setup() does (FR-A7): every relay off, except one that FR-A8 says to hold.
-// With one held it also arms the backstop: a boot that hasn't validated 12 s later, hung in
+// With one held, K2-K4 included (FR-A9), it also arms the backstop: a boot that hasn't validated 12 s later, hung in
 // setup() say, restarts with every relay off. A simulation build never holds.
 const warm::Boot& relays_first(esp_reset_reason_t reason);
 

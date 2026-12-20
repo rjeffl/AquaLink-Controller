@@ -11,6 +11,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "board/debounce.h"
@@ -18,6 +19,7 @@
 #include "logic/alerts.h"
 #include "logic/controller.h"
 #include "logic/sim_plant.h"
+#include "logic/spare_io.h"
 #include "logic/warm_reset.h"
 #include "storage/nvs_store.h"
 
@@ -41,6 +43,11 @@ using warm::ValveDid;
 namespace {
 
 constexpr int64_t kT0 = 1800000000;
+
+constexpr config::Spare kSpareRelays[] = {config::Spare::Relay2, config::Spare::Relay3,
+                                          config::Spare::Relay4};
+// Every combination of K2-K4, as register bits.
+constexpr uint8_t kSpareSets[] = {0x00, 0x02, 0x04, 0x06, 0x08, 0x0A, 0x0C, 0x0E};
 
 class FakeNvs : public storage::Backend {
  public:
@@ -75,7 +82,8 @@ struct Device {
   FakeNvs     nvs;
   sim::Plant  plant;
   uint8_t     mem[warm::kMemLen] = {};
-  bool        ac = false, k1 = false, others = false, i2c_ok = true;  // the latches
+  bool        ac = false, k1 = false, i2c_ok = true;  // the latches
+  uint8_t     spares = 0, want_spares = 0;  // K2-K4's latches, and what `open()` turns on
   ControlMode mode;
   UvReset     uv_set;
   ValveReset  valve_set;
@@ -86,7 +94,8 @@ struct Device {
   bool        dead_inputs = false;
   int         uv_drops = 0, valve_drops = 0;
 
-  Device(ControlMode m, UvReset u, ValveReset v) : mode(m), uv_set(u), valve_set(v) {
+  Device(ControlMode m, UvReset u, ValveReset v, uint8_t sp = 0)
+      : want_spares(sp), mode(m), uv_set(u), valve_set(v) {
     boot(Kind::Cold);
   }
   clock::Now now() const {
@@ -100,14 +109,19 @@ struct Device {
   }
   // As main.cpp and app/warm_boot.cpp: decide, write off what isn't held, save, start.
   void boot(Kind kind) {
-    if (kind == Kind::Cold) drive(false, false);  // a chip reset drops them in hardware
+    if (kind == Kind::Cold) {  // a chip reset drops them in hardware
+      drive(false, false);
+      spares = 0;
+    }
     warm::Record r;
     const bool   have = warm::load(mem, &r);
-    last = warm::decide(have ? &r : nullptr, kind, warm::Latches{i2c_ok, ac, k1, others});
+    last = warm::decide(have ? &r : nullptr, kind, warm::Latches{i2c_ok, ac, k1, spares});
     drive(ac && last.start.hold_uv, k1 && last.start.hold_valve);
+    spares &= last.hold_spares;
     warm::save(mem, last.record);
     ms = 0;
     fw = std::make_unique<Firmware>(nvs, mode, uv_set, valve_set);
+    for (config::Spare s : kSpareRelays) fw->cfg.setSpareEnabled(s, true);
     storage::LoadReport rep{};
     fw->ctl.begin(kind == Kind::Cold      ? BootReason::PowerOn
                   : kind == Kind::Planned ? BootReason::Software
@@ -118,6 +132,12 @@ struct Device {
   void io() {
     const auto o = fw->ctl.outputs();
     drive(o.uv_power, o.valve_relay);
+    spares = fw->ctl.drive().spares;
+  }
+  void set_spares() {
+    for (config::Spare s : kSpareRelays) {
+      fw->ctl.spareCommand(s, (want_spares & spare::relay_bit(s)) != 0);
+    }
   }
   void step() {
     ms += 40;
@@ -148,7 +168,9 @@ struct Device {
     } else {
       fw->ctl.valveCommand(ValveCmd::OpenRequest, now());
     }
+    set_spares();
     run_s(600);
+    TEST_ASSERT_EQUAL_HEX8(want_spares, spares);
     TEST_ASSERT_TRUE(ac);
     TEST_ASSERT_TRUE(k1);
     uv_drops = valve_drops = 0;
@@ -162,6 +184,7 @@ struct Device {
   void expect_all_off(Reason why) {
     TEST_ASSERT_FALSE(ac);
     TEST_ASSERT_FALSE(k1);
+    TEST_ASSERT_EQUAL_HEX8(0, spares);
     expect(UvDid::Off, ValveDid::Closed, why);
   }
 };
@@ -186,7 +209,7 @@ warm::Record on_record(ValveReset v = ValveReset::Hold) {
   r.carry.opened_s       = 5001;
   return r;
 }
-constexpr warm::Latches kBothOn{true, true, true, false};
+constexpr warm::Latches kBothOn{true, true, true, 0};
 constexpr ControlMode   kModes[] = {ControlMode::Manual, ControlMode::Auto};
 constexpr Kind          kWarm[]  = {Kind::Planned, Kind::Crash};
 
@@ -212,6 +235,7 @@ void test_record_round_trip() {
   a.crash_age_s[0]    = 12;
   a.carry.close_unsure = true;
   a.carry.open_hold_s  = 600;
+  a.spares             = 0x0A;
   warm::save(mem, a);
   TEST_ASSERT_TRUE(warm::load(mem, &r));
   TEST_ASSERT_EQUAL(UvReset::Off, r.uv_reset);
@@ -231,6 +255,11 @@ void test_record_round_trip() {
   TEST_ASSERT_EQUAL_UINT32(5000, r.carry.powered_s);
   TEST_ASSERT_EQUAL_UINT32(5001, r.carry.opened_s);
   TEST_ASSERT_EQUAL_UINT16(600, r.carry.open_hold_s);
+  TEST_ASSERT_EQUAL_HEX8(0x0A, r.spares);
+  a.spares = 0xFF;  // K1 and the input pins can't get in
+  warm::save(mem, a);
+  TEST_ASSERT_TRUE(warm::load(mem, &r));
+  TEST_ASSERT_EQUAL_HEX8(spare::kRelayBits, r.spares);
 }
 
 // A reset part-way through any write leaves the record before it or the new one, never neither.
@@ -268,11 +297,17 @@ void test_any_flipped_bit_or_version_invalidates() {
     warm::Record r;
     TEST_ASSERT_FALSE(warm::load(mem, &r));
   }
-  // Another version with a good checksum, as an OTA could leave.
-  const uint32_t crc = (good[4] = 2, storage::crc32(good, warm::kSlotLen - 4));
-  for (int i = 0; i < 4; ++i) good[warm::kSlotLen - 4 + i] = static_cast<uint8_t>(crc >> (8 * i));
-  warm::Record r;
-  TEST_ASSERT_FALSE(warm::load(good, &r));
+  // Another version with a good checksum, as an OTA could leave: FW-23's was 1. Or a K bit that
+  // isn't a spare's.
+  for (auto [at, v] : {std::pair<size_t, uint8_t>{4, 1}, {4, 3}, {42, 0x01}, {42, 0x10}}) {
+    uint8_t mem[warm::kMemLen];
+    std::memcpy(mem, good, sizeof mem);
+    mem[at]            = v;
+    const uint32_t crc = storage::crc32(mem, warm::kSlotLen - 4);
+    for (int i = 0; i < 4; ++i) mem[warm::kSlotLen - 4 + i] = static_cast<uint8_t>(crc >> (8 * i));
+    warm::Record r;
+    TEST_ASSERT_FALSE(warm::load(mem, &r));
+  }
 }
 
 // --- the decision ---------------------------------------------------------------------------
@@ -292,10 +327,10 @@ void test_decide_holds_only_with_everything_right() {
       {nullptr, Kind::Planned, kBothOn, Reason::NoRecord},
       {nullptr, Kind::Crash, kBothOn, Reason::NoRecord},
       {&force, Kind::Crash, kBothOn, Reason::NotValidated},
-      {&r, Kind::Planned, {false, true, true, false}, Reason::Mismatch},   // no answer
-      {&r, Kind::Planned, {true, false, true, false}, Reason::Mismatch},   // UV off
-      {&r, Kind::Planned, {true, true, false, false}, Reason::Mismatch},   // valve off
-      {&r, Kind::Planned, {true, true, true, true}, Reason::Mismatch},     // K2-K4 on
+      {&r, Kind::Planned, {false, true, true, 0}, Reason::Mismatch},   // no answer
+      {&r, Kind::Planned, {true, false, true, 0}, Reason::Mismatch},   // UV off
+      {&r, Kind::Planned, {true, true, false, 0}, Reason::Mismatch},   // valve off
+      {&r, Kind::Planned, {true, true, true, 0x08}, Reason::Mismatch},     // K4 on
   };
   for (const Case& c : cases) {
     b = warm::decide(c.r, c.k, c.l);
@@ -319,7 +354,7 @@ void test_decide_invariants() {
       r.latches              = bits & 16 ? 1 : 0;
       r.carry.valve_mode     = bits & 32 ? ValveMode::Closed : ValveMode::OpenRequest;
       const warm::Latches l{true, (bits & 64) ? r.carry.uv_power : !r.carry.uv_power,
-                            r.carry.valve_relay, false};
+                            r.carry.valve_relay, 0};
       const warm::Boot b = warm::decide(&r, bits & 128 ? Kind::Crash : Kind::Planned, l);
       if (b.start.hold_uv) {
         TEST_ASSERT_TRUE(l.uv_on && r.carry.uv_power && r.uv_reset == UvReset::Hold);
@@ -764,6 +799,170 @@ void test_reopening_cancelled_reports_closed() {
   d.expect(UvDid::Held, ValveDid::Closed, Reason::None);
 }
 
+// --- spare relays (FR-A9, FW-26) -----------------------------------------------------------------
+
+// decide() over every record and latch state of K2-K4, with each setting and UV state: a match
+// holds them as they were, anything else turns every relay off.
+void test_decide_spares_table() {
+  for (uint8_t saved : kSpareSets) {
+    for (uint8_t found : kSpareSets) {
+      for (int bits = 0; bits < 16; ++bits) {
+        warm::Record r      = on_record();
+        r.spares            = saved;
+        r.uv_reset          = bits & 1 ? UvReset::Hold : UvReset::Off;
+        r.carry.uv_power    = bits & 2;
+        r.carry.valve_relay = (bits & 2) && (bits & 4);
+        r.latches           = bits & 8 ? 1 : 0;
+        for (Kind k : kWarm) {
+          const auto b = warm::decide(
+              &r, k, warm::Latches{true, r.carry.uv_power, r.carry.valve_relay, found});
+          TEST_ASSERT_EQUAL_HEX8(saved == found ? saved : 0, b.hold_spares);
+          TEST_ASSERT_EQUAL_HEX8(b.hold_spares, b.record.spares);
+          TEST_ASSERT_EQUAL(b.start.hold_uv || b.hold_spares != 0, b.held());
+          if (saved != found) {
+            TEST_ASSERT_FALSE(b.start.hold_uv || b.start.hold_valve || b.start.resume);
+            TEST_ASSERT_EQUAL(Reason::Mismatch, b.reason);
+          } else {
+            // A spare changes nothing about UV or the valve.
+            warm::Record z = r;
+            z.spares       = 0;
+            const auto n   = warm::decide(
+                &z, k, warm::Latches{true, r.carry.uv_power, r.carry.valve_relay, 0});
+            TEST_ASSERT_EQUAL(n.start.hold_uv, b.start.hold_uv);
+            TEST_ASSERT_EQUAL(n.start.hold_valve, b.start.hold_valve);
+            TEST_ASSERT_EQUAL(n.start.resume, b.start.resume);
+            TEST_ASSERT_EQUAL(n.reason, b.reason);
+          }
+        }
+        // Every other way to lose the relays loses these too.
+        const warm::Latches l{true, r.carry.uv_power, r.carry.valve_relay, saved};
+        warm::Latches       dead = l;
+        dead.ok                  = false;
+        warm::Record force = r, loop = r;
+        force.force_off     = true;
+        loop.crash_age_s[0] = loop.crash_age_s[1] = 1;
+        for (const auto& b :
+             {warm::decide(&r, Kind::Cold, l), warm::decide(nullptr, Kind::Planned, l),
+              warm::decide(&r, Kind::Planned, dead), warm::decide(&force, Kind::Crash, l),
+              warm::decide(&loop, Kind::Crash, l)}) {
+          TEST_ASSERT_FALSE(b.held());
+          TEST_ASSERT_EQUAL_HEX8(0, b.record.spares);
+        }
+      }
+    }
+  }
+}
+
+// Options A, B and C on the whole model, with each spare on and off.
+void test_spares_hold_through_every_option() {
+  struct { UvReset u; ValveReset v; } const options[] = {{UvReset::Off, ValveReset::Close},
+                                                         {UvReset::Hold, ValveReset::Reopen},
+                                                         {UvReset::Hold, ValveReset::Hold}};
+  for (uint8_t sp : kSpareSets) {
+    for (const auto& o : options) {
+      for (Kind k : kWarm) {
+        Device d(ControlMode::Manual, o.u, o.v, sp);
+        d.open();
+        d.boot(k);
+        TEST_ASSERT_EQUAL_HEX8(sp, d.spares);
+        TEST_ASSERT_EQUAL(o.u == UvReset::Hold, d.ac);
+        TEST_ASSERT_EQUAL(o.v == ValveReset::Hold, d.k1);
+        d.boot(k);  // again, before the first tick
+        for (int i = 0; i < 60 * 25; ++i) {
+          d.step();
+          TEST_ASSERT_EQUAL_HEX8(sp, d.spares);
+        }
+        TEST_ASSERT_EQUAL(o.u == UvReset::Hold, d.ac);
+        TEST_ASSERT_EQUAL(o.u == UvReset::Hold, d.k1);
+      }
+    }
+  }
+}
+
+// With UV and the valve off, a spare alone is held, and validated like the rest.
+void test_spares_alone() {
+  for (uint8_t sp : kSpareSets) {
+    if (sp == 0) continue;
+    Device d(ControlMode::Manual, UvReset::Hold, ValveReset::Reopen, sp);
+    d.run_s(1);
+    d.set_spares();
+    d.run_s(2);
+    d.boot(Kind::Planned);
+    TEST_ASSERT_TRUE(d.last.held());
+    TEST_ASSERT_EQUAL_HEX8(sp, d.spares);
+    d.run_s(5);
+    TEST_ASSERT_EQUAL_HEX8(sp, d.spares);
+    TEST_ASSERT_FALSE(d.ac || d.k1);
+    d.dead_inputs = true;
+    d.boot(Kind::Planned);
+    d.run_s(9);
+    TEST_ASSERT_EQUAL_HEX8(sp, d.spares);
+    d.run_s(2);
+    d.expect_all_off(Reason::NotValidated);
+    d.dead_inputs = false;
+    d.run_s(5);
+    TEST_ASSERT_EQUAL_HEX8(0, d.spares);  // until commanded
+  }
+}
+
+// Each way the relays go off, on the whole model, with each spare on and off.
+void test_spares_go_off_with_the_rest() {
+  for (uint8_t sp : kSpareSets) {
+    auto fresh = [&] {
+      auto d = std::make_unique<Device>(ControlMode::Manual, UvReset::Hold, ValveReset::Hold, sp);
+      d->open();
+      return d;
+    };
+    auto d = fresh();
+    d->boot(Kind::Cold);
+    d->expect_all_off(Reason::ColdBoot);
+
+    d = fresh();
+    std::memset(d->mem, 0x5A, sizeof d->mem);
+    d->boot(Kind::Planned);
+    d->expect_all_off(Reason::NoRecord);
+
+    for (config::Spare s : kSpareRelays) {  // one spare moved by something else
+      d = fresh();
+      d->spares ^= spare::relay_bit(s);
+      d->boot(Kind::Crash);
+      d->expect_all_off(Reason::Mismatch);
+    }
+
+    d              = fresh();
+    d->dead_inputs = true;
+    d->boot(Kind::Crash);
+    d->run_s(11);
+    d->expect_all_off(Reason::NotValidated);
+
+    d = fresh();
+    for (int i = 0; i < 2; ++i) {
+      d->boot(Kind::Crash);
+      TEST_ASSERT_EQUAL_HEX8(sp, d->spares);
+      d->run_s(5);
+    }
+    d->boot(Kind::Crash);
+    d->expect_all_off(Reason::CrashLoop);
+    d->run_s(60);
+    TEST_ASSERT_EQUAL_HEX8(0, d->spares);
+  }
+}
+
+// A safety latch closes the valve and leaves a spare alone.
+void test_latch_leaves_spares() {
+  Device d(ControlMode::Manual, UvReset::Hold, ValveReset::Hold, 0x0A);
+  d.open();
+  d.plant.valve_wire_ok = false;
+  d.run_s(30);
+  TEST_ASSERT_TRUE(d.snap().any_latch);
+  TEST_ASSERT_EQUAL_HEX8(0x0A, d.spares);
+  d.boot(Kind::Crash);
+  d.run_s(5);
+  TEST_ASSERT_FALSE(d.k1);
+  TEST_ASSERT_TRUE(d.ac);
+  TEST_ASSERT_EQUAL_HEX8(0x0A, d.spares);
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_record_round_trip);
@@ -793,5 +992,10 @@ int main(int, char**) {
   RUN_TEST(test_early_close_by_reset_warns);
   RUN_TEST(test_reset_again_before_first_tick);
   RUN_TEST(test_reopening_cancelled_reports_closed);
+  RUN_TEST(test_decide_spares_table);
+  RUN_TEST(test_spares_hold_through_every_option);
+  RUN_TEST(test_spares_alone);
+  RUN_TEST(test_spares_go_off_with_the_rest);
+  RUN_TEST(test_latch_leaves_spares);
   return UNITY_END();
 }

@@ -19,6 +19,8 @@
 //   modesRevision() moves. Commands are rare, so it's written through.
 // - **Alerts at boot:** `unexpected_reset` for a watchdog, panic or brownout reset (FR-A4),
 //   and `config_reset` when the config store reports one (FR-C2).
+// - **Spare relays and inputs** (FR-A9, FR-DI4) are in logic/spare_io. Nothing about them reaches
+//   the interlock; they share its boot rules: nothing turns on before validation.
 // - **No method here clears a latch except panelClear()**, which the ui task calls after
 //   its confirm guard (FR-UI3). Commands pass straight to the interlock, which refuses.
 
@@ -32,6 +34,7 @@
 #include "logic/alerts.h"
 #include "logic/interlock.h"
 #include "logic/lamp.h"
+#include "logic/spare_io.h"
 #include "logic/warm_reset.h"
 #include "storage/nvs_store.h"
 
@@ -53,6 +56,12 @@ const char* wire(BootReason r);  // contract §3.1 `device.boot_reason`
 struct DiFrame {
   uint8_t levels;  // debounced, energized = 1
   uint8_t valid;   // settled inputs
+};
+
+// Everything the `io` task drives. The spares can't name K1 or the AC relay (logic/spare_io.h).
+struct Drive {
+  interlock::Outputs safety{false, false};
+  uint8_t            spares = 0;  // spare::kRelayBits
 };
 
 // FR-A8, contract §3.1 `reset`: the two settings, and what the last boot did.
@@ -84,6 +93,8 @@ struct Snapshot {
   BootReason            boot_reason;
   ResetView             reset;
   config::FeatureMode   features[config::kFeatureCount];  // FR-C8
+  bool                  spare_enabled[config::kSpareCount];  // FR-A9, FR-DI4
+  uint8_t               spare_relays;  // K2-K4 that are on, as spare::kRelayBits
   int32_t               restart_s;    // until a requested restart; -1 for none
   uint8_t               di_levels;
   uint8_t               di_valid;
@@ -104,10 +115,13 @@ class Controller {
   void tick(const DiFrame& di, Now now);
 
   interlock::Outputs outputs() const;
+  // The same with K2-K4.
+  Drive              drive() const { return Drive{outputs(), spareRelays()}; }
 
   // --- commands (contract §4.1, §4.2, §4.4). None clears a latch. ---
   interlock::CmdResult uvCommand(interlock::UvCmd cmd, Now now);
   interlock::CmdResult valveCommand(interlock::ValveCmd cmd, Now now);
+  interlock::CmdResult spareCommand(config::Spare relay, bool on);  // §4.2a
   bool                 lampReplaced(Now now);
   alerts::AckResult    ack(alerts::AlertId id, alerts::AckSource src, Now now);
   size_t               ackAllInfo(alerts::AckSource src, Now now);
@@ -120,6 +134,8 @@ class Controller {
   // FR-C8, the same rule (contract §4.0a, §5.1). The alerts follow at once.
   void                 setFeature(config::Feature f, config::FeatureMode m, Now now);
   bool                 setAlertNotify(alerts::AlertId id, config::AlertNotify n, Now now);
+  // FR-A9, FR-DI4, the same rule. Disabling a relay that's on turns it off.
+  void                 setSpareEnabled(config::Spare s, bool on);
   // FR-PW4: the power module's mains-loss decision (FW-15). features::mains_loss_hold() lets it
   // reach the interlock only with `mains` at `on`.
   void                 requestMainsLoss(bool lost) { mains_loss_request_ = lost; }
@@ -162,6 +178,7 @@ class Controller {
   void              persistModes();
   interlock::PersistedModes loadModes();
   void              followReopen();
+  uint8_t           spareRelays() const;
 
   config::Config&        cfg_;
   storage::Backend&      be_;
@@ -169,10 +186,12 @@ class Controller {
   storage::LatchStore    latches_;
   interlock::Interlock   ilk_;
   lamp::Lamp             lamp_;
+  spare::Relays          spares_;
 
   BootReason boot_reason_  = BootReason::PowerOn;
   bool       started_      = false;
   bool       restart_wanted_ = false;
+  uint8_t    held_spares_  = 0;      // at boot
   bool       holding_      = false;  // a relay is held and the interlock hasn't run yet
   warm::UvDid    uv_did_     = warm::UvDid::Off;
   warm::ValveDid valve_did_  = warm::ValveDid::Closed;

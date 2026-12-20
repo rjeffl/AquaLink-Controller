@@ -14,6 +14,7 @@
 #include <cstdlib>
 
 #include "log/log.h"
+#include "logic/spare_io.h"
 
 #ifndef AQUALINK_SIM
 #define AQUALINK_SIM 0
@@ -46,6 +47,9 @@ warm::Kind kind(esp_reset_reason_t r) {
   }
 }
 
+// The relay expander's bits that this boot holds.
+uint8_t held_dc() { return spare::dc_mask(g_boot.start.hold_valve, g_boot.hold_spares); }
+
 // abort(), not esp_restart(): that runs shutdown handlers, which a hung boot could block.
 void on_backstop(void*) {
   warm::Record r;
@@ -67,8 +71,9 @@ const warm::Boot& relays_first(esp_reset_reason_t reason) {
   } else {
     const RelayLatches on = board_latches_early();
     g_boot = warm::decide(have ? &rec : nullptr, k,
-                          warm::Latches{on.ok, on.ac, (on.dc & 0x01) != 0, (on.dc & ~0x01) != 0});
-    board_relays_write_early(g_boot.start.hold_valve, g_boot.start.hold_uv);
+                          warm::Latches{on.ok, on.ac, (on.dc & spare::kValveBit) != 0,
+                                        static_cast<uint8_t>(on.dc & spare::kRelayBits)});
+    board_relays_write_early(held_dc(), g_boot.start.hold_uv);
   }
   warm::save(g_mem, g_boot.record);
 
@@ -87,15 +92,14 @@ const warm::Boot& relays_first(esp_reset_reason_t reason) {
 }
 
 void board_start() {
-  const bool hold_dc = g_boot.start.hold_valve, hold_ac = g_boot.start.hold_uv;
-  board_begin(hold_dc, hold_ac);
-  if (!hold_ac) {
-    board_ac_begin();
-    return;
-  }
-  const bool         ac_ok = board_ac_begin(true);
-  const RelayLatches on    = board_read_latches();
-  if (ac_ok && on.ok && on.ac && on.dc == (hold_dc ? 0x01 : 0x00)) return;
+  const uint8_t hold_dc = held_dc();
+  const bool    hold_ac = g_boot.start.hold_uv;
+  board_begin(hold_dc != 0, hold_ac);
+  const bool ac_ok = board_ac_begin(hold_ac);
+  if (!g_boot.held()) return;
+  // Every relay, held or not: one that should have gone off and didn't counts too.
+  const RelayLatches on = board_read_latches();
+  if (ac_ok && on.ok && on.ac == hold_ac && on.dc == hold_dc) return;
 
   warm::drop(&g_boot, warm::Reason::Mismatch);
   warm::save(g_mem, g_boot.record);

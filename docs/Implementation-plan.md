@@ -633,7 +633,7 @@ the production enclosure, so USB does that job. The ID isn't reused.
   - The panel has a page for each feature, after "Reset": C twice steps its setting. Log-only
     per alert is console only.
 
-#### [ ] FW-26 Spare relays and inputs
+#### [x] FW-26 Spare relays and inputs
 
 - **Depends on:** FW-25 (its contract revision covers these topics too), FW-23
 - **Covers:** FR-A9, FR-DI4, D36, FR-A7, FR-A8
@@ -652,6 +652,18 @@ the production enclosure, so USB does that job. The ID isn't reused.
 - **Done when:** native tests cover every command against K1 and the AC relay, a disabled relay
   refusing a command, disabling one that's on, K1 never changing with a spare's write, and the
   warm-reset table again with each spare on and off. BN-09 repeats the hardware half of BN-08.
+- **Result** (2026-12-20): done on the host; not yet run on hardware. For later tasks:
+  - **The first update to this build turns every relay off**, because the saved record has a new
+    version. Rolling back does the same.
+  - A valid record holds a spare even when `uv_reset` is `off`. So with K4 as the Viqua contact,
+    a reset that turns UV off leaves K4 at ready, and `uv_sense_fault` latches unless HA drops K4
+    within `uv_sense_settle_s`. HA-09 has to do that after such a reset too, if it uses option A.
+  - `bn08.py prep` relied on the made-up DI 2. Its header says what now has to drive it. `listen`
+    and `hold` work with K4 left on.
+  - The enables are `spare <name> enable|disable confirm` on the console, and a panel page each
+    after the features. The relays themselves switch only over MQTT.
+  - Discovery is 26.5 KB with every feature and spare on, and 31.7 KB of the 32 KB buffer with the
+    longest device ID. The next task that adds entities has to raise `kDiscoveryMaxBytes`.
 
 ### Bench
 

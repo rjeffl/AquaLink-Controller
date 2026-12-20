@@ -13,16 +13,21 @@ Action Panel::press(Button b, uint32_t now_ms, bool shutdown_held, bool any_latc
   const bool   was_armed = guard_.armed() != Action::None;
   const Action page_c    = page_ == Page::Reset     ? Action::NextReset
                            : page_ == Page::Feature ? Action::NextFeature
+                           : page_ == Page::Spare   ? Action::NextSpare
                                                     : Action::None;
   const Action a         = guard_.press(b, now_ms, shutdown_held, any_latch, page_c);
   // A pages only when it isn't cancelling an armed action.
   if (b == Button::A && !was_armed) {
-    const size_t next = static_cast<size_t>(feature_) + 1;
+    const size_t next  = static_cast<size_t>(feature_) + 1;
+    const size_t nexts = static_cast<size_t>(spare_) + 1;
     if (page_ == Page::Feature && next < config::kFeatureCount) {
       feature_ = static_cast<config::Feature>(next);
+    } else if (page_ == Page::Spare && nexts < config::kSpareCount) {
+      spare_ = static_cast<config::Spare>(nexts);
     } else {
       page_    = static_cast<Page>((static_cast<uint8_t>(page_) + 1) % kPageCount);
       feature_ = config::Feature::Pressure;
+      spare_   = config::Spare::Relay2;
     }
   }
   return a;
@@ -38,7 +43,8 @@ Beep Panel::poll(uint32_t now_ms, const PanelInputs& in) {
   // A setting armed on the page it replaces is dropped: C there must mean clear.
   if (fault && (!fault_ || new_alert)) {
     page_ = Page::Alerts;
-    if (guard_.armed() == Action::NextReset || guard_.armed() == Action::NextFeature) {
+    if (guard_.armed() == Action::NextReset || guard_.armed() == Action::NextFeature ||
+        guard_.armed() == Action::NextSpare) {
       guard_.cancel();
     }
   }

@@ -7,8 +7,8 @@ FW-07 and later comms tasks, HA-01 and later HA tasks
 **Status:** Accepted, revision 11 (2026-12-20). Later changes are numbered revisions with a
 note here.
 
-> **Revision 11.** From PRD v0.25. The first four parts are FW-25; the spare I/O is FW-26 and
-> isn't in firmware yet.
+> **Revision 11.** From PRD v0.25. The first four parts are FW-25; the spare I/O is FW-26. All are in
+> firmware.
 > - **Feature settings** (FR-C8, §4.0a): `pressure`, `pump`, `mains`, `droplet` and
 >   `temperature`, each `off`, `observe` or `on`. Local settings, reported in
 >   `state/health.features`. Discovery offers a feature's entities only while it isn't `off`
@@ -628,9 +628,9 @@ Bare strings `on` and `off`, for the spare relays K2–K4 (FR-A9).
   that's on turns it off.
 - `on` and `off` are `accepted`, or `ignored` if already in force. There's no timer and no
   interlock, and the control mode doesn't matter.
-- The state holds while MQTT or Wi-Fi is down. Through a reset it follows FR-A8; after a power
-  loss every spare is off until commanded.
-- Until FW-26 these topics are `rejected` with `unknown_value` (§4.7).
+- The state holds while MQTT or Wi-Fi is down. A warm reset with a valid record keeps it, whatever
+  `uv_reset` and `valve_reset` say; anything that makes FR-A8 turn every relay off, and a power
+  loss, leaves every spare off until commanded.
 
 ### 4.3 `cmd/away` — 1A, retained
 

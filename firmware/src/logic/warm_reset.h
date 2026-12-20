@@ -16,8 +16,10 @@
 //   off too, so nothing comes back until a command or a panel enable. Planned restarts don't
 //   count.
 // - **A boot that never validated** (kValidateS, or the backstop timer): `not_validated`.
-// - **The latches don't match the record**, can't be read, or K2-K4 are on: `mismatch`.
+// - **The latches don't match the record**, K2-K4 included, or can't be read: `mismatch`.
 // - **A safety latch**: the valve closes; UV may hold, since a latch never turns UV off.
+// The spare relays K2-K4 (FR-A9, FW-26) have no setting: a record that passes all that holds them
+// as they were, whatever happens to UV and the valve, and every case above turns them off.
 // The Viqua's contact stays in series with the valve whatever this code does (R-LEGACY-1).
 
 #pragma once
@@ -49,6 +51,7 @@ struct Record {
   uint8_t            latches     = 0;      // interlock::Interlock::latchMask()
   bool               force_off   = false;  // this boot didn't validate in time
   uint32_t           crash_age_s[kPriorCrashes] = {kNoCrash, kNoCrash};  // newest first
+  uint8_t            spares      = 0;      // K2-K4 that are on, as spare::kRelayBits
   interlock::Carry   carry;
 };
 
@@ -65,15 +68,16 @@ struct Latches {
   bool ok       = false;  // both expanders answered
   bool uv_on    = false;
   bool valve_on = false;
-  bool other_on = false;  // K2-K4
+  uint8_t spares = 0;     // K2-K4, as spare::kRelayBits
 };
 
 struct Boot {
   interlock::Start start;
+  uint8_t          hold_spares = 0;  // K2-K4 that are on and stay on. Not the interlock's business
   Reason           reason = Reason::ColdBoot;
   Record           record;  // to save at once, so a second reset before the first tick is right
 
-  bool held() const { return start.hold_uv; }
+  bool held() const { return start.hold_uv || hold_spares != 0; }
 };
 
 // `rec` is nullptr without a valid one.

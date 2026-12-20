@@ -54,7 +54,8 @@ Controller::Controller(config::Config& cfg, storage::Backend& backend,
       alerts_(alerts),
       latches_(backend),
       ilk_(cfg, latches_, alerts),
-      lamp_(cfg, backend, alerts) {}
+      lamp_(cfg, backend, alerts),
+      spares_(cfg) {}
 
 interlock::PersistedModes Controller::loadModes() {
   interlock::PersistedModes m;
@@ -108,9 +109,11 @@ void Controller::begin(BootReason reason, const storage::LoadReport& cfg_report,
   if (stored.uv != in_force.uv || stored.valve != in_force.valve) persistModes();
 
   const interlock::Outputs held = ilk_.outputs();
-  holding_   = held.uv_power;
-  uv_did_    = held.uv_power ? warm::UvDid::Held : warm::UvDid::Off;
-  reset_why_ = boot.reason;
+  spares_.begin(boot.hold_spares);
+  held_spares_ = spares_.on();
+  holding_     = held.uv_power || held_spares_ != 0;
+  uv_did_      = held.uv_power ? warm::UvDid::Held : warm::UvDid::Off;
+  reset_why_   = boot.reason;
   const bool keep_valve = boot.start.hold_valve || boot.start.resume;
   if (held.valve_relay) {
     valve_did_ = warm::ValveDid::Held;
@@ -164,13 +167,17 @@ interlock::Inputs Controller::mapInputs(const DiFrame& di) const {
 void Controller::tick(const DiFrame& di, Now now) {
   di_ = di;
   features::apply(cfg_, alerts_, now);
+  spares_.enforce();
   if (!started_) {
     if ((di.valid & kDiInterlock) != kDiInterlock) {
       if (holding_ && now.mono_s >= warm::kValidateS) {
         LOG_E(kTag, "not validated in %u s valid=0x%02x", static_cast<unsigned>(warm::kValidateS),
               di.valid);
-        ilk_.dropHeld(now);
-        lamp_.tick(false, now);
+        if (uv_did_ == warm::UvDid::Held) {
+          ilk_.dropHeld(now);
+          lamp_.tick(false, now);
+        }
+        spares_.allOff();
         holding_   = false;
         uv_did_    = warm::UvDid::Off;
         valve_did_ = warm::ValveDid::Closed;
@@ -193,8 +200,14 @@ interlock::Outputs Controller::outputs() const {
   const interlock::Outputs o = ilk_.outputs();
   if (started_) return o;
   // Before the first evaluation nothing turns on: a held relay may only stay on or go off.
-  return interlock::Outputs{holding_ && o.uv_power,
+  return interlock::Outputs{holding_ && uv_did_ == warm::UvDid::Held && o.uv_power,
                             holding_ && valve_did_ == warm::ValveDid::Held && o.valve_relay};
+}
+
+// The same rule for K2-K4: until the first evaluation, only those held.
+uint8_t Controller::spareRelays() const {
+  if (started_) return spares_.on();
+  return holding_ ? spares_.on() & held_spares_ : 0;
 }
 
 // `reopening` ends when the valve opens, or when something cancels the request.
@@ -214,7 +227,8 @@ warm::Record Controller::warmRecord(Now now) const {
   r.latches     = ilk_.latchMask();
   for (size_t i = 0; i < warm::kPriorCrashes; ++i) r.crash_age_s[i] = crash_age_s_[i];
   warm::age(r.crash_age_s, now.mono_s);
-  r.carry = ilk_.carry(now);
+  r.spares = spareRelays();
+  r.carry  = ilk_.carry(now);
   return r;
 }
 
@@ -224,6 +238,17 @@ interlock::CmdResult Controller::uvCommand(interlock::UvCmd cmd, Now now) {
 
 interlock::CmdResult Controller::valveCommand(interlock::ValveCmd cmd, Now now) {
   return ilk_.valveCommand(cmd, now);
+}
+
+interlock::CmdResult Controller::spareCommand(config::Spare relay, bool on) {
+  return spares_.command(relay, on);
+}
+
+void Controller::setSpareEnabled(config::Spare s, bool on) {
+  if (cfg_.spareEnabled(s) == on) return;
+  cfg_.setSpareEnabled(s, on);
+  spares_.enforce();
+  LOG_I(kTag, "spare %s=%s", config::wire(s), on ? "enabled" : "disabled");
 }
 
 bool Controller::lampReplaced(Now now) { return lamp_.replaced(now); }
@@ -320,6 +345,10 @@ Snapshot Controller::snapshot(Now now) const {
   for (size_t i = 0; i < config::kFeatureCount; ++i) {
     s.features[i] = cfg_.feature(static_cast<config::Feature>(i));
   }
+  for (size_t i = 0; i < config::kSpareCount; ++i) {
+    s.spare_enabled[i] = cfg_.spareEnabled(static_cast<config::Spare>(i));
+  }
+  s.spare_relays  = spareRelays();
   s.restart_s     = restart_wanted_ ? static_cast<int32_t>(ilk_.openHoldLeft(now)) : -1;
   s.di_levels     = di_.levels;
   s.di_valid      = di_.valid;

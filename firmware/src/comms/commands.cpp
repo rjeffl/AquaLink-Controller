@@ -60,6 +60,31 @@ Inbound valve(const uint8_t* p, size_t len) {
   return reject("malformed");
 }
 
+// §4.2a. The topic names the relay, and only these three exist: no payload reaches K1 or the
+// AC relay (FR-A9).
+bool spare_topic(const char* rel_topic, config::Spare* out) {
+  static constexpr struct {
+    const char*   topic;
+    config::Spare relay;
+  } kTopics[] = {{"cmd/relay2", config::Spare::Relay2},
+                 {"cmd/relay3", config::Spare::Relay3},
+                 {"cmd/relay4", config::Spare::Relay4}};
+  for (const auto& t : kTopics) {
+    if (std::strcmp(rel_topic, t.topic) != 0) continue;
+    *out = t.relay;
+    return true;
+  }
+  return false;
+}
+
+Inbound spare_relay(config::Spare relay, const uint8_t* p, size_t len) {
+  const bool on = bare_is(p, len, "on");
+  if (!on && !bare_is(p, len, "off")) return reject("malformed");
+  Inbound r = with(Action::SpareRelay, on ? 1 : 0);
+  r.spare   = relay;
+  return r;
+}
+
 Inbound away(const uint8_t* p, size_t len) {
   JsonDocument doc;
   if (!parse_object(p, len, doc)) return reject("malformed");
@@ -141,7 +166,9 @@ Inbound validate(const char* rel_topic, const uint8_t* payload, size_t len, Conf
   if (std::strcmp(rel_topic, "cmd/away") == 0) return away(payload, len);
   if (std::strcmp(rel_topic, "cmd/service") == 0) return service(payload, len);
   if (config && set != nullptr) return config_values(payload, len, set);
-  // cmd/hydrant (2), the spare relays (FW-26) and anything unlisted.
+  config::Spare relay;
+  if (spare_topic(rel_topic, &relay)) return spare_relay(relay, payload, len);
+  // cmd/hydrant (2) and anything unlisted.
   return reject("unknown_value");
 }
 

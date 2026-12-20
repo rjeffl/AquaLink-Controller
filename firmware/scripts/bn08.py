@@ -9,6 +9,12 @@
                       the valve still open, so a meter's min reading keeps.
   bn08.py powercycle  waits for a person to cycle the power, then checks the relays are off.
 
+Since FW-26 the bench build no longer makes up DI 2, so something has to drive it as the Viqua
+would: K4, switched from HA, or a person at the switch. `listen` and `hold` keep UV on, so it can
+stay at ready. In `prep` it must follow UV: within 5 s of each reset that turns UV off, or
+uv_sense_fault latches and the script stops. A reset that loses the record or the power drops K4
+by itself.
+
 Switch at ready, fuse in, nothing on the AC relay's L out, no valve. Results are appended to
 --out as CSV. State (crash times, slots) is kept beside it, so phases can run apart.
 """

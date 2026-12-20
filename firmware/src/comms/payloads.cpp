@@ -134,6 +134,25 @@ size_t build_pump(const controller::Snapshot& s, char* out, size_t cap, bool com
   return emit(doc, out, cap);
 }
 
+size_t build_spare(const controller::Snapshot& s, char* out, size_t cap, bool compare) {
+  JsonDocument doc;
+  if (!compare) stamp(doc, s.mono_s, s.unix_s);
+  JsonDocument names;
+  JsonArray    enabled = names.to<JsonArray>();
+  for (size_t i = 0; i < config::kSpareCount; ++i) {
+    const auto    sp    = static_cast<config::Spare>(i);
+    const bool    en    = s.spare_enabled[i];
+    const uint8_t relay = spare::relay_bit(sp);
+    const uint8_t input = spare::input_bit(sp);
+    const bool    known = en && (relay != 0 || (s.di_valid & input) != 0);
+    const bool    on    = relay != 0 ? (s.spare_relays & relay) != 0 : (s.di_levels & input) != 0;
+    set_or_null(doc[config::wire(sp)], known, on);
+    if (en) enabled.add(config::wire(sp));
+  }
+  doc["enabled"] = enabled;
+  return emit(doc, out, cap);
+}
+
 size_t build_diag_raw(const modbus::View& v, uint32_t mono_s, int64_t unix_s, char* out,
                       size_t cap) {
   JsonDocument doc;
