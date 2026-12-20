@@ -1,7 +1,7 @@
 # AquaLink — Implementation plan
 
 **Date:** 2026-12-06
-**Implements:** [PRD v0.7](./AquaLink-PRD.md)
+**Implements:** [PRD v0.25](./AquaLink-PRD.md)
 **Status:** Active. Tick each task's checkbox when it's done
 
 This plan breaks the PRD into tasks that each fit one working session. A session ends in
@@ -16,30 +16,37 @@ valves in series don't act on their own. Pressure, pump, and flow data are infor
 So the first goal is AquaLink driving the valve and the Viqua reliably, and everything else
 follows once that's stable.
 
+**All the firmware is built and soaked before cutover (2026-12-20, D34).** The old controllers
+have to come out to make room for the enclosure, so every connection through Phase 2 is made on
+the day of cutover. The firmware for those connections is therefore finished first, tested on the
+bench as one image (BN-09) and soaked as that image (BN-05). Phases 1A, 1B and 2 then activate
+features that are already installed, through the settings in FW-25. Valve and UV still go live
+first, alone, and prove stable before anything else is activated.
+
 **The existing system keeps running until AquaLink replaces each part.** Today two Z-Wave
 I/O devices and a Z-Wave switch, run from Indigo, do this job. They retire in stages:
 
 | Stage | AquaLink takes over | Retired |
 |---|---|---|
-| Phase 1A | Viqua AC power, valve relay, valve and UV sensing, latched faults, panel clear, pump on/off from the Hawkeye H800 on DI 4. P1 and P2 are rewired to the Waveshare, with pressure firmware off | Zen17, Z-Wave switch, Mimo2+ and its 5 V supply, and every Indigo script for this subsystem |
-| Phase 1B | P1, P2, low-pressure warning. Firmware and calibration only; no rewiring | — |
-| Phase 2 | Pump current, mains sense, Droplet analytics | Hawkeye H800, after cross-checking against the CT |
+| Phase 1A | Viqua AC power, valve relay, valve and UV sensing, latched faults, panel clear, pump on/off from the Hawkeye H800 on DI 4. P1, P2, the pump CT and mains sense are all wired, with their features in `observe` | Zen17, Z-Wave switch, Mimo2+ and its 5 V supply, and every Indigo script for this subsystem |
+| Phase 1B | P1, P2, low-pressure warning. Calibration and activation only; no rewiring | — |
+| Phase 2 | Pump current, mains sense, Droplet analytics. Thresholds and activation only | Hawkeye H800, after cross-checking against the CT |
 
 The Zen17 and the Mimo2+ come out together at Phase 1A, which frees the space for the new
 enclosure. **Between Phase 1A and 1B there's no low-pressure alert.** That's accepted: the
-pressure data only drives that alert today.
+pressure data only drives that alert today. Pressures do show in HA from cutover, uncalibrated.
 
 **What's on hand and where it is.**
 
-- Every component is in hand except the Dwyer CCT40-203 and a spare MIPAN, both on order.
+- Every component is in hand except the 1 A slow-blow fuses (on order) and the temperature
+  probes (not yet bought, FW-24).
 - The legacy pump current switch is a Hawkeye H800 wired to the Zen17. The Mimo2+ carries
   only the two pressure signals.
-- The panel schematic has been reviewed. The bench build is next.
-- **Once mounted, the StamPLC has no SD or USB access.** The StamPLC and AC module mount as
-  one unit on the enclosure back panel. IF-02 settled it: no SD card, OTA for updates (FW-19),
-  a TCP console on the LAN with a BLE fallback in place of the serial console, and logs and
-  captures in internal flash, read over WiFi. USB through a low-profile adapter is the last
-  resort.
+- The panel is built and running on the bench (BN-01, `docs/bench/README.md`).
+- **Once mounted, the StamPLC has no SD access, but USB stays reachable** in the production
+  enclosure (confirmed 2026-12-20). Updates go over the air (FW-19), the console is TCP on the
+  LAN, and logs and captures are in internal flash, read over WiFi. USB is the fallback for all
+  of them when WiFi is down (D35).
 - **Installed and staying in place:** both MIPAN transducers (sampled today by the Mimo2+),
   the U.S. Solid valve (2 years in service), the Viqua D4+, and the Droplet (running in HA).
 - **Pressure is verified on the bench with the spare MIPAN** (BN-06), including the loading
@@ -75,40 +82,46 @@ pressure data only drives that alert today.
 ## 3. Critical path
 
 ```
-Phase 1A — valve and UV (critical); removes Zen17, Z-Wave switch, Mimo2+
-  IF-01 ─► FW-01 ─┬─► FW-02, FW-03, FW-04, FW-21 (pure logic) ─┐
-                  ├─► FW-05 (board) ───────────────────────────┼─► FW-06 integration ─► FW-07, FW-08, FW-19,
-                  │                                            │                        FW-22 ─► FW-23 ─► BN-08
-                  └─► FW-10 (Modbus) ─┐                 │                          │
-  BN-01 bench build ─► BN-02, BN-03, BN-04 ─────────────┘                          │
-                      └──────────────┴─► BN-06 (spare MIPAN) ─────────────────┐    │
-  DP-01 as-is record, inrush, rollback ───────────────────────────────────────┤    │
-  HA-01 valve/UV dashboard and alerts ────────────────────────────────────────┤    │
-                                                         BN-05 soak ◄─────────┼────┘
-                                                              ▼               │
-                                               DP-02 cutover ◄────────────────┘
-                                                              ▼
-                                                         DP-03 stabilize
+Done: FW-01–08, 10, 11, 19, 21–23 · BN-01–04, 06–08 · HA-01, 04
 
-Phase 1B — pressure firmware on transducers wired at 1A
-  FW-09, FW-11, FW-12 ─► DP-04 pressure bring-up in place ─► HA-02
+Full build (before cutover)
+  FW-25 activation ─► FW-26 spare I/O ───────────────────────────────┐
+                  ├─► FW-09 ─► FW-12 ─┬─► FW-14 ─┐                   │
+                  ├─► FW-13 ──────────┼──────────┼─► FW-16 ─► FW-17 ─┐
+                  └─► FW-15 ──────────┼──────────┼───────────────────┤
+                                      └─► FW-24 ─┴───────────────────┤
+                                                                     ▼
+                          HA-02, HA-03, HA-08 ◄────── BN-09 full-build bench test
+                                   │                                 ▼
+                                   │                  HA-09 bench activity driver
+                                   │                                 ▼
+                                   │                  BN-05 release soak, one frozen image
+  DP-01 as-is record, rollback ────┴───────────────────────────────► ▼
+                                                      DP-02 cutover: all wiring, valve and UV on
 
-Phase 2 — pump, power, flow (observation)      Phase 3 — alerting from tuned analytics
+Activation (no new firmware planned)
+  DP-03 stabilize ─► DP-04 pressure on ─► DP-05 pump, mains, Droplet on ─► DP-06 commissioning
+  DP-08 temperature probes, whenever they're in hand after DP-04
+  Phase 3 — alerting from tuned analytics
 ```
 
-FW-10 and BN-06 sit on the Phase 1A path, because the installed transducers are rewired at
-DP-02 and should be proven on the bench first. The rest of the Phase 1B firmware (FW-09,
-FW-11, FW-12) can be written in parallel and must not delay Phase 1A.
+**Build order:** FW-25, FW-26, FW-09, FW-12, FW-13, FW-14, FW-15, FW-16, FW-24, FW-17. FW-25 goes
+first because every later task registers its feature with it.
+
+**MQTT contract:** FW-25 starts with the next contract revision, for the feature settings, the
+memory fields and FW-26's spare I/O, before any code. Later tasks build to it and revise it only
+if they must.
+
+**FW-15 and FW-26 are the only remaining firmware tasks on the safety path.** FW-15 can close the
+valve and cut UV. FW-26 shares the valve relay's register and changes the warm-reset code. Both
+get the same review as FW-03.
 
 ### What can run in parallel
 
-- After FW-01: FW-02, FW-03 and FW-04 are separate modules. FW-03 uses FW-04's alert
-  interface, so define that header in IF-01 or land FW-04 first.
-- BN-01 (bench build) and DP-01 (site records) need no firmware beyond FW-01.
-- IF-02 (service access, SD, OTA) is closed. FW-19 (OTA and the TCP console) must land
-  before DP-02, because USB is out of reach once the panel is mounted.
-- HA-01 needs only IF-01.
-- Phase 1B pure logic (FW-09, FW-10) can start any time after FW-01.
+- After FW-25: FW-26, FW-09, FW-13 and FW-15 are separate modules.
+- DP-01 (site records) needs no firmware. It's still open and gates DP-02.
+- HA-02, HA-03 and HA-08 need the bench unit, so test them before it moves to the wall. HA-08
+  can't finish without it.
 
 ---
 
@@ -118,12 +131,12 @@ FW-11, FW-12) can be written in parallel and must not delay Phase 1A.
 
 - **Depends on:** nothing
 - **Covers:** Q2, D23, FR-C3
-- **Work:** Check the CCT40-203's response time on Dwyer's own datasheet, and decide
-  solid-core or split-core from how the pump feed can be routed, before it ships or on
-  arrival. Track the spare MIPAN order. Confirm a reference pressure gauge is available, and
+- **In hand:** the CCT40-203, which is solid-core, and the spare MIPAN. Threading the pump
+  conductor through the CT is planned for DP-02.
+- **Work:** Check the CCT40-203's response time on Dwyer's own datasheet. Confirm a reference pressure gauge is available, and
   optionally a hand pump or air line with a gauge, so the spare MIPAN can be checked under
   pressure on the bench.
-- **Done when:** the CCT40 variant is confirmed and the spare MIPAN is in hand.
+- **Done when:** the response time is recorded and a reference gauge is available.
 
 ### [x] IF-02 Service access with the panel mounted
 
@@ -151,7 +164,8 @@ FW-11, FW-12) can be written in parallel and must not delay Phase 1A.
   FR-C5): new task FW-19. The serial console's functions move to a password-protected TCP
   console, with a panel-enabled BLE console as the fallback when WiFi is down (FR-DX6): FW-19
   and new task FW-20. Neither console clears a safety latch. USB through a low-profile
-  adapter is the last resort.
+  adapter is the last resort. **Revised 2026-12-20 (D35):** USB proved reachable in the
+  enclosure, so the BLE console and FW-20 are dropped.
 
 ### [x] IF-01 MQTT and module interface contract
 
@@ -193,8 +207,8 @@ FW-11, FW-12) can be written in parallel and must not delay Phase 1A.
 
 Goal: AquaLink drives the valve and the Viqua with the full interlock, and reports pump
 on/off from the Hawkeye H800. The Zen17, the Z-Wave switch, the Mimo2+, and their Indigo
-scripts are gone. P1 and P2 are wired to the Waveshare, but pressure firmware stays off
-until Phase 1B.
+scripts are gone. Every other sensor is wired too, with its feature in `observe` until its own
+phase.
 
 ### Firmware
 
@@ -524,16 +538,10 @@ until Phase 1B.
   5. Upload with the broker stopped. It rolls back after 10 min.
   6. Over the console, `control auto confirm` works and no command clears a latch.
 
-#### [ ] FW-20 BLE service console
+#### FW-20 BLE service console — dropped
 
-- **Depends on:** FW-08, FW-19
-- **Covers:** FR-DX6 (BLE)
-- **Work:** The FW-19 console over a BLE UART-style service, for when WiFi is down. Off
-  until a panel button turns it on, and off again after a timeout (default 15 min).
-  Passkey pairing with the passkey on the panel. Measure the RAM it takes and WiFi
-  behavior while it's on. Can ship by OTA after DP-02.
-- **Done when:** on the bench with WiFi off, a phone pairs with the shown passkey, reads the
-  log ring and changes the log level, and the console turns itself off at the timeout.
+Dropped 2026-12-20 (D35). It was the fallback for when WiFi is down, and USB stays reachable in
+the production enclosure, so USB does that job. The ID isn't reused.
 
 #### [x] FW-22 Valve minimum open and closed times
 
@@ -554,7 +562,7 @@ until Phase 1B.
   minimum. Choices the PRD leaves open: a close asked for before DI 1 has settled waits the
   whole minimum; once the 12 V is gone a close no longer waits, since holding the relay
   charges nothing; and an OTA trial rollback waits like any planned restart. The panel shows
-  the countdown for a held close, UV-off or restart. The device behavior is checked in BN-05.
+  the countdown for a held close, UV-off or restart. BN-04 checked the held close on the device.
 
 #### [x] FW-23 Relay state through a warm reset
 
@@ -593,6 +601,50 @@ until Phase 1B.
     cycle doesn't end it; `reason` is `null` after a power-on if `uv_reset` is `off`; a lamp
     start is now saved at once, because after a held reset nothing would count it again. The
     panel has a fifth page, "Reset", where C twice steps through the settings.
+
+#### [ ] FW-25 Feature activation, remote configuration and soak telemetry
+
+- **Depends on:** FW-06, FW-07, FW-19. **Do this first of the remaining firmware**
+- **Covers:** FR-C8, FR-C9, FR-DX7, FR-C1, D34; contract §3.8, §4.6, and a new revision
+- **Work:** Write the contract revision first, then the code.
+  - **Feature settings:** `pressure`, `pump`, `mains`, `droplet` and `temperature`, each `off`,
+    `observe` or `on` (FR-C8). Local settings beside `control_mode`: console and panel,
+    confirm-guarded, never over MQTT. Default `off`; a missing or bad value reads as `off`.
+    Discovery offers a feature's entities only while it isn't `off`.
+  - **Isolation:** nothing a feature produces reaches the interlock, except `mains` at `on`,
+    which drives the mains-loss hold the interlock already has.
+  - **Log-only per alert,** set from the console and saved, so Phase 3 alerting (FW-18) is a
+    settings change. Safety alerts can't be made log-only.
+  - **`cmd/config` and `state/config`** (contract §3.8, §4.6), which no task owned.
+  - **Bench data reset** (FR-C9): one confirm-guarded console command.
+  - **Telemetry** (FR-DX7): free heap, its lowest value and the largest free block in
+    `state/health`, and every task's lowest free stack on the console. Today firmware reports
+    no heap figures, so a soak couldn't show a leak.
+  - **Contract revision** for the new `state/health` fields and the feature settings. Also
+    correct §4.0, which says USB can't be reached (D35).
+- **Done when:** native tests cover the default, a bad saved value, each feature at each
+  setting, that `observe` never notifies or moves a relay, that the data reset can't touch a
+  safety latch, and `cmd/config`'s all-or-nothing rule. On the bench, HA plots free heap.
+
+#### [ ] FW-26 Spare relays and inputs
+
+- **Depends on:** FW-25 (its contract revision covers these topics too), FW-23
+- **Covers:** FR-A9, FR-DI4, D36, FR-A7, FR-A8
+- **SAFETY-CRITICAL:** K2–K4 share one output register with K1, the valve relay, and FW-23's
+  warm-reset code treats any of them on at boot as a mismatch and turns every relay off. Reviewed
+  before merge, as for FW-23.
+- **Work:**
+  - **Relays K2–K4** (FR-A9): `on` and `off` from HA, each with an enable setting. The command
+    path can't name K1 or the AC relay. The `io` task stays the only writer of the register, and
+    K1's bit comes only from the interlock.
+  - **Inputs DI 6–8** (FR-DI4): the debouncer already reads them. Publish each enabled one.
+  - **Warm reset:** add K2–K4 to the saved record under a new version. A valid record holds them
+    as they were; K2–K4 differing from it is a mismatch. Every case that turns the relays off
+    turns these off too.
+  - **`env:stamplc_bench`:** stop making up DI 2, since K4 now drives the real input.
+- **Done when:** native tests cover every command against K1 and the AC relay, a disabled relay
+  refusing a command, disabling one that's on, K1 never changing with a spare's write, and the
+  warm-reset table again with each spare on and off. BN-09 repeats the hardware half of BN-08.
 
 ### Bench
 
@@ -716,17 +768,111 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
   40 of 40 `hold` resets, with a DMM minimum of 12.14 V, and every must-off case turned them off.
   The defaults stay at option B.
 
-#### [ ] BN-05 Phase 1A soak and fault injection
+#### [ ] BN-09 Full-build bench test
 
-- **Depends on:** FW-06 to FW-08, FW-22, FW-23, BN-02 to BN-04, BN-08
-- **Covers:** Phase 1A acceptance, FR-A1, FR-A4
-- **Work:** Run the bench panel as BN-04 wired it, with the switch standing in for
-  the Viqua contact, for at least 72 hours. Inject faults: open the NC wire, pull the branch
-  fuse, hold "not ready" past warm-up, kill Wi-Fi, stop the broker, force a watchdog reset
-  with the valve open (with each FR-A8 option), drop the valve's power inside its minimum open
-  time, and cycle controller power.
-- **Done when:** every injected fault produces the PRD's response, and the soak log shows no
-  unexpected resets. **This is the gate for DP-02.**
+- **Depends on:** FW-09, FW-12 to FW-17, FW-24 to FW-26, BN-04, BN-08
+- **Covers:** FR-A1, FR-A4, FR-C8, FR-C9, FR-UI3, FR-UI4, FR-PW1 to FR-PW5, FR-P6, FR-WP2
+- **Work:** The first run of the complete image, on the bench panel. Update the bench state in
+  `docs/bench/README.md` first. Attended:
+  1. **Interlock again:** BN-04's steps on this image, with every feature `on`. **Use the manual
+     switch, not K4,** so the controller doesn't drive the input under test.
+  2. **What BN-05 left open:** lift the NC wire (DI 2). With WiFi off, raise a UV fault, then
+     check the latch, the panel clear, and the panel shutdown and enable.
+  3. **P2:** put a signal on AI2, which has never had one (the pot wiper, or a jumper from AI1),
+     and check ΔP and auto-zero.
+  4. **Mains sense:** the real adapter on DI 3 in place of the pot. Unplug it for less than
+     `mains_loss_delay_s`, then for longer, with `mains` at `observe` and then at `on`. Only
+     `on` closes the valve and turns UV off. Move the Viqua switch to not ready when UV goes
+     off, or `uv_sense_fault` latches.
+  5. **Pump:** a resistive load through the CT, under 20 A and switched on and off, for on/off,
+     cycle records and the baseline.
+  6. **Temperature:** build the three dividers, with a measured resistor standing in for each
+     probe (FW-24), then try one open and one shorted.
+  7. **Activation:** step each feature through `off`, `observe` and `on`, and check its entities
+     and alerts in HA. Unplug the Waveshare in each setting.
+  8. **Data reset:** run it with a safety latch set. The latch holds; the bench data is gone.
+  9. **Spare I/O:** each of K2–K4 from HA, enabled and disabled, and a signal on each of DI 6–8.
+  10. **Held relays again:** rewire K4 as the Viqua contact, then run a short BN-08 with K4 on
+     and option C set: one software reset, one of each crash kind (spaced, so the crash-loop
+     guard stays out of it), a corrupted record and a power cycle. The first four hold K1, K4
+     and UV; the last two turn everything off. Then put the release image and the default
+     options back.
+- **Done when:** every step gives the PRD's response, and the lowest free heap and stacks are
+  recorded with every feature `on`.
+- **Not provable here:** the valve's real load, the Hawkeye H800 on DI 4, real pump starts, and
+  pressure that rises with the pump. Those wait for DP-02 to DP-06.
+
+#### [ ] HA-09 Bench activity driver
+
+- **Depends on:** HA-01, FW-12, FW-14, FW-15, FW-25, FW-26. **Gates BN-05**
+- **Covers:** BN-05's activity, with nobody at the bench
+- **Why:** from 2026-12-09 to 12-20 the bench sat mostly idle, because activity needed someone
+  there. A soak of an idle controller proves little.
+- **Work:** A temporary HA package, separate from `mc_aqualink_package.yaml`, with one switch to
+  start and stop it. HA does this because the broker lets only HA publish commands (contract
+  §1.5). It runs against the production image, through FW-26's spare relays:
+
+  | Activity | How | Starting schedule |
+  |---|---|---|
+  | Viqua contact | K4 follows UV power: on after a simulated warm-up, off as soon as UV goes off | With every UV change |
+  | Valve | `cmd/valve`, closed and then open again, with UV held on | Closed 2 min, every 30 min |
+  | UV cycle | `cmd/uv` off, then on past `uv_min_off_s`, then the valve opens again | Once a day |
+  | Pump cycles | A smart plug switching a load through the CT, with K2 driving DI 4 in step as the H800 would | On 3 min, every 20 min |
+  | Generator transfer | K3 breaks the mains adapter's low-voltage feed to DI 3 | Off 25 s, every 6 h. Under `mains_loss_delay_s`, so nothing shuts down |
+  | Mains-loss shutdown | The same, for longer than `mains_loss_delay_s`, then UV and valve commanded back on | Once a day |
+  | Flow | The live Droplet feed, as it comes | — |
+  | Pressure | The spare MIPAN at a steady pressure above `lp_warn_psi` | — |
+
+  - **Checks itself:** after each action it compares the device's state with what's expected, and
+    counts passes and failures. It stops on a safety latch or the first mismatch, so the evidence
+    isn't overwritten.
+  - **Timing:** K4 has to drop within `uv_sense_settle_s` (5 s) of UV going off, or
+    `uv_sense_fault` latches. Skip UV and mains actions during BN-05's planned link outages, when
+    HA can't move K4.
+  - **Records** uptime, boot reason, free heap and largest block for the whole run.
+  - **Load through the CT:** about 1–2 A and safe to leave unattended for a week, such as
+    incandescent bulbs. Not a heater or heat gun. It's the only 120 V load: keep mains off the
+    StamPLC's relay terminals (PRD §6.5).
+  - **Bench wiring:** K4 replaces the manual switch, wired the same way: COM on the fused 12 V, NC
+    to DI 2, NO to K1 COM. K4 off therefore means not ready, as with the Viqua. K2 switches the
+    fused 12 V to DI 4. Record it in `docs/bench/README.md`.
+- **Left attended:** faults that latch, because only the panel button clears them. The exception
+  is the last step of BN-05, where HA drops K4 with the valve open.
+- **Done when:** it runs for 24 hours unattended with every check passing, and a planted mismatch
+  stops it. Remove the package after BN-05.
+
+#### [ ] BN-05 Release soak
+
+- **Depends on:** BN-09, HA-09, and HA-02 and HA-03 where they change what the device must publish
+- **Covers:** Phase 1A acceptance, FR-A1, FR-A4, FR-DX7, D34
+- **Re-scoped (2026-12-20).** This was a 72-hour soak and fault list on the Phase 1A firmware.
+  Most of the fault list has passed since it was written:
+
+  | Original item | Where it stands |
+  |---|---|
+  | Branch fuse, not ready past warm-up, valve power lost inside its minimum open time | Passed, BN-04 |
+  | Watchdog reset with the valve open, each FR-A8 option; controller power cycle | Passed, BN-08 |
+  | Broker stopped | Passed for 31 minutes, FW-11 |
+  | NC wire opened; WiFi lost | To BN-09 |
+  | 72-hour soak | **Not met.** From 2026-12-09 to 12-20 the valve relay was on for about 5.5 h and UV for 6.3 h, and FW-22 and FW-23 arrived only on 12-19 |
+
+- **Work:** Build the release image from a clean, tagged commit and put it in both OTA slots.
+  Run it for **at least 7 days**, with every feature `on`, UV on, the Viqua switch at ready and
+  the valve open most of the time. Nobody has to be at the bench while it runs:
+  - HA-09 cycles UV, the valve, the pump load and mains sense, and checks each result.
+  - Break the broker link once and WiFi once, for at least 30 minutes each.
+  - Restart once from the console with the valve open.
+
+  As the last step, HA drops K4 with the valve open: `uv_fault` latches and the valve closes.
+  Someone then clears it at the panel. To finish, run the bench data reset, set the features as
+  DP-02 wants them, restart, and check the result.
+- **The clock restarts** on any firmware change or unexplained event. Planned faults and
+  settings changes don't restart it.
+- **The 7-day rule applies only here,** on the bench before installation. It's a step in this
+  plan, not something firmware enforces. Once the panel is installed, DP-03's two weeks take over.
+- **Done when:** 7 days pass with no unexplained reset, no false latch or alert, every HA-09
+  check passed, and free heap and its largest block level after the first day. **This
+  is the gate for DP-02, and the soaked image is the one that gets installed.**
 
 ### Home Assistant
 
@@ -792,15 +938,20 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
 - **Progress (2026-12-17, `docs/commissioning/DP-01.md`):** valve current 0.692 A maximum
   over 250 ms during an open; the start-up peak wasn't resolved. That's 94 % of the AC
   module with the other loads, so PRD 0.20 keeps the valve on its existing UPS-fed 12 V,
-  2 A supply (D31), with a 1 A slow-blow fuse. Still to do: held-open current, as-is record, H800, Indigo list, enclosure
-  location, rollback.
+  2 A supply (D31), with a 1 A slow-blow fuse.
+- **Progress (2026-12-20):** Jeff has most of the rest already, including photos from the original
+  install. What's left is to collect it into the record, check it against the wiring as it is now,
+  and fill any gap. HA-01's table already lists the Indigo alerts. This repo is public, so keep
+  the photos in a private place, and list them in `DP-01.md` by name. `rollback.md` and the
+  held-open current aren't recorded here yet.
 
 #### [ ] DP-02 Phase 1A cutover
 
-- **Depends on:** BN-05, BN-06, DP-01, HA-01, FW-19
-- **Covers:** PRD §12 Phase 1A, Q10
+- **Depends on:** BN-05, BN-06, BN-07, DP-01, HA-01, HA-08, FW-19
+- **Covers:** PRD §12 Phase 1A, Q10, D34
 - **Work:** A written step list first, with the manual gate valves as the isolation for any
-  window when the motorized valve is unpowered.
+  window when the motorized valve is unpowered. **Every connection through Phase 2 is made
+  here;** only valve, UV and pump on/off go live.
   1. Remove the Zen17, the Z-Wave switch, the Mimo2+, and the Mimo2+'s 5 V supply. Mount the
      panel in the freed space.
   2. Move the Viqua's AC feed to the AC module relay.
@@ -809,11 +960,23 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
      valve's 12 V to the 1 A fused branch in the reversed order (FR-UV2). Land DI 1, DI 2
      and DI 5. Fit the 1 A slow-blow fuse, not the bench's fast-blow, and confirm it holds
      through several opens. Record the supply's unloaded voltage.
-  4. Land the Hawkeye H800 on DI 4, fed from the valve branch.
+  4. Land the Hawkeye H800 on DI 4, fed from the valve branch. Its core is solid too, so if the
+     pump conductor has to be rethreaded through it, do that with the CT in step 6.
   5. Check whether the MIPAN cases are tied to their ground pins (Q10), then land P1 and P2
      on the Waveshare and the Grove 5 V breakout, wired as BN-06 proved on the bench.
-     Pressure firmware stays off.
-  6. Turn off **Mute everything** (`input_boolean.aqualink_mute_all`) on the Notifications tab
+  6. Install the CCT40-203 on one hot leg of the pump feed and land it on AI4 (240 V work:
+     breaker off, and an electrician if preferred). Its core is solid, so thread the conductor
+     through it. Plug the mains-sense adapter into the generator-backed, non-UPS
+     receptacle and land it on DI 3.
+  7. Remove the bench wiring from K2–K4, and disable all three (FR-A9). **No spare relay is ever
+     wired into the valve branch on the installed panel.** Remove BN-09's probe stand-ins. Leave
+     the three divider resistors in place and label the AI6–AI8 terminals, so DP-08 only adds
+     probes.
+  8. Confirm the image is the one BN-05 soaked and that the bench data reset (FR-C9) has run.
+     Set `pressure`, `pump`, `mains` and `droplet` to `observe` and `temperature` to `off`. Enter
+     the installed lamp's replacement date, or accept a count from today (FW-21). Check that
+     each input reads plausibly.
+  9. Turn off **Mute everything** (`input_boolean.aqualink_mute_all`) on the Notifications tab
      of HA's MC AquaLink dashboard. It is on for bench testing, has no timeout, and silences
      the latched safety faults too (RISK-3). Check there that no alert is left at Off by
      mistake and that the four safety faults are at Critical.
@@ -822,10 +985,10 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
      must arrive on the phone as a critical alert. Restart once
      from the console with UV ready and the valve open past its minimum: the lamp stays lit and
      the valve closes and reopens (FR-A8).
-  7. Disable every Indigo script for this subsystem.
-- **Done when:** the valve opens only with the UV ready, every fault in BN-05 that can be
-  safely repeated in place behaves the same, pump on/off tracks the pump, HA shows the
-  system healthy, and Mute everything is off.
+  10. Disable every Indigo script for this subsystem.
+- **Done when:** the valve opens only with the UV ready, every BN-04 fault that can be
+  safely repeated in place behaves the same, pump on/off tracks the pump, every `observe` input
+  reads plausibly, HA shows the system healthy, and Mute everything is off.
 
 #### [ ] DP-03 Phase 1A stabilization
 
@@ -834,26 +997,29 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
 - **Work:** Run for at least 2 weeks, including one UPS or generator event if one happens.
   Review the event ring and HA history for unexpected resets, spurious faults, or missed
   transitions. Fix in firmware and repeat if needed.
-- **Done when:** 2 weeks with no unexplained event. Phase 1B site work starts only after this.
+  Review the `observe` data too: it shows whether the pressure, pump, mains and Droplet inputs
+  are ready to activate.
+- **Done when:** 2 weeks with no unexplained event. No feature goes to `on` before this.
 
 ---
 
 ## 6. Phase 1B — Pressure cutover (retires the Mimo2+)
 
-Goal: pressure firmware comes up on the transducers wired at Phase 1A, and the
-low-pressure alert returns. This is firmware, calibration and HA work; nothing is rewired
-unless BN-06 called for a 5 V filter or regulator. FW-10 and BN-06 are listed here with the
-pressure work, but both must finish before DP-02.
+Goal: pressure is calibrated and activated on the transducers wired at Phase 1A, and the
+low-pressure alert returns. The firmware tasks here are part of the full build and finish before
+BN-09; only DP-04 is done on site.
 
 #### [ ] FW-09 Pressure pipeline
 
-- **Depends on:** FW-01, FW-02
+- **Depends on:** FW-01, FW-02, FW-25
 - **Covers:** FR-P1 (freshness) to FR-P9, FR-C3
 - **Work:** `sensors/pressure.cpp`. Ratiometric conversion against AI3, multi-point
   calibration, sensor-fault and rail-fault validity, rolling statistics, ΔP, auto-zero with
   a rolling median, publish throttling, and the low-pressure warning, alarm, and tripped
   detection. Pump state and Droplet freshness are plain inputs, so the module doesn't depend
-  on later phases; with Droplet absent, auto-zero uses the FR-P7 stale-Droplet dwell.
+  on later tasks; with Droplet absent, auto-zero uses the FR-P7 stale-Droplet dwell. Until a
+  channel is calibrated, convert with FR-P3's nominal transfer and mark the reading
+  uncalibrated, so `observe` shows pressures from cutover.
 - **Done when:** native tests run synthetic traces through every path, including stale
   Modbus and an out-of-window rail.
 
@@ -901,11 +1067,11 @@ pressure work, but both must finish before DP-02.
 - **Depends on:** FW-09, FW-10, FW-07
 - **Covers:** §8.1 `state/pressure`, FR-P8, FR-P9, FR-M4
 - **Work:** Add the Modbus poll to the `io` task, pressure to `logic`, and the pressure
-  topics, Discovery entities and calibration commands. A firmware build flag or config keeps
-  pressure disabled until DP-04, so a missing Waveshare never raises faults on the live
-  panel.
+  topics, Discovery entities and calibration commands, under the `pressure` feature (FW-25), so a
+  missing Waveshare never raises a fault until it's `on`. FR-P9's tripped state takes pump
+  on/off from DI 4 until `pump` is `on`, because pressure is activated first.
 - **Done when:** on the bench with BN-06's voltage source, pressure entities appear in HA,
-  and the Phase 1A interlock behavior is unchanged (re-run BN-05's fault list briefly).
+  and the Phase 1A interlock behavior is unchanged (BN-09 reruns the fault list on the full build).
 
 #### [x] BN-06 Waveshare and transducer bench verification
 
@@ -930,9 +1096,10 @@ pressure work, but both must finish before DP-02.
 
 - **Depends on:** DP-03, FW-12, BN-06
 - **Covers:** FR-C3, FR-P7, FR-P9
-- **Work:** Enable pressure firmware on the installed panel. Compare each MIPAN's output on a
+- **Work:** No flashing: `pressure` has been in `observe` since DP-02. Compare each MIPAN's output on a
   DMM with the Waveshare reading, and confirm AI3 and ratio noise match the bench. Calibrate
-  P1 and P2 against the reference gauge, and record the first auto-zero offsets.
+  P1 and P2 against the reference gauge, record the first auto-zero offsets, then set `pressure`
+  to `on`.
 - **Done when:** pressures in HA match the reference gauge within the calibrated tolerance,
   and the low-pressure warning and alarm are live (HA-02).
 
@@ -942,6 +1109,7 @@ pressure work, but both must finish before DP-02.
 - **Covers:** FR-P9 (HA side), G7
 - **Work:** Add pressures and ΔP to the dashboard, and notifications for the low-pressure
   warning and alarm, restoring the alert Indigo gave before Phase 1A.
+- **When:** on the bench, before the unit moves to the wall.
 - **Done when:** the low-pressure alert fires in a test, and every former Indigo alert for
   this subsystem has an HA equivalent.
 
@@ -949,12 +1117,12 @@ pressure work, but both must finish before DP-02.
 
 ## 7. Phase 2 — Pump, power, and flow, observation only
 
-Starts once Phase 1B is stable. The pure-logic tasks (FW-13 to FW-16) can be written any
-time after FW-04.
+Activation starts once Phase 1B is stable. The firmware tasks here (FW-13 to FW-17 and FW-24)
+are part of the full build and finish before BN-09.
 
 #### [ ] FW-13 Droplet ingest
 
-- **Depends on:** FW-01
+- **Depends on:** FW-07, FW-25
 - **Covers:** FR-FL1 to FR-FL5, FR-FC1, FR-FC2
 - **Work:** `comms/droplet.cpp`: parse `state` and `health`, derive flow from
   `volume ÷ interval`, apply the deadband, track freshness, and produce the per-interval ΔP
@@ -965,9 +1133,10 @@ time after FW-04.
 
 #### [ ] FW-14 Pump analytics
 
-- **Depends on:** FW-04, FW-06
+- **Depends on:** FW-04, FW-12, FW-25
 - **Covers:** FR-WP1 to FR-WP11
-- **Work:** `sensors/pump.cpp` and the pump rules in `diagnostics.cpp`. Scale AI4 with a
+- **Work:** `sensors/pump.cpp` and the pump rules in `diagnostics.cpp`, including FR-WP4's
+  control-box trend. Scale AI4 with a
   configurable gain, default 0.473 V per amp (FR-WP1, BN-07). On/off from AI4 with
   hysteresis, per-cycle records, rolling stats, start-transient capture with a learned
   baseline, short-cycle, dry-run, overload, and CT plausibility. All alerts log-only. Keep
@@ -977,13 +1146,16 @@ time after FW-04.
 
 #### [ ] FW-15 Power and UPS
 
-- **Depends on:** FW-03, FW-06
+- **Depends on:** FW-03, FW-06, FW-25
 - **Covers:** FR-PW1 to FR-PW7
+- **SAFETY-CRITICAL:** the mains-loss shutdown closes the valve and cuts UV, and its recovery
+  restores them. Reviewed before merge, as for FW-03. It acts only with `mains` at `on`.
 - **Work:** `sensors/power.cpp`. Mains sense on DI 3, generator-failure alert, mains-loss shutdown,
   restore recovery blocked by any safety latch, ride-through timing, enclosure temperature
   (reported only; the freeze alert is FW-24's), VIN.
-- **Done when:** native tests cover a normal transfer, a generator failure, a mains-loss shutdown, and
-  recovery with and without a latch.
+- **Done when:** native tests cover a normal transfer, a generator failure, a mains-loss shutdown,
+  recovery with and without a latch in both control modes, and that `off` and `observe` never
+  move a relay. `state/power` is in HA.
 
 #### [ ] FW-16 Leak and anomaly detection
 
@@ -1006,7 +1178,7 @@ time after FW-04.
 
 #### [ ] HA-08 Guided away shutdown and return
 
-- **Depends on:** HA-01, FW-16 (away decay result)
+- **Depends on:** HA-01, FW-16 (away decay result). **Finish before DP-02:** it needs the bench unit
 - **Covers:** FR-HA3, FR-HA4
 - **Work:** HA scripts that walk through shutdown (close the valve, UV off, prompt for the
   pump breaker) and return (breaker confirmed, UV on, wait for ready, open the valve), each
@@ -1031,6 +1203,7 @@ time after FW-04.
 
 - **Depends on:** HA-01
 - **Covers:** FR-HA5, FR-UV5 (HA side), FR-D2
+- **When:** test the hydrant toggle against the bench unit, before it moves to the wall.
 - **Work:** Gallons and days since filter change and since lamp change, reset by the service
   actions. The hydrant toggle button for the phone app.
 - **Done when:** a service action resets the right counters and publishes to `cmd/service`.
@@ -1062,34 +1235,52 @@ time after FW-04.
   from a generator failure.
 - **Done when:** each appears on the dashboard with live data.
 
-#### [ ] DP-05 Phase 2 install
+#### [ ] DP-05 Phase 2 activation
 
-- **Depends on:** FW-13 to FW-17, BN-07
+- **Depends on:** DP-04
 - **Covers:** PRD §12 Phase 2
-- **Work:** Install the CCT40-203 on one hot leg of the pump feed (240 V work: breaker off,
-  and an electrician if preferred). Install the mains-sense adapter. Flash Phase 2 firmware.
-- **Done when:** pump cycles, mains state, and unmetered draw appear in HA.
+- **Work:** Nothing to install or flash: the CT and mains-sense adapter went in at DP-02 and have
+  been in `observe`. One feature at a time, a few days apart:
+  1. **`pump`:** set `pump_on_a` and `pump_off_a` from the observed running current, check AI4
+     against a clamp meter (FR-WP1), and compare on/off with DI 4. Then `on`.
+  2. **`droplet`:** check derived flow against the Droplet app. Then `on`.
+  3. **`mains`, last:** check from the observed history that generator transfers finish inside
+     `mains_loss_delay_s`. Then `on`. **From here a long mains loss closes the valve and turns
+     UV off.**
+- **Done when:** pump cycles, mains state, and unmetered draw are live in HA, and the analytics
+  alerts are still log-only.
 
 #### [ ] FW-24 Water temperature
 
-- **Depends on:** FW-12, three NTC probes and resistors
+- **Depends on:** FW-12, FW-25. The probes aren't needed for the firmware or the soak
 - **Covers:** §5.11, FR-T1 to FR-T4, FR-C7, D33; contract revision 10 (`state/temperature`)
 - **Work:** `sensors/temperature.cpp`, Arduino-free: ratio to AI3, thermistor conversion,
   averaging, open and short detection, calibration per channel. The alerts, topic, Discovery
   entities and a console calibration command. No new driver: the Modbus poll already reads
-  AI6–AI8. Stays disabled by config until DP-08. Ships by OTA any time after Phase 1B; nothing
-  else waits for it.
+  AI6–AI8. The `temperature` feature stays `off` until DP-08. Bring the alert catalog in
+  `logic/alerts` and the config keys up to contract revision 10 (`freeze_risk`, `uv_chamber_hot`,
+  `temp_probe`, `uv_chamber_high_f`).
+- **Resistors, two separate jobs:**
+  - **Divider:** one 10 kΩ per channel, from AIN+ to 0 V. It's permanent and stays when the real
+    probe is fitted. The 1 % parts on hand are fine: measure each with a DMM, label it with its
+    channel, and enter the value as that channel's starting constant. FR-C7 refines it.
+  - **Probe stand-in:** one per channel in place of the thermistor, for the bench only. 10 kΩ
+    reads as 77 °F and about 33 kΩ as about 32 °F with a β 3950 probe.
+- **To buy:** three insulated, waterproof 10 kΩ NTC thermistor probes plus a spare (PRD §13.1).
+  **Not thermocouples:** their millivolt output can't be read by the Waveshare's 0–10 V inputs.
+  They can come after cutover.
 - **Done when:** native tests cover the conversion, each probe fault, a bad rail and each alert,
-  and on the bench all three probes are within ±2 °F of a reference in ice water and at one
-  warm point after calibration.
+  and on the bench fixed resistors on AI6–AI8 read as the temperatures they stand for.
 
 #### [ ] DP-08 Temperature probes in place
 
 - **Depends on:** FW-24, DP-04
 - **Covers:** FR-T1, FR-T3
-- **Work:** A written step list first. Mount the tank and UV chamber probes with thermal paste, a
-  clamp or tape, and foam; put the third beside the most exposed pipe. Land the dividers on
-  AI6–AI8. Confirm P1 and P2 haven't moved. Add the three temperatures and the freeze
+- **Work:** A written step list first. Calibrate each probe in ice water and at one warm point, to
+  within ±2 °F of a reference (FR-C7). Mount the tank and UV chamber probes with thermal paste, a
+  clamp or tape, and foam; put the third beside the most exposed pipe. Land the probes on
+  AI6–AI8, where DP-02 fitted the dividers, and set `temperature` to `on`. Confirm P1 and P2
+  haven't moved. Add the three temperatures and the freeze
   notification to HA. After a few weeks, set `uv_chamber_high_f` from the readings.
 - **Done when:** all three read plausibly in HA and the freeze alert fires in a test with
   `freeze_f` raised.
@@ -1129,14 +1320,15 @@ time after FW-04.
 
 - **Depends on:** DP-07
 - **Covers:** PRD §12 Phase 3
-- **Work:** Turn off log-only on the tuned alerts in firmware and HA (HA-04, HA-06, HA-07).
-  Add the control-box degradation trend alert (FR-WP4).
+- **Work:** Turn off log-only on the tuned alerts, with FW-25's setting on the device and in HA
+  (HA-04, HA-06, HA-07). No new firmware is expected: FW-14 includes the control-box
+  degradation alert (FR-WP4).
 - **Done when:** each alert has fired once in a controlled test, or has a recorded reason
   why it can't.
 
 ### Optional Phase 3 tasks
 
-Each becomes its own task when chosen: OTA (D11); the fast pump-current path (§6.4, needs the
+Each becomes its own task when chosen: the fast pump-current path (§6.4, needs the
 120 V breaker moved off GPIO.EXT); an energy meter on RS485 (Option B); UPS telemetry through
 NUT; WellLink correlation in HA; leak sensors on DI 6–8.
 
@@ -1156,6 +1348,8 @@ NUT; WellLink correlation in HA; leak sensors on DI 6–8.
 
 ## 10. Task index
 
+**Build** marks the work that finishes before cutover (D34), whichever section describes it.
+
 | Phase | Task | Title | Needs |
 |---|---|---|---|
 | 0 | BN-00 | Remaining parts | — |
@@ -1170,7 +1364,6 @@ NUT; WellLink correlation in HA; leak sensors on DI 6–8.
 | 1A | FW-07 | MQTT, Phase 1A subset | Bench |
 | 1A | FW-08 | Local UI | Bench |
 | 1A | FW-19 | OTA and TCP console (gates DP-02) | Bench |
-| 1B | FW-20 | BLE console | Bench |
 | 1A | FW-21 | UV lamp hours and lamp age | — |
 | 1A | FW-22 | Valve minimum open and closed times | — |
 | 1A | FW-23 | Relay state through a warm reset | Bench (BN-08) |
@@ -1178,32 +1371,36 @@ NUT; WellLink correlation in HA; leak sensors on DI 6–8.
 | 1A | BN-02 | Relay state through reset | Bench |
 | 1A | BN-03 | Input dropout | Bench |
 | 1A | BN-04 | Valve branch and interlock, Viqua switch | Bench |
-| 1A | BN-05 | Soak and fault injection | Bench |
+| Build | FW-26 | Spare relays K2–K4 and inputs DI 6–8 | Bench |
+| Build | BN-09 | Full-build bench test | Bench |
+| Build | HA-09 | Bench activity driver (gates BN-05) | Bench |
+| Build | BN-05 | Release soak (gates DP-02) | Bench |
 | 1A | BN-08 | Held relays through a warm reset | Bench |
 | 1A | HA-01 | Package, valve/UV dashboard, alerts | — |
 | 1A | DP-01 | As-is record, valve current, rollback | Site |
-| 1A | DP-02 | Phase 1A cutover | Site |
+| 1A | DP-02 | Cutover: all wiring, valve and UV live | Site |
 | 1A | DP-03 | Stabilization | Site |
-| 1B | FW-09 | Pressure pipeline | — |
+| Build | FW-09 | Pressure pipeline | — |
 | 1A | FW-10 | Modbus and Waveshare (gates DP-02) | Bench |
 | 1B | FW-11 | Storage, logging, time | Bench |
-| 1B | FW-12 | Pressure integration | Bench |
+| Build | FW-12 | Pressure integration | Bench |
 | 1A | BN-06 | Waveshare and transducer bench (gates DP-02) | Bench |
-| 1B | DP-04 | Pressure bring-up in place | Site |
-| 1B | HA-02 | Pressure dashboard, low-pressure alert | — |
-| 2 | FW-13 | Droplet ingest | — |
-| 2 | FW-14 | Pump analytics | — |
-| 2 | FW-15 | Power and UPS | — |
-| 2 | FW-16 | Leak and anomaly | — |
-| 2 | FW-17 | Capture, commissioning hooks | Bench |
-| 2 | FW-24 | Water temperature (after 1B, independent) | Bench |
+| 1B | DP-04 | Pressure calibration and activation | Site |
+| Build | HA-02 | Pressure dashboard, low-pressure alert | Bench |
+| Build | FW-13 | Droplet ingest | — |
+| Build | FW-14 | Pump analytics | — |
+| Build | FW-15 | Power and UPS | — |
+| Build | FW-16 | Leak and anomaly | — |
+| Build | FW-17 | Capture, commissioning hooks | Bench |
+| Build | FW-24 | Water temperature | Bench |
+| Build | FW-25 | Feature activation, `cmd/config`, telemetry (first) | Bench |
 | 2 | BN-07 | CT loading | CCT40 |
 | 2 | HA-03 | Service counters, hydrant | — |
 | 2 | HA-04 | Flow leak detection | — |
 | 2 | HA-05 | Filter logging, D13 | — |
 | 2 | HA-06 | Drawdown and trending | — |
-| 2 | HA-08 | Guided away shutdown and return | Bench |
-| 2 | DP-05 | Phase 2 install | Site |
+| Build | HA-08 | Guided away shutdown and return (before DP-02) | Bench |
+| 2 | DP-05 | Phase 2 activation | Site |
 | 2 | DP-08 | Temperature probes in place | Site |
 | 2 | DP-06 | Commissioning sequence | Site |
 | 3 | HA-07 | Filter fit, service life | — |

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //
 // The TCP service console on the LAN (FR-DX6) and the OTA upload it carries (FR-C5).
-// Task FW-19; FW-20 adds BLE. ESP32 only: the decisions it makes are in service/auth and
+// Task FW-19. ESP32 only: the decisions it makes are in service/auth and
 // service/ota_update, tested on the host.
 //
 // One session at a time on kPort; a second connection is told "busy" and closed. A session
