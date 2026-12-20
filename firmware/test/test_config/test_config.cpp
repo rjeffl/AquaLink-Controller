@@ -57,7 +57,7 @@ void test_every_default_is_in_range_and_unique_ids() {
     TEST_ASSERT_TRUE(key_for_store_id(ki.store_id, &parsed));
     TEST_ASSERT_TRUE(parsed == k);
   }
-  TEST_ASSERT_EQUAL(41, kKeyCount);
+  TEST_ASSERT_EQUAL(45, kKeyCount);
   Key k = Key::Buzzer;
   TEST_ASSERT_FALSE(parse_key("uv_warmup_timeout", &k));
   TEST_ASSERT_FALSE(key_for_store_id(0, &k));
@@ -77,7 +77,7 @@ void test_protective_timers_cannot_be_disabled() {
   // No range reaches zero for a debounce, settle time, warm-up timeout or dwell.
   Config c;
   for (Key k : {Key::UvWarmupTimeoutS, Key::UvSenseSettleS, Key::ValveDwellS,
-                Key::ValveFaultDebounceS, Key::UvMinOffS}) {
+                Key::ValveFaultDebounceS, Key::UvMinOffS, Key::LpHoldS, Key::AiFrozenS}) {
     TEST_ASSERT_TRUE_MESSAGE(c.set(k, 0) == SetError::OutOfRange, info(k).name);
   }
 }
@@ -189,6 +189,9 @@ void test_calibration_table() {
 
   ChannelCal bad = cal;
   bad.pts[2].volts = 2.5f;  // not rising
+  TEST_ASSERT_FALSE(c.setCalibration(1, bad));
+  bad            = cal;
+  bad.pts[2].psi = 50.0f;  // not rising
   TEST_ASSERT_FALSE(c.setCalibration(1, bad));
   bad   = cal;
   bad.n = kCalMaxPoints + 1;

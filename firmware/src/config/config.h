@@ -38,6 +38,7 @@ enum class Key : uint8_t {
   CtPlausRisePsi, CtPlausWindowS, MainsAlertS, MainsLossDelayS, FreezeF,
   UnmeteredDebounceS, UnmeteredAlertS, HydrantExpireS, DecayRatePsiMin, Buzzer,
   ValveMinOpenS,
+  PStableBandPsi, PAutozeroMaxPsi, LpHoldS, AiFrozenS,
   Count
 };
 
@@ -148,8 +149,9 @@ inline constexpr size_t kConsolePassMax = 63;
 // Empty, or kConsolePassMin to kConsolePassMax printable characters without spaces.
 bool valid_console_pass(const char* p);
 
-// Pressure calibration (FR-C3). Room for the multi-point table; FW-09 defines how points
-// map volts to psi. n == 0: uncalibrated, and pressure stays invalid.
+// Pressure calibration (FR-C3). `volts` is the transducer's output scaled to a 5.000 V supply;
+// sensors/pressure maps points to psi. n == 0: uncalibrated, so the nominal transfer is used and
+// the reading is marked.
 inline constexpr size_t kCalChannels  = 2;  // P1, P2
 inline constexpr size_t kCalMaxPoints = 8;
 struct CalPoint {
@@ -160,7 +162,7 @@ struct ChannelCal {
   uint8_t  n;
   CalPoint pts[kCalMaxPoints];
 };
-// n ≤ kCalMaxPoints, every value finite, volts strictly rising.
+// n ≤ kCalMaxPoints, every value finite, volts and psi strictly rising.
 bool valid_cal(const ChannelCal& cal);
 
 class Config {

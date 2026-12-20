@@ -96,6 +96,20 @@ None of these can be changed over MQTT. Thresholds can, through `cmd/config` or 
 entities (contract §4.6). `data reset` keeps every setting and never clears a latched fault.
 `src/logic/features.h` says how a later task adds a feature's code.
 
+## Pressure calibration (FW-09, FR-C3)
+
+Up to 8 points per channel, with volts and psi both rising. One point shifts the nominal line; two
+or more set offset and span. `<volts>` is the transducer's output scaled to a 5.000 V supply:
+5 × output ÷ supply, both measured at the same time. A change clears the ΔP auto-zero history.
+
+```
+cal show
+cal p1|p2 <volts>:<psi> ... confirm
+cal p1|p2 clear confirm
+```
+
+Nothing reads the transducers until FW-12 connects the pipeline.
+
 ## Spare relays and inputs (FW-26)
 
 K2–K4 and DI 6–8, each disabled until enabled here or on the panel (its page, then C twice):

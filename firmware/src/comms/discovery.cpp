@@ -210,6 +210,10 @@ const char* number_name(config::Key k) {
     case Key::HydrantExpireS:       return "Hydrant toggle expiry";
     case Key::DecayRatePsiMin:      return "Pressure decay limit";
     case Key::ValveMinOpenS:        return "Valve minimum open time";
+    case Key::PStableBandPsi:       return "Stable pressure band";
+    case Key::PAutozeroMaxPsi:      return "Auto-zero maximum offset";
+    case Key::LpHoldS:              return "Low pressure hold time";
+    case Key::AiFrozenS:            return "Analog frozen limit";
     case Key::DiagRaw:
     case Key::Buzzer:
     case Key::Count:                break;

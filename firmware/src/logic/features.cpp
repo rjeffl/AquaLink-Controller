@@ -102,6 +102,9 @@ bool key_feature(Key key, Feature* out) {
     case Key::LpWarnPsi:
     case Key::LpAlarmPsi:
     case Key::LpTripDebounceS:
+    case Key::PStableBandPsi:
+    case Key::PAutozeroMaxPsi:
+    case Key::LpHoldS:
     case Key::DecayRatePsiMin:     *out = Feature::Pressure;    return true;
     case Key::PumpOnA:
     case Key::PumpOffA:
@@ -135,6 +138,7 @@ bool key_feature(Key key, Feature* out) {
     case Key::DiagRaw:
     case Key::Buzzer:
     case Key::ValveMinOpenS:
+    case Key::AiFrozenS:  // pressure, pump and temperature share the module
     case Key::Count:               break;
   }
   return false;
