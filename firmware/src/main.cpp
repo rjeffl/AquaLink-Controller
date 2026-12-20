@@ -98,8 +98,8 @@ void setup() {
           aqualink::board_wire(relays_off.ac));
   }
 
-  LOG_I("boot", "warm uv_held=%d valve_held=%d resume=%d reason=%s", warm.start.hold_uv,
-        warm.start.hold_valve, warm.start.resume, aqualink::warm::wire(warm.reason));
+  LOG_I("boot", "warm uv_held=%d valve_held=%d spares_held=0x%02x resume=%d reason=%s", warm.start.hold_uv,
+        warm.start.hold_valve, warm.hold_spares, warm.start.resume, aqualink::warm::wire(warm.reason));
 
   // setup() owns the internal I2C bus until the `io` task claims it.
   aqualink::board_i2c_claim();

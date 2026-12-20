@@ -52,6 +52,8 @@ struct Spec {
   const char* attr_tpl;
   // Offered only while this feature isn't off (FR-C8). Count: always.
   config::Feature feature = config::Feature::Count;
+  // Offered only while this spare is enabled (FR-A9, FR-DI4). Count: always.
+  config::Spare   spare   = config::Spare::Count;
 };
 
 // Contract §6.2, in order. The config numbers follow, from the §4.6 table.
@@ -140,6 +142,24 @@ constexpr Spec kSpecs[] = {
      "enum", nullptr, nullptr, "off,observe,on", nullptr, nullptr, nullptr, true, nullptr, nullptr},
     {"feature_temperature", P::Sensor, "Feature temperature", "state/health", VAL_TPL("features.temperature"),
      "enum", nullptr, nullptr, "off,observe,on", nullptr, nullptr, nullptr, true, nullptr, nullptr},
+    {"relay2", P::Switch, "Spare relay 2", "state/spare", BOOL_TPL("relay2"), nullptr, nullptr,
+     nullptr, nullptr, "cmd/relay2", "on", "off", false, nullptr, nullptr, config::Feature::Count,
+     config::Spare::Relay2},
+    {"relay3", P::Switch, "Spare relay 3", "state/spare", BOOL_TPL("relay3"), nullptr, nullptr,
+     nullptr, nullptr, "cmd/relay3", "on", "off", false, nullptr, nullptr, config::Feature::Count,
+     config::Spare::Relay3},
+    {"relay4", P::Switch, "Spare relay 4", "state/spare", BOOL_TPL("relay4"), nullptr, nullptr,
+     nullptr, nullptr, "cmd/relay4", "on", "off", false, nullptr, nullptr, config::Feature::Count,
+     config::Spare::Relay4},
+    {"input6", P::Binary, "Spare input 6", "state/spare", BOOL_TPL("input6"), nullptr, nullptr,
+     nullptr, nullptr, nullptr, nullptr, nullptr, false, nullptr, nullptr, config::Feature::Count,
+     config::Spare::Input6},
+    {"input7", P::Binary, "Spare input 7", "state/spare", BOOL_TPL("input7"), nullptr, nullptr,
+     nullptr, nullptr, nullptr, nullptr, nullptr, false, nullptr, nullptr, config::Feature::Count,
+     config::Spare::Input7},
+    {"input8", P::Binary, "Spare input 8", "state/spare", BOOL_TPL("input8"), nullptr, nullptr,
+     nullptr, nullptr, nullptr, nullptr, nullptr, false, nullptr, nullptr, config::Feature::Count,
+     config::Spare::Input8},
     {"last_command", P::Sensor, "Last command", "event/command", VAL_TPL("result"), nullptr,
      nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, true, "event/command", nullptr},
     {"last_outage", P::Sensor, "Last outage", "event/outage", VAL_TPL("duration_s"), "duration",
@@ -270,7 +290,7 @@ void add_options(JsonObject o, const char* csv) {
 
 // One component at a time, so the heap holds one small document, not the whole payload.
 size_t build_discovery(const char* device_id, const char* fw, const config::FeatureMode* features,
-                       char* out, size_t cap) {
+                       const bool* spares, char* out, size_t cap) {
   const std::string base = std::string("aqualink/") + device_id + "/";
   Writer            w(out, cap);
   auto              offered = [&](config::Feature f) {
@@ -305,7 +325,8 @@ size_t build_discovery(const char* device_id, const char* fw, const config::Feat
   for (const Spec& s : kSpecs) {
     JsonDocument c;
     c["p"] = platform(s.p);
-    if (!offered(s.feature)) {
+    if (!offered(s.feature) ||
+        (s.spare != config::Spare::Count && !spares[static_cast<size_t>(s.spare)])) {
       w.component(s.key, c);  // the platform alone removes it (§6.1)
       continue;
     }

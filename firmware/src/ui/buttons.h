@@ -12,10 +12,11 @@
 //   C  clear latched safety faults (FR-UI3). Press twice. The only clear there is.
 //
 //      With no latch, on the warm-reset page: the next FR-A8 setting. On a feature page: that
-//      feature's next setting (FR-C8). Press twice.
+//      feature's next setting (FR-C8). On a spare's page: enable or disable it (FR-A9, FR-DI4).
+//      Press twice.
 //
 // Pages (FR-UI1): summary, pump and tank, alerts, network, warm reset, then one for each
-// feature. "Home" is the alert page while
+// feature and one for each spare relay and input. "Home" is the alert page while
 // the roll-up is `fault` and the summary otherwise.
 //   - A fault that starts, or a new alert while one holds, jumps to the alert page (FR-UI2).
 //   - With no press for kIdleReturnMs the panel goes home, so a person who pages away from
@@ -36,7 +37,7 @@
 
 namespace aqualink::ui {
 
-enum class Page : uint8_t { Summary, Pump, Alerts, Network, Reset, Feature, Count };
+enum class Page : uint8_t { Summary, Pump, Alerts, Network, Reset, Feature, Spare, Count };
 inline constexpr uint8_t kPageCount = static_cast<uint8_t>(Page::Count);
 
 enum class Beep : uint8_t { None, Chirp, Alarm };
@@ -62,6 +63,7 @@ class Panel {
   Page   page() const { return page_; }
   Action armed() const { return guard_.armed(); }
   config::Feature feature() const { return feature_; }  // what the feature page shows
+  config::Spare   spare() const { return spare_; }      // and the spare page
   bool   alarming() const { return alarming_; }
 
  private:
@@ -70,6 +72,7 @@ class Panel {
   ConfirmGuard guard_;
   Page         page_          = Page::Summary;
   config::Feature feature_    = config::Feature::Pressure;
+  config::Spare   spare_      = config::Spare::Relay2;
   bool         fault_         = false;
   uint32_t     seen_seq_      = 0;
   uint32_t     last_press_ms_ = 0;

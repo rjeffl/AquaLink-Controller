@@ -15,6 +15,8 @@
 //   105      valve_reset (FW-23); data = u8 (0 close, 1 reopen, 2 hold)
 //   106      per-alert log-only settings (FW-25); data = n × (alert ID u8, config::AlertNotify
 //            u8), only those not at the default
+//   107      spare I/O enables (FW-26); data = u8, bit n = config::Spare n. Absent or
+//            unreadable = all off
 //   110 + ch calibration for channel ch; data = n u8, then n × (volts f32, psi f32)
 //   120 + f  feature setting (FW-25), f = config::Feature; data = u8 (0 off, 1 observe, 2 on).
 //            Absent or unreadable = off
@@ -54,6 +56,7 @@ constexpr uint8_t kIdConsolePass = 103;
 constexpr uint8_t kIdUvReset     = 104;
 constexpr uint8_t kIdValveReset  = 105;
 constexpr uint8_t kIdAlertNotify = 106;
+constexpr uint8_t kIdSpares      = 107;
 constexpr uint8_t kIdCalBase     = 110;
 constexpr uint8_t kIdFeatureBase = 120;
 
@@ -163,6 +166,11 @@ size_t encode_config(const Config& cfg, uint8_t* out, size_t cap) {
     buf[0] = static_cast<uint8_t>(cfg.feature(static_cast<config::Feature>(i)));
     if (!put_record(out, cap, &pos, static_cast<uint8_t>(kIdFeatureBase + i), buf, 1)) return 0;
   }
+  buf[0] = 0;
+  for (size_t i = 0; i < config::kSpareCount; ++i) {
+    if (cfg.spareEnabled(static_cast<config::Spare>(i))) buf[0] |= static_cast<uint8_t>(1u << i);
+  }
+  if (!put_record(out, cap, &pos, kIdSpares, buf, 1)) return 0;
   {
     uint8_t set[2 * alerts::kAlertCount];
     size_t  n = 0;
@@ -308,6 +316,12 @@ LoadReport decode_config(const uint8_t* data, size_t len, Config& cfg, const Mig
       const bool ok = n == 1 && d[0] <= static_cast<uint8_t>(config::FeatureMode::On);
       cfg.setFeature(static_cast<config::Feature>(id - kIdFeatureBase),
                      ok ? static_cast<config::FeatureMode>(d[0]) : config::FeatureMode::Off);
+      if (!ok) ++r.defaulted;
+    } else if (id == kIdSpares) {
+      const bool ok = n == 1 && (d[0] >> config::kSpareCount) == 0;
+      for (size_t i = 0; i < config::kSpareCount; ++i) {
+        cfg.setSpareEnabled(static_cast<config::Spare>(i), ok && (d[0] >> i & 1));
+      }
       if (!ok) ++r.defaulted;
     } else if (id == kIdAlertNotify) {
       // An alert this firmware doesn't know, or a safety one, is refused and counted.

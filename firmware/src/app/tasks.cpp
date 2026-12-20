@@ -35,6 +35,7 @@
 #include "logic/alerts.h"
 #include "logic/journal.h"
 #include "logic/sim_plant.h"
+#include "logic/spare_io.h"
 #include "service/console.h"
 #include "service/console_cmd.h"
 #include "service/ota_esp.h"
@@ -69,8 +70,6 @@ namespace aqualink::app {
 
 namespace {
 
-constexpr uint8_t kValveRelayMask = 0x01;  // K1, Relay 1 (FR-V1)
-
 // SNTP over the LAN's internet access; with none, the RTC carries the time (§7.4).
 constexpr const char* kNtp1 = "pool.ntp.org";
 constexpr const char* kNtp2 = "time.cloudflare.com";
@@ -85,13 +84,15 @@ clock::Clock           g_clock;  // logic task only, after start()
 SemaphoreHandle_t      g_model = nullptr;
 
 // --- queues -------------------------------------------------------------------------------
-enum class PanelAction : uint8_t { Clear, Shutdown, Enable, NextReset, SetFeature };
+enum class PanelAction : uint8_t { Clear, Shutdown, Enable, NextReset, SetFeature, SetSpare };
 
-// SetFeature carries what the page showed, so a console change in between can't alter it.
+// SetFeature and SetSpare carry what the page showed, so a console change in between can't alter it.
 struct PanelMsg {
   PanelAction         action;
   config::Feature     feature = config::Feature::Count;
   config::FeatureMode mode    = config::FeatureMode::Off;
+  config::Spare       spare   = config::Spare::Count;
+  bool                enable  = false;
 };
 
 struct LogLine {
@@ -100,7 +101,7 @@ struct LogLine {
 };
 
 QueueHandle_t q_di     = nullptr;  // controller::DiFrame, mailbox
-QueueHandle_t q_out    = nullptr;  // interlock::Outputs, mailbox
+QueueHandle_t q_out    = nullptr;  // controller::Drive, mailbox
 QueueHandle_t q_state  = nullptr;  // controller::Snapshot, mailbox
 QueueHandle_t q_btn    = nullptr;  // uint8_t button bits
 QueueHandle_t q_panel  = nullptr;  // PanelMsg, written by ui only
@@ -214,8 +215,8 @@ void io_task(void*) {
 
   debounce::Debouncer di;
   sim::Plant          plant;
-  interlock::Outputs  want{false, false};     // q_out has start()'s before the first pass
-  interlock::Outputs  written{false, false};
+  controller::Drive   want;  // q_out has start()'s before the first pass
+  controller::Drive   written;
   uint32_t            pass         = 0;
   uint32_t            write_errors = 0;
   bool                first        = true;
@@ -240,13 +241,10 @@ void io_task(void*) {
           case console::SimKnob::Mains: plant.mains = v;         break;
         }
       }
-      raw = plant.inputs(want, millis() / 1000);
+      raw = plant.inputs(want.safety, millis() / 1000);
       ok  = true;
     } else {
       ok = board_read_inputs(&raw);
-#ifdef AQUALINK_BENCH
-      raw = bench::viqua_contact(raw, want.uv_power, millis());
-#endif
     }
     if (ok) {
       di.sample(raw);
@@ -257,16 +255,20 @@ void io_task(void*) {
     xQueueOverwrite(q_di, &frame);
 
     // Outputs: on change, and re-asserted once a second. Valve first, so a close never
-    // waits behind the AC write. A sim build holds both off (FR-DX1).
-    interlock::Outputs drive = AQUALINK_SIM ? interlock::Outputs{false, false} : want;
-    if (first || drive.valve_relay != written.valve_relay ||
-        drive.uv_power != written.uv_power || pass % debounce::kIoRateHz == 0) {
-      const bool v_ok = board_write_relays(drive.valve_relay ? kValveRelayMask : 0);
-      const bool a_ok = board_write_ac_relay(drive.uv_power);
+    // waits behind the AC write. K2-K4 share K1's
+    // register, whose K1 bit comes only from the interlock. A sim build holds all off (FR-DX1).
+    const controller::Drive drive = AQUALINK_SIM ? controller::Drive{} : want;
+    const bool changed = first || drive.safety.valve_relay != written.safety.valve_relay ||
+                         drive.safety.uv_power != written.safety.uv_power ||
+                         drive.spares != written.spares;
+    if (changed || pass % debounce::kIoRateHz == 0) {
+      const bool v_ok =
+          board_write_relays(spare::dc_mask(drive.safety.valve_relay, drive.spares));
+      const bool a_ok = board_write_ac_relay(drive.safety.uv_power);
       if (v_ok && a_ok) {
-        if (first || drive.valve_relay != written.valve_relay ||
-            drive.uv_power != written.uv_power) {
-          LOG_I("io", "relays valve=%d uv=%d", drive.valve_relay, drive.uv_power);
+        if (changed) {
+          LOG_I("io", "relays valve=%d uv=%d spares=0x%02x", drive.safety.valve_relay,
+                drive.safety.uv_power, drive.spares);
         }
         written = drive;
         first   = false;
@@ -349,6 +351,17 @@ void reply_features() {
   }
 }
 
+// FR-A9, FR-DI4.
+void reply_spares() {
+  for (size_t i = 0; i < config::kSpareCount; ++i) {
+    const auto s = static_cast<config::Spare>(i);
+    char       msg[48];
+    snprintf(msg, sizeof msg, "spare %s=%s", config::wire(s),
+             g_cfg.spareEnabled(s) ? "enabled" : "disabled");
+    reply(msg);
+  }
+}
+
 // FR-C8: each info alert's setting, and what the features make of it now.
 void reply_alerts() {
   for (size_t i = 0; i < alerts::kAlertCount; ++i) {
@@ -427,6 +440,17 @@ void run_command(const console::Command& c, clock::Now now) {
     }
     case console::Kind::FeatureShow:
       reply_features();
+      break;
+    case console::Kind::SpareSet: {
+      g_ctl.setSpareEnabled(c.spare, c.arg != 0);
+      snprintf(msg, sizeof msg, "spare %s=%s", config::wire(c.spare),
+               c.arg != 0 ? "enabled" : "disabled");
+      post_event(storage::make_event(storage::EventKind::Setting, now, "%s", msg));
+      reply(msg);
+      break;
+    }
+    case console::Kind::SpareShow:
+      reply_spares();
       break;
     case console::Kind::AlertSet: {
       const auto n = static_cast<config::AlertNotify>(c.arg);
@@ -560,6 +584,12 @@ void run_mqtt(const MqttRequest& rq, const comms::ConfigSet* set, clock::Now now
       reason        = cr.reason;
       break;
     }
+    case comms::Action::SpareRelay: {
+      const auto cr = g_ctl.spareCommand(rq.in.spare, rq.in.arg != 0);
+      result        = interlock::wire(cr.result);
+      reason        = cr.reason;
+      break;
+    }
     case comms::Action::Ack:
       switch (g_ctl.ack(rq.in.alert, alerts::AckSource::Remote, now)) {
         case alerts::AckResult::Ok:            break;
@@ -658,6 +688,15 @@ void logic_task(void*) {
           post_event(storage::make_event(storage::EventKind::Setting, now, "%s", what));
           break;
         }
+        case PanelAction::SetSpare: {
+          char what[48];
+          snprintf(what, sizeof what, "spare %s=%s", config::wire(pm.spare),
+                   pm.enable ? "enabled" : "disabled");
+          LOG_I("logic", "panel %s", what);
+          g_ctl.setSpareEnabled(pm.spare, pm.enable);
+          post_event(storage::make_event(storage::EventKind::Setting, now, "%s", what));
+          break;
+        }
       }
     }
     console::Command c;
@@ -673,7 +712,7 @@ void logic_task(void*) {
       warm_boot::save(g_ctl.warmRecord(now));
       warm_boot::stop_backstop();
     }
-    const interlock::Outputs   out  = g_ctl.outputs();
+    const controller::Drive    out  = g_ctl.drive();
     const controller::Snapshot snap = g_ctl.snapshot(now);
     const bool     restart   = g_ctl.restartDue(now);
     const uint32_t open_hold = g_ctl.interlock().openHoldLeft(now);
@@ -767,6 +806,12 @@ void ui_task(void*) {
             pm.mode    = config::next_mode(snap.features[static_cast<size_t>(pm.feature)]);
             send       = have;
             break;
+          case ui::Action::NextSpare:
+            pm.action = PanelAction::SetSpare;
+            pm.spare  = panel.spare();
+            pm.enable = !snap.spare_enabled[static_cast<size_t>(pm.spare)];
+            send      = have;
+            break;
           case ui::Action::None:         send = false;               break;
         }
         if (send && xQueueSend(q_panel, &pm, 0) != pdTRUE) LOG_E("ui", "panel action dropped");
@@ -782,7 +827,7 @@ void ui_task(void*) {
     const size_t   n_recs = std::min(health.count, comms::kHealthMaxAlerts);
     const ui::View view{have ? &snap : nullptr, health.recs, n_recs, health.count,
                         have_net ? &net : nullptr, panel.armed(), AQUALINK_SIM != 0,
-                        panel.feature()};
+                        panel.feature(), panel.spare()};
     ui::render(panel.page(), view, &screen);
     for (size_t r = 0; r < ui::kRows; ++r) {
       if (!drawn_once || std::strcmp(screen.line[r], shown.line[r]) != 0 ||
@@ -832,6 +877,12 @@ void print_status() {
   for (size_t i = 0; i < config::kFeatureCount; ++i) {
     n += snprintf(m + n, sizeof m - n, " %s=%s", config::wire(static_cast<config::Feature>(i)),
                   config::wire(s.features[i]));
+  }
+  reply(m);
+  n = snprintf(m, sizeof m, "spares on=0x%02x enabled", s.spare_relays);
+  for (size_t i = 0; i < config::kSpareCount; ++i) {
+    if (!s.spare_enabled[i]) continue;
+    n += snprintf(m + n, sizeof m - n, " %s", config::wire(static_cast<config::Spare>(i)));
   }
   reply(m);
   snprintf(m, sizeof m, "control=%s boot=%s di=0x%02x valid=0x%02x uptime_s=%u log_dropped=%u",
@@ -928,6 +979,8 @@ void handle_line(const char* line, bool net) {
       reply("reset show | reset uv off|hold confirm | reset valve close|reopen|hold confirm");
       reply("feature show | feature <name> off|observe|on confirm");
       reply("  pressure, pump, mains, droplet, temperature");
+      reply("spare show | spare <name> enable|disable confirm");
+      reply("  relay2, relay3, relay4, input6, input7, input8");
       reply("alert show | alert <id> log_only|notify|default confirm");
       reply("memory show | data reset confirm (bench calibration and lamp record)");
       reply("net show | net wifi <ssid> [<pass>] confirm");
@@ -1071,10 +1124,11 @@ struct Link {
   bool                 disc_due      = false;
   uint32_t             next_disc_ms  = 0;      // after a failed Discovery publish
   config::FeatureMode  disc_features[config::kFeatureCount] = {};  // as Discovery has them
+  bool                 disc_spares[config::kSpareCount] = {};
   bool                 config_due    = false;  // state/config (§3.8)
   uint32_t             next_config_ms = 0;
   comms::AwayTracker   away;
-  comms::TopicGate     gate_uv, gate_valve, gate_pump, gate_health;
+  comms::TopicGate     gate_uv, gate_valve, gate_pump, gate_spare, gate_health;
   // Reassembly of a message the client hands over in pieces.
   uint8_t              in_buf[comms::kConfigMaxBytes];
   char                 in_topic[96]  = {};
@@ -1271,7 +1325,8 @@ void publish_states(uint32_t ms) {
   };
   const Item items[] = {{&l.gate_uv, "state/uv", comms::build_uv},
                         {&l.gate_valve, "state/valve", comms::build_valve},
-                        {&l.gate_pump, "state/pump", comms::build_pump}};
+                        {&l.gate_pump, "state/pump", comms::build_pump},
+                        {&l.gate_spare, "state/spare", comms::build_spare}};
   for (const Item& it : items) {
     const size_t   nc = it.build(s, g_cmp, sizeof g_cmp, true);
     const uint32_t h  = comms::fnv1a(g_cmp, nc);
@@ -1305,16 +1360,19 @@ void publish_states(uint32_t ms) {
   }
 }
 
-// Discovery, on connect, on HA birth, and when a feature setting changes (FR-C8).
+// Discovery, on connect, on HA birth, and when a feature setting or a spare's enable changes
+// (FR-C8, FR-A9).
 void publish_discovery(uint32_t ms) {
   Link&                l = g_link;
   controller::Snapshot s{};
   if (xQueuePeek(q_state, &s, 0) != pdTRUE) return;
-  if (l.force_all || std::memcmp(s.features, l.disc_features, sizeof s.features) != 0) {
+  if (l.force_all || std::memcmp(s.features, l.disc_features, sizeof s.features) != 0 ||
+      std::memcmp(s.spare_enabled, l.disc_spares, sizeof s.spare_enabled) != 0) {
     l.disc_due = true;
   }
   if (!l.disc_due || static_cast<int32_t>(ms - l.next_disc_ms) < 0) return;
-  const size_t n = comms::build_discovery(l.device_id, l.fw, s.features, g_disc, sizeof g_disc);
+  const size_t n = comms::build_discovery(l.device_id, l.fw, s.features, s.spare_enabled, g_disc,
+                                          sizeof g_disc);
   char         t[96];
   snprintf(t, sizeof t, "homeassistant/device/%s/config", l.device_id);
   if (n == 0 || l.mqtt.publish(t, 1, true, reinterpret_cast<const uint8_t*>(g_disc), n) == 0) {
@@ -1325,6 +1383,7 @@ void publish_discovery(uint32_t ms) {
   l.disc_due     = false;
   l.next_disc_ms = ms;
   std::memcpy(l.disc_features, s.features, sizeof l.disc_features);
+  std::memcpy(l.disc_spares, s.spare_enabled, sizeof l.disc_spares);
   LOG_I("comms", "discovery len=%u", static_cast<unsigned>(n));
 }
 
@@ -1648,7 +1707,7 @@ void start(controller::BootReason reason, int64_t rtc_unix, const char* fw,
   snprintf(g_link.fw, sizeof g_link.fw, "%s", fw);
   g_model = xSemaphoreCreateMutex();
   q_di    = xQueueCreate(1, sizeof(controller::DiFrame));
-  q_out   = xQueueCreate(1, sizeof(interlock::Outputs));
+  q_out   = xQueueCreate(1, sizeof(controller::Drive));
   q_state = xQueueCreate(1, sizeof(controller::Snapshot));
   q_btn   = xQueueCreate(8, sizeof(uint8_t));
   q_panel = xQueueCreate(4, sizeof(PanelMsg));
@@ -1714,7 +1773,7 @@ void start(controller::BootReason reason, int64_t rtc_unix, const char* fw,
   g_alerts.setObserver(&g_journal);
   g_ctl.begin(reason, rep, g_clock.now(), boot);
   // Before io starts: its first pass writes a held relay on again, not off (FR-A8).
-  const interlock::Outputs out = g_ctl.outputs();
+  const controller::Drive out = g_ctl.drive();
   xQueueOverwrite(q_out, &out);
   if (AQUALINK_SIM) LOG_W("app", "SIMULATION BUILD: inputs simulated, relays held off");
 

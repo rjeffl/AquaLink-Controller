@@ -108,6 +108,8 @@ void test_round_trip_all_settings() {
   a.setControlMode(ControlMode::Auto);
   a.setUvReset(config::UvReset::Off);
   a.setValveReset(config::ValveReset::Hold);
+  a.setSpareEnabled(config::Spare::Relay4, true);
+  a.setSpareEnabled(config::Spare::Input6, true);
   a.setDeviceId("well-2");
   config::ChannelCal cal{};
   cal.n      = 2;
@@ -122,6 +124,9 @@ void test_round_trip_all_settings() {
                              storage::kMigrationCount);
   TEST_ASSERT_TRUE(b.uvReset() == config::UvReset::Off);
   TEST_ASSERT_TRUE(b.valveReset() == config::ValveReset::Hold);
+  for (size_t i = 0; i < config::kSpareCount; ++i) {
+    TEST_ASSERT_EQUAL(i == 2 || i == 3, b.spareEnabled(static_cast<config::Spare>(i)));
+  }
   TEST_ASSERT_TRUE(r.status == LoadStatus::Loaded);
   TEST_ASSERT_FALSE(r.warn);
   TEST_ASSERT_EQUAL_UINT16(config::kSchema, r.stored_schema);
@@ -228,6 +233,7 @@ void test_bad_local_settings_take_defaults() {
   blob[find_record(blob, 100)] = 7;  // no such control mode
   blob[find_record(blob, 104)] = 2;
   blob[find_record(blob, 105)] = 3;
+  blob[find_record(blob, 107)] = 0x7F;  // a bit no spare has: none is trusted
   fix_crc(blob);
   Config              c;
   storage::LoadReport r = storage::decode_config(blob.data(), blob.size(), c, nullptr, 0);
@@ -235,6 +241,9 @@ void test_bad_local_settings_take_defaults() {
   TEST_ASSERT_TRUE(c.controlMode() == ControlMode::Manual);  // the safe default
   TEST_ASSERT_TRUE(c.uvReset() == config::UvReset::Off);
   TEST_ASSERT_TRUE(c.valveReset() == config::ValveReset::Close);
+  for (size_t i = 0; i < config::kSpareCount; ++i) {
+    TEST_ASSERT_FALSE(c.spareEnabled(static_cast<config::Spare>(i)));
+  }
 }
 
 // --- migration ---------------------------------------------------------------------------

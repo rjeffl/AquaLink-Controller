@@ -12,7 +12,8 @@ const char* prompt(Action a) {
     case Action::Shutdown:     return "B again: shut down";
     case Action::Enable:       return "B again: enable";
     case Action::NextReset:
-    case Action::NextFeature:  return "C again: change";
+    case Action::NextFeature:
+    case Action::NextSpare:    return "C again: change";
     case Action::None:         return "";
   }
   return "";

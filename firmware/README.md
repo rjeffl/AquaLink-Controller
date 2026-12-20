@@ -62,9 +62,11 @@ settings below.
 
 By default a reboot, panic or watchdog reset keeps UV powered, and the valve closes and then
 reopens after about 30–40 s. Both go off, and in `manual` wait for a command, after a power
-loss, a third crash within 10 minutes, the first update from a build without FW-23, or
-anything else that makes the saved record doubtful. `status` gives the reason. Don't rely on
-held relays until BN-08 passes.
+loss, a third crash within 10 minutes, the first update
+from a build with another record version (before FW-26, say), or
+anything else that makes the saved record doubtful. `status` gives the reason. The spare relays
+(below) hold through any of these resets that keeps the record, whatever the two settings, and go
+off with the rest otherwise.
 
 ```
 reset show                            # the settings, used at the next reset
@@ -93,6 +95,20 @@ data reset confirm                             # before installation: calibratio
 None of these can be changed over MQTT. Thresholds can, through `cmd/config` or HA's number
 entities (contract §4.6). `data reset` keeps every setting and never clears a latched fault.
 `src/logic/features.h` says how a later task adds a feature's code.
+
+## Spare relays and inputs (FW-26)
+
+K2–K4 and DI 6–8, each disabled until enabled here or on the panel (its page, then C twice):
+
+```
+spare show
+spare relay2|relay3|relay4|input6|input7|input8 enable|disable confirm
+```
+
+Once enabled, HA gets a switch or a sensor for it. The relays are switched only over MQTT
+(`cmd/relay2` to `cmd/relay4`, `on` or `off`), and disabling one turns it off. No command can name
+K1 or the AC relay, and nothing about a spare reaches the interlock. **Never wire a spare relay
+into the valve branch or across the Viqua contact on the installed panel** (FR-A9).
 
 ## Event and log rings (FW-11)
 

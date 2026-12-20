@@ -12,14 +12,9 @@
 #include <cstring>
 
 #include "app/warm_boot.h"
-#include "logic/controller.h"
 #include "service/ota_esp.h"
 
 namespace aqualink::bench {
-
-namespace {
-constexpr uint32_t kWarmupMs = 15000;
-}
 
 bool handle(const char* line, void (*reply)(const char*)) {
   if (std::strncmp(line, "bench", 5) != 0) return false;
@@ -43,18 +38,6 @@ bool handle(const char* line, void (*reply)(const char*)) {
     reply("BENCH BUILD: bench panic|iwdt|twdt|corrupt|rollback confirm");
   }
   return true;
-}
-
-uint8_t viqua_contact(uint8_t raw, bool uv_power, uint32_t now_ms) {
-  static bool     first = true, was_on = false, held = false;
-  static uint32_t on_at = 0;
-  if (first) held = uv_power;
-  if (uv_power && !was_on) on_at = now_ms;
-  if (!uv_power) held = false;
-  first  = false;
-  was_on = uv_power;
-  const bool ready = uv_power && (held || now_ms - on_at >= kWarmupMs);
-  return ready ? raw & ~controller::kDiNotReady : raw | controller::kDiNotReady;
 }
 
 }  // namespace aqualink::bench

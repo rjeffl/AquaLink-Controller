@@ -164,7 +164,7 @@ void early_bus_begin() {
   delay(2);
 }
 
-EarlyOffReport relays_write_early(bool hold_dc, bool hold_ac) {
+EarlyOffReport relays_write_early(uint8_t hold_dc, bool hold_ac) {
   if (!g_early_bus) return EarlyOffReport{EarlyOff::BusFailed, EarlyOff::BusFailed};
   // The latch alone, not the direction: a relay pin still configured as an output goes
   // low. M5GFX pulses GPIO 3 again inside M5.begin(), which resets the expander to its
@@ -173,7 +173,10 @@ EarlyOffReport relays_write_early(bool hold_dc, bool hold_ac) {
   // relay closes for one I2C transaction. It does not: no contact closed through five
   // power cycles on a logic analyzer (bench, 2026-10-07).
   EarlyOffReport r;
-  r.dc = hold_dc ? EarlyOff::Held : early_write(kExpanderB, kRegOutput0, 0x00);
+  // K1-K4 share this latch, so one can be held while another goes off (FR-A8, FR-A9): one write,
+  // in which a held relay's bit doesn't change.
+  r.dc = early_write(kExpanderB, kRegOutput0, hold_dc & kRelayBits);
+  if (r.dc == EarlyOff::Ok && hold_dc != 0) r.dc = EarlyOff::Held;
   // The AC relay: the latch alone, as above. A CPU reset (software, panic, interrupt or
   // task watchdog) leaves this expander's latch, REL_EN included, as it was: the relay stays
   // energized until this write (BN-02, 2026-12-09). After a chip reset GPIO 3 held it in
@@ -205,7 +208,7 @@ struct HeldBegin : m5::M5_STAMPLC {
 
 EarlyOffReport board_relays_off_early() {
   early_bus_begin();
-  return board_relays_write_early(false, false);
+  return board_relays_write_early(0, false);
 }
 
 RelayLatches board_latches_early() {
@@ -213,7 +216,7 @@ RelayLatches board_latches_early() {
   return g_early_bus ? read_latches(early_read) : RelayLatches{};
 }
 
-EarlyOffReport board_relays_write_early(bool hold_dc, bool hold_ac) {
+EarlyOffReport board_relays_write_early(uint8_t hold_dc, bool hold_ac) {
   return g_early_off = relays_write_early(hold_dc, hold_ac);
 }
 

@@ -81,8 +81,29 @@ void test_a_pages_round() {
     TEST_ASSERT_EQUAL(Page::Feature, p.page());
     TEST_ASSERT_EQUAL(i, static_cast<size_t>(p.feature()));
   }
+  for (size_t i = 0; i < config::kSpareCount; ++i) {  // and one a spare
+    p.press(Button::A, 4, false, false);
+    TEST_ASSERT_EQUAL(Page::Spare, p.page());
+    TEST_ASSERT_EQUAL(i, static_cast<size_t>(p.spare()));
+  }
   p.press(Button::A, 5, false, false);
   TEST_ASSERT_EQUAL(Page::Summary, p.page());
+}
+
+// FR-A9, FR-DI4: as for a feature.
+void test_spare_enable_needs_its_page_and_c_twice() {
+  Panel p;
+  while (p.page() != Page::Spare) p.press(Button::A, 0, false, false);
+  p.press(Button::A, 1, false, false);
+  TEST_ASSERT_TRUE(p.spare() == config::Spare::Relay3);
+  TEST_ASSERT_EQUAL(Action::None, p.press(Button::C, 100, false, false));
+  TEST_ASSERT_EQUAL(Action::NextSpare, p.armed());
+  TEST_ASSERT_EQUAL(Action::NextSpare, p.press(Button::C, 200, false, false));
+  TEST_ASSERT_TRUE(p.spare() == config::Spare::Relay3);
+  p.press(Button::C, 400, false, false);
+  p.poll(450, in(Rollup::Fault, 1));
+  TEST_ASSERT_EQUAL(Action::None, p.armed());
+  TEST_ASSERT_EQUAL(Page::Alerts, p.page());
 }
 
 // FR-C8: C twice on a feature's page. A fault that takes the screen drops what was armed, so C
@@ -472,6 +493,24 @@ void test_feature_page() {
   }
 }
 
+void test_spare_page() {
+  controller::Snapshot s = snap_ok();
+  s.spare_enabled[2]     = true;
+  s.spare_relays         = 0x08;
+  ui::Screen sc;
+  for (size_t i = 0; i < config::kSpareCount; ++i) {
+    ui::View v = view(&s);
+    v.spare    = static_cast<config::Spare>(i);
+    ui::render(Page::Spare, v, &sc);
+    assert_fits(sc);
+    TEST_ASSERT_EQUAL_STRING(i == 2 ? "Now enabled" : "Now disabled", sc.line[2]);
+    TEST_ASSERT_EQUAL_STRING(i == 2 ? "C: disable" : "C: enable", sc.line[3]);
+    TEST_ASSERT_EQUAL_STRING(i == 2 ? "State on" : "", sc.line[5]);
+    if (i == 2) TEST_ASSERT_EQUAL_STRING("relay4 3/6", sc.line[1]);
+    TEST_ASSERT_EQUAL_STRING("A>pg B:off C:set", sc.line[ui::kRows - 1]);
+  }
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_clear_needs_c_twice_with_a_latch);
@@ -482,6 +521,8 @@ int main(int, char**) {
   RUN_TEST(test_reset_page);
   RUN_TEST(test_feature_setting_needs_its_page_and_c_twice);
   RUN_TEST(test_feature_page);
+  RUN_TEST(test_spare_page);
+  RUN_TEST(test_spare_enable_needs_its_page_and_c_twice);
   RUN_TEST(test_a_cancels_without_paging);
   RUN_TEST(test_panel_clear_only_from_c_twice);
   RUN_TEST(test_fault_forces_alert_page);

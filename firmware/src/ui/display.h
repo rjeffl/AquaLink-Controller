@@ -49,6 +49,7 @@ struct View {
   Action                      armed;
   bool                        sim;  // the stamplc_sim build
   config::Feature             feature = config::Feature::Pressure;  // the feature page's
+  config::Spare               spare   = config::Spare::Relay2;       // the spare page's
 };
 
 const char* title(Page p);

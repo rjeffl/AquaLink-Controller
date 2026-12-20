@@ -221,6 +221,27 @@ void test_feature_commands() {
   }
 }
 
+// FW-26: an enable needs `confirm`, and no line switches a relay or names K1.
+void test_spare_commands() {
+  for (size_t i = 0; i < config::kSpareCount; ++i) {
+    const auto        s    = static_cast<config::Spare>(i);
+    const std::string line = std::string("spare ") + config::wire(s);
+    auto              c    = parse((line + " enable confirm").c_str());
+    TEST_ASSERT_EQUAL(Kind::SpareSet, c.kind);
+    TEST_ASSERT_TRUE(c.spare == s);
+    TEST_ASSERT_EQUAL(1, c.arg);
+    c = parse((line + " disable confirm").c_str());
+    TEST_ASSERT_EQUAL(Kind::SpareSet, c.kind);
+    TEST_ASSERT_EQUAL(0, c.arg);
+  }
+  TEST_ASSERT_EQUAL(Kind::SpareShow, parse("spare show").kind);
+  for (const char* bad : {"spare relay2 enable", "spare relay1 enable confirm", "spare", "relay2 on",
+                          "spare relay2 on confirm", "spare input5 enable confirm",
+                          "spare relay2 confirm", "spare ac enable confirm"}) {
+    TEST_ASSERT_EQUAL_MESSAGE(Kind::Unknown, parse(bad).kind, bad);
+  }
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_basic_commands);
@@ -238,5 +259,6 @@ int main(int, char**) {
   RUN_TEST(test_ota_begin);
   RUN_TEST(test_storage_commands);
   RUN_TEST(test_feature_commands);
+  RUN_TEST(test_spare_commands);
   return UNITY_END();
 }
