@@ -1034,7 +1034,7 @@ Goal: pressure is calibrated and activated on the transducers wired at Phase 1A,
 low-pressure alert returns. The firmware tasks here are part of the full build and finish before
 BN-09; only DP-04 is done on site.
 
-#### [ ] FW-09 Pressure pipeline
+#### [x] FW-09 Pressure pipeline
 
 - **Depends on:** FW-01, FW-02, FW-25
 - **Covers:** FR-P1 (freshness) to FR-P9, FR-C3
@@ -1047,6 +1047,16 @@ BN-09; only DP-04 is done on site.
   uncalibrated, so `observe` shows pressures from cutover.
 - **Done when:** native tests run synthetic traces through every path, including stale
   Modbus and an out-of-window rail.
+- **Result** (2026-12-20): done on the host, and not called by the firmware yet. For later tasks:
+  - `sensors/analog` has the Modbus and rail health with their two alerts, apart from
+    `sensors/pressure`, because `pump` and `temperature` share them. FW-14 and FW-24 use it, and
+    it runs while any of the three measures.
+  - **The PRD left the "stable" band open.** It's 0.5 psi on each channel (FR-P7), a constant in
+    `pressure.h`. DP-03's `observe` data should show an auto-zero on most quiet nights and none
+    during a draw.
+  - **For FW-13:** FR-FC2's qualifying sample wants "pressures stable" at a flow above 1 gpm. FR-P7's
+    `stable` is rarely true then, because 1 gpm moves the tank by about 3 to 4 psi a minute.
+    It needs its own rule, such as a slope limit.
 
 #### [x] FW-10 Modbus master and Waveshare driver
 
@@ -1095,6 +1105,11 @@ BN-09; only DP-04 is done on site.
   topics, Discovery entities and calibration commands, under the `pressure` feature (FW-25), so a
   missing Waveshare never raises a fault until it's `on`. FR-P9's tripped state takes pump
   on/off from DI 4 until `pump` is `on`, because pressure is activated first.
+  FW-09 leaves these to connect (call order in `sensors/pressure.h`):
+  - Every good read must reach `sample()`: a queue from `io`, not a mailbox.
+  - Call `stop()` from `Controller::setFeature()` when a feature goes `off`, `forget()` from
+    `Controller::benchDataReset()` (FR-C9) and `flush()` from `Controller::flush()`.
+  - Show `norm_v` on the console: it's the voltage to enter in `cal`.
 - **Done when:** on the bench with BN-06's voltage source, pressure entities appear in HA,
   and the Phase 1A interlock behavior is unchanged (BN-09 reruns the fault list on the full build).
 

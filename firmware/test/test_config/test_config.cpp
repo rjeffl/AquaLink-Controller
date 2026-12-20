@@ -190,6 +190,9 @@ void test_calibration_table() {
   ChannelCal bad = cal;
   bad.pts[2].volts = 2.5f;  // not rising
   TEST_ASSERT_FALSE(c.setCalibration(1, bad));
+  bad            = cal;
+  bad.pts[2].psi = 50.0f;  // not rising
+  TEST_ASSERT_FALSE(c.setCalibration(1, bad));
   bad   = cal;
   bad.n = kCalMaxPoints + 1;
   TEST_ASSERT_FALSE(c.setCalibration(1, bad));

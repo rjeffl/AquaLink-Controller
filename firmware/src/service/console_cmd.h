@@ -26,6 +26,7 @@
 //   device id <id> confirm                                (contract §1.1)
 //   console password <password> confirm                   (FR-DX6, FR-C5)
 //   cal p1|p2 <volts>:<psi> ... confirm | cal p1|p2 clear confirm | cal show  (FR-C3)
+//     volts: the output scaled to a 5.000 V supply, 5 x output / supply (sensors/pressure.h)
 //   log on|off                log level error|warn|info|debug|trace   (FR-DX5)
 //   log show [<n>|all]       events show [<n>|all]       storage status  (FR-A2, FR-DX5)
 //   ota begin <size> <signature hex> confirm | ota status          (FR-C5, network only)

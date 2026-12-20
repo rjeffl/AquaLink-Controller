@@ -237,7 +237,9 @@ bool valid_cal(const ChannelCal& cal) {
   if (cal.n > kCalMaxPoints) return false;
   for (size_t i = 0; i < cal.n; ++i) {
     if (!std::isfinite(cal.pts[i].volts) || !std::isfinite(cal.pts[i].psi)) return false;
-    if (i > 0 && !(cal.pts[i].volts > cal.pts[i - 1].volts)) return false;
+    if (i > 0 && !(cal.pts[i].volts > cal.pts[i - 1].volts && cal.pts[i].psi > cal.pts[i - 1].psi)) {
+      return false;
+    }
   }
   return true;
 }

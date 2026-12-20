@@ -238,7 +238,7 @@ void test_the_largest_config_fits_its_record() {
   TEST_ASSERT_TRUE(c.setNet(n));
   config::ChannelCal cal{};
   cal.n = config::kCalMaxPoints;
-  for (size_t i = 0; i < cal.n; ++i) cal.pts[i] = {static_cast<float>(i), 1.0f};
+  for (size_t i = 0; i < cal.n; ++i) cal.pts[i] = {static_cast<float>(i), static_cast<float>(i)};
   c.setCalibration(0, cal);
   c.setCalibration(1, cal);
   for (size_t i = 0; i < alerts::kAlertCount; ++i) {
