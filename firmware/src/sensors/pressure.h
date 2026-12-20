@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //
 // Pressure scaling, ratiometric correction, filtering, auto-zero and the low-pressure alerts
-// (FR-P2 to FR-P9, FR-C3). Task FW-09. FW-12 connects it to the bus, MQTT and the panel.
+// (FR-P2 to FR-P9, FR-C3). Task FW-09. logic/controller owns and calls it (FW-12).
 //
 // ARDUINO-FREE: builds under env:native (FR-DX4). Nothing here reaches the interlock.
 //
@@ -212,6 +212,7 @@ class PublishGate {
  public:
   bool due(const View& v, float deadband_psi, uint32_t now_ms, bool force) const;
   void sent(const View& v, uint32_t now_ms);
+  void reset() { have_ = false; }  // the feature went off
 
  private:
   bool     have_    = false;

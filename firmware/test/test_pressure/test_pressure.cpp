@@ -702,6 +702,15 @@ void test_forget() {  // FR-C9
   TEST_ASSERT_FALSE(a.v().have_offset);
   Rig b(&nvs);
   TEST_ASSERT_FALSE(b.v().have_offset);
+  // With the calibration cleared in the same step, nothing from the old one is left either.
+  a.cal(0, {{0.5f, 10.0f}});
+  a.run(15);
+  TEST_ASSERT_FLOAT_WITHIN(0.3f, a.v().p[0].psi, a.v().p[0].min);
+  a.cal(0, {});
+  a.p.forget(a.now());
+  TEST_ASSERT_FLOAT_WITHIN(0.3f, static_cast<float>(a.p1), a.v().p[0].psi);
+  a.run(1);
+  TEST_ASSERT_FLOAT_WITHIN(0.3f, static_cast<float>(a.p1), a.v().p[0].max);
 }
 
 // --- low pressure (FR-P9) -------------------------------------------------------------------

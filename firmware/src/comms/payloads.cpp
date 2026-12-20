@@ -53,6 +53,16 @@ size_t emit(const JsonDocument& doc, char* out, size_t cap) {
   return serializeJson(doc, out, cap);
 }
 
+// `v` in steps of 1/`per`; null if it isn't known. Adding zero turns -0 into 0.
+template <typename V>
+void number_or_null(V v, bool present, float value, double per) {
+  if (present && std::isfinite(value)) {
+    v = std::round(static_cast<double>(value) * per) / per + 0.0;
+  } else {
+    v = nullptr;
+  }
+}
+
 void add_alert(JsonArray arr, const alerts::AlertRecord& r) {
   JsonObject o = arr.add<JsonObject>();
   const alerts::AlertInfo& info = alerts::info(r.id);
@@ -150,6 +160,41 @@ size_t build_spare(const controller::Snapshot& s, char* out, size_t cap, bool co
     if (en) enabled.add(config::wire(sp));
   }
   doc["enabled"] = enabled;
+  return emit(doc, out, cap);
+}
+
+size_t build_pressure(const controller::Snapshot& s, char* out, size_t cap) {
+  constexpr double kPsi   = 100;   // 0.01 psi
+  constexpr double kMilli = 1000;  // 0.001 psi/s, 0.001 V
+  const pressure::View& v = s.pressure;
+  JsonDocument          doc;
+  stamp(doc, s.mono_s, s.unix_s);
+  static constexpr const char* kNames[config::kCalChannels] = {"p1", "p2"};
+  for (size_t i = 0; i < config::kCalChannels; ++i) {
+    const pressure::Channel& c = v.p[i];
+    JsonObject               o = doc[kNames[i]].to<JsonObject>();
+    number_or_null(o["psi"], c.valid, c.psi, kPsi);
+    number_or_null(o["mean_psi"], c.valid, c.mean, kPsi);
+    number_or_null(o["min_psi"], c.valid, c.min, kPsi);
+    number_or_null(o["max_psi"], c.valid, c.max, kPsi);
+    number_or_null(o["slope_psi_s"], c.valid, c.slope, kMilli);
+    o["valid"] = c.valid;
+    enum_or_null(o["fault"], pressure::wire(c.fault));
+    o["calibrated"] = c.calibrated;
+  }
+  number_or_null(doc["dp_psi"], v.dp_valid, v.dp, kPsi);
+  number_or_null(doc["dp_mean_psi"], v.dp_valid, v.dp_mean, kPsi);
+  number_or_null(doc["dp_offset_psi"], v.have_offset, v.dp_offset, kPsi);
+  number_or_null(doc["rail_v"], v.rail_valid, v.rail_v, kMilli);
+  doc["stable"]   = v.stable;
+  doc["interval"] = nullptr;  // FW-13
+  return emit(doc, out, cap);
+}
+
+size_t build_anomaly(const controller::Snapshot& s, char* out, size_t cap, bool compare) {
+  JsonDocument doc;
+  if (!compare) stamp(doc, s.mono_s, s.unix_s);
+  enum_or_null(doc["low_pressure"], pressure::wire(s.pressure.low));
   return emit(doc, out, cap);
 }
 

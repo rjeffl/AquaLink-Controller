@@ -80,8 +80,8 @@ The panel's "Reset" page changes the same settings: press C twice.
 
 Five features, `pressure`, `pump`, `mains`, `droplet` and `temperature`, are each `off` (the
 default), `observe` or `on` (FR-C8). `observe` measures and publishes without notifying. Only
-`mains` at `on` can move a relay: it closes the valve and cuts UV on a mains loss. Until a
-feature's own task is done, its setting only shows or hides its thresholds in HA.
+`mains` at `on` can move a relay: it closes the valve and cuts UV on a mains loss. `pressure` is
+built (FW-12). Until another feature's own task is done, its setting only shows or hides its thresholds in HA.
 
 ```
 feature show
@@ -96,19 +96,26 @@ None of these can be changed over MQTT. Thresholds can, through `cmd/config` or 
 entities (contract §4.6). `data reset` keeps every setting and never clears a latched fault.
 `src/logic/features.h` says how a later task adds a feature's code.
 
+## Pressure (FW-12)
+
+`feature pressure observe confirm` starts the Waveshare's readings through the pressure pipeline.
+P1, P2, ΔP, the rail and the low-pressure state then appear in HA and on the panel's summary and pump
+pages. Nothing about pressure reaches the interlock. `pressure show` prints the live values, the
+auto-zero offset and each channel's `volts`.
+
 ## Pressure calibration (FW-09, FR-C3)
 
 Up to 8 points per channel, with volts and psi both rising. One point shifts the nominal line; two
 or more set offset and span. `<volts>` is the transducer's output scaled to a 5.000 V supply:
-5 × output ÷ supply, both measured at the same time. A change clears the ΔP auto-zero history.
+5 × output ÷ supply, both measured at the same time. `pressure show` gives it for the present
+pressure, so a point is that `volts` and the gauge's reading. A change clears the ΔP auto-zero history.
 
 ```
+pressure show
 cal show
 cal p1|p2 <volts>:<psi> ... confirm
 cal p1|p2 clear confirm
 ```
-
-Nothing reads the transducers until FW-12 connects the pipeline.
 
 ## Spare relays and inputs (FW-26)
 

@@ -38,6 +38,19 @@ const char* tri(int8_t v, const char* on, const char* off) {
   return v < 0 ? "--" : v ? on : off;
 }
 
+bool has_pressure(const controller::Snapshot& n) {
+  return n.features[static_cast<size_t>(config::Feature::Pressure)] != config::FeatureMode::Off;
+}
+
+struct Psi {
+  char s[8];
+};
+Psi psi(bool valid, float v) {
+  Psi p{"--"};
+  if (valid) std::snprintf(p.s, sizeof p.s, "%.1f", static_cast<double>(v));
+  return p;
+}
+
 void header(Screen* s, const View& v, const char* name) {
   if (v.snap == nullptr) {
     row(s, 0, "%s%s", name, v.sim ? " SIM" : "");
@@ -70,7 +83,12 @@ void summary(Screen* s, const View& v) {
   }
   s->alert[2] = v_latch;
   row(s, 3, "Pump %s", tri(n.pump_on, "on", "off"));
-  row(s, 4, "Pressure: no sensor");
+  if (has_pressure(n)) {
+    const pressure::Channel* p = n.pressure.p;
+    row(s, 4, "P1 %s P2 %s", psi(p[0].valid, p[0].psi).s, psi(p[1].valid, p[1].psi).s);
+  } else {
+    row(s, 4, "Pressure: no sensor");
+  }
   row(s, 5, "Mode %s", config::wire(n.control_mode));
   if (n.shutdown_held) {
     row(s, 6, "SHUTDOWN (panel)");
@@ -88,7 +106,12 @@ void pump(Screen* s, const View& v) {
   const controller::Snapshot& n = *v.snap;
   row(s, 1, "Pump %s", tri(n.pump_on, "on", "off"));
   row(s, 2, "Mains %s", tri(n.mains, "on", "off"));
-  row(s, 3, "Tank: no sensor");
+  if (has_pressure(n)) {  // P1 is at the tank
+    row(s, 3, "Tank %s dP %s", psi(n.pressure.p[0].valid, n.pressure.p[0].psi).s,
+        psi(n.pressure.dp_valid, n.pressure.dp).s);
+  } else {
+    row(s, 3, "Tank: no sensor");
+  }
   row(s, 4, "Lamp %u.%u h", static_cast<unsigned>(n.lamp.lamp_h_tenths / 10),
       static_cast<unsigned>(n.lamp.lamp_h_tenths % 10));
   row(s, 5, "Lamp %u d %s", static_cast<unsigned>(n.lamp.lamp_d), lamp::wire(n.lamp.status));

@@ -21,6 +21,9 @@
 //   and `config_reset` when the config store reports one (FR-C2).
 // - **Spare relays and inputs** (FR-A9, FR-DI4) are in logic/spare_io. Nothing about them reaches
 //   the interlock; they share its boot rules: nothing turns on before validation.
+// - **Pressure** (FW-12) is in sensors/analog and sensors/pressure. It runs while the `pressure`
+//   feature measures, before the interlock's inputs have settled too, and its results go only
+//   to the snapshot and the alerts.
 // - **No method here clears a latch except panelClear()**, which the ui task calls after
 //   its confirm guard (FR-UI3). Commands pass straight to the interlock, which refuses.
 
@@ -36,6 +39,8 @@
 #include "logic/lamp.h"
 #include "logic/spare_io.h"
 #include "logic/warm_reset.h"
+#include "sensors/analog.h"
+#include "sensors/pressure.h"
 #include "storage/nvs_store.h"
 
 namespace aqualink::controller {
@@ -98,6 +103,7 @@ struct Snapshot {
   int32_t               restart_s;    // until a requested restart; -1 for none
   uint8_t               di_levels;
   uint8_t               di_valid;
+  pressure::View        pressure;     // all zero while the `pressure` feature is off
 };
 
 class Controller {
@@ -113,6 +119,11 @@ class Controller {
 
   // One logic tick with the latest debounced inputs.
   void tick(const DiFrame& di, Now now);
+
+  // Pressure (FR-P1 to FR-P9), after tick(): every Waveshare frame in order, then one
+  // pressureTick() with the same millisecond clock. Both do nothing while `pressure` is off.
+  void pressureFrame(const analog::Frame& f);
+  void pressureTick(uint32_t t_ms, Now now);
 
   interlock::Outputs outputs() const;
   // The same with K2-K4.
@@ -131,7 +142,8 @@ class Controller {
   void                 setUvReset(config::UvReset v) { cfg_.setUvReset(v); }
   void                 setValveReset(config::ValveReset v) { cfg_.setValveReset(v); }
 
-  // FR-C8, the same rule (contract §4.0a, §5.1). The alerts follow at once.
+  // FR-C8, the same rule (contract §4.0a, §5.1). The alerts follow at once, and a feature
+  // going off forgets its readings.
   void                 setFeature(config::Feature f, config::FeatureMode m, Now now);
   bool                 setAlertNotify(alerts::AlertId id, config::AlertNotify n, Now now);
   // FR-A9, FR-DI4, the same rule. Disabling a relay that's on turns it off.
@@ -144,9 +156,9 @@ class Controller {
   // key at fault, or `ignored` if every value is already in force.
   interlock::CmdResult configCommand(const config::Change* changes, size_t n);
 
-  // FR-C9: clears what the unit learned or counted on the bench: pressure calibration and the
-  // lamp's hours, starts and date. Settings, modes and latches stay, and no relay moves. A task
-  // that adds learned or counted data clears it here. False if the lamp write failed.
+  // FR-C9: clears what the unit learned or counted on the bench: pressure calibration,
+  // the auto-zero history, and the lamp's hours, starts and date. Settings, modes and latches stay, and no relay moves. A task
+  // that adds learned or counted data clears it here. False if a write failed.
   bool                 benchDataReset(Now now);
 
   // --- panel, after the ui task's confirm guard (FR-UI3, FR-UI4) ---
@@ -179,6 +191,8 @@ class Controller {
   interlock::PersistedModes loadModes();
   void              followReopen();
   uint8_t           spareRelays() const;
+  int8_t            pumpOn() const;  // Snapshot::pump_on
+  bool              pressureMeasures() const;
 
   config::Config&        cfg_;
   storage::Backend&      be_;
@@ -187,6 +201,8 @@ class Controller {
   interlock::Interlock   ilk_;
   lamp::Lamp             lamp_;
   spare::Relays          spares_;
+  analog::FrontEnd       analog_;
+  pressure::Pipeline     pressure_;
 
   BootReason boot_reason_  = BootReason::PowerOn;
   bool       started_      = false;

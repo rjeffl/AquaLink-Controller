@@ -222,6 +222,10 @@ Command parse(const char* line) {
     c.kind = Kind::MemoryShow;
     return c;
   }
+  if (is(a, "pressure") && is(b, "show") && w.n == 2) {
+    c.kind = Kind::PressureShow;
+    return c;
+  }
   if (is(a, "data") && is(b, "reset") && w.n == 3 && confirmed) {
     c.kind = Kind::DataReset;
     return c;

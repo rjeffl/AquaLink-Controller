@@ -114,6 +114,7 @@ QueueHandle_t q_result = nullptr;  // MqttResult, logic -> comms
 QueueHandle_t q_health = nullptr;  // comms::HealthAlerts, mailbox
 QueueHandle_t q_net    = nullptr;  // ui::NetView, mailbox, comms -> ui
 QueueHandle_t q_mb     = nullptr;  // modbus::View, mailbox, io -> comms
+QueueHandle_t q_frame  = nullptr;  // analog::Frame, io -> logic
 QueueHandle_t q_mbcmd  = nullptr;  // uint32_t commissioning baud, comms -> io
 QueueHandle_t q_event  = nullptr;  // storage::Event, any task -> store
 QueueHandle_t q_flog   = nullptr;  // LogLine, any task -> store, for the log ring
@@ -123,6 +124,7 @@ QueueHandle_t q_dump   = nullptr;  // DumpLine, store -> comms
 QueueHandle_t q_rtc    = nullptr;  // int64_t unix seconds, mailbox, logic -> io
 std::atomic<uint32_t> g_event_dropped{0};  // q_event was full: a gap the ring can't show
 std::atomic<uint32_t> g_flog_dropped{0};
+std::atomic<uint32_t> g_frame_dropped{0};
 std::atomic<bool>     g_ntp_synced{false};   // SNTP set the system clock; logic takes it
 std::atomic<bool>     g_dump_cancel{false};  // the session that asked has gone
 volatile uint32_t g_log_dropped = 0;
@@ -194,6 +196,15 @@ void reply(const char* text) {
   if (n > 0) queued_sink(line, static_cast<size_t>(n) < sizeof line ? n : sizeof line - 1);
 }
 
+// io only. Never blocks.
+void post_frame(const analog::Frame& f) {
+  if (xQueueSend(q_frame, &f, 0) == pdTRUE) return;
+  analog::Frame oldest;
+  xQueueReceive(q_frame, &oldest, 0);
+  xQueueSend(q_frame, &f, 0);
+  ++g_frame_dropped;
+}
+
 // --- io -----------------------------------------------------------------------------------
 
 void io_task(void*) {
@@ -212,6 +223,7 @@ void io_task(void*) {
   static EspRs485Port   rs485;
   static modbus::Master mb(rs485);
   mb.begin(millis());
+  uint32_t seen_ok = 0;
 
   debounce::Debouncer di;
   sim::Plant          plant;
@@ -285,6 +297,8 @@ void io_task(void*) {
     }
     mb.tick(millis());
     xQueueOverwrite(q_mb, &mb.view());
+    analog::Frame af;
+    if (analog::next_frame(mb.view(), &seen_ok, &af)) post_frame(af);
 
     // NTP's time into the RTC, for the next boot without a network (§7.4).
     int64_t rtc_unix = 0;
@@ -712,7 +726,13 @@ void logic_task(void*) {
       warm_boot::save(g_ctl.warmRecord(now));
       warm_boot::stop_backstop();
     }
-    const controller::Drive    out  = g_ctl.drive();
+    // The relays go out before any pressure work, so its flash writes can't hold up a close.
+    const controller::Drive out = g_ctl.drive();
+    xQueueOverwrite(q_out, &out);
+    // Emptied whatever the feature setting, so a feature switched on starts with current frames.
+    analog::Frame af;
+    while (xQueueReceive(q_frame, &af, 0) == pdTRUE) g_ctl.pressureFrame(af);
+    g_ctl.pressureTick(millis(), now);
     const controller::Snapshot snap = g_ctl.snapshot(now);
     const bool     restart   = g_ctl.restartDue(now);
     const uint32_t open_hold = g_ctl.interlock().openHoldLeft(now);
@@ -721,7 +741,6 @@ void logic_task(void*) {
     health.count = g_alerts.snapshot(health.recs, comms::kHealthMaxAlerts);
     xSemaphoreGive(g_model);
 
-    xQueueOverwrite(q_out, &out);
     xQueueOverwrite(q_state, &snap);
     xQueueOverwrite(q_health, &health);
 
@@ -891,6 +910,52 @@ void print_status() {
   reply(m);
 }
 
+// `volts` is what `cal` takes for the reading (FR-C3).
+void print_pressure() {
+  controller::Snapshot s{};
+  if (xQueuePeek(q_state, &s, 0) != pdTRUE) {
+    reply("no state yet");
+    return;
+  }
+  const auto mode = s.features[static_cast<size_t>(config::Feature::Pressure)];
+  if (mode == config::FeatureMode::Off) {
+    reply("pressure feature=off: not measured");
+    return;
+  }
+  const pressure::View& v   = s.pressure;
+  const char*           low = pressure::wire(v.low);
+  char                  m[log::kMaxLine - 4];
+  for (size_t i = 0; i < config::kCalChannels; ++i) {
+    const pressure::Channel& c   = v.p[i];
+    const unsigned           ch  = static_cast<unsigned>(i + 1);
+    const char*              cal = c.calibrated ? "calibrated" : "uncalibrated";
+    if (!c.valid) {
+      const char* why = pressure::wire(c.fault);
+      snprintf(m, sizeof m, "p%u invalid fault=%s %s", ch, why[0] ? why : "no reading yet", cal);
+    } else {
+      snprintf(m, sizeof m, "p%u volts=%.3f psi=%.2f mean=%.2f min=%.2f max=%.2f slope=%.3f %s",
+               ch, static_cast<double>(c.norm_v), static_cast<double>(c.psi),
+               static_cast<double>(c.mean), static_cast<double>(c.min),
+               static_cast<double>(c.max), static_cast<double>(c.slope), cal);
+    }
+    reply(m);
+  }
+  if (v.dp_valid) {
+    snprintf(m, sizeof m, "dp=%.2f mean=%.2f", static_cast<double>(v.dp),
+             static_cast<double>(v.dp_mean));
+    reply(m);
+  }
+  snprintf(m, sizeof m, "offset=%.3f from %u auto-zeros, %u since boot",
+           static_cast<double>(v.dp_offset), static_cast<unsigned>(v.offsets),
+           static_cast<unsigned>(v.zero_events));
+  reply(m);
+  snprintf(m, sizeof m, "rail=%.3f%s stable=%d draw=%d low=%s feature=%s frames_dropped=%u",
+           static_cast<double>(v.rail_v), v.rail_valid ? "" : " (none)", v.stable, v.draw,
+           low[0] ? low : "unknown", config::wire(mode),
+           static_cast<unsigned>(g_frame_dropped.load()));
+  reply(m);
+}
+
 // Asks the store task, which owns the rings. It answers through q_dump or the reply queue.
 bool ask_store(StoreRequest::What what, uint32_t arg) {
   const StoreRequest rq{what, arg};
@@ -986,6 +1051,7 @@ void handle_line(const char* line, bool net) {
       reply("net show | net wifi <ssid> [<pass>] confirm");
       reply("net mqtt <host> <port> <user> [<pass>] confirm");
       reply("device id <id> confirm | console password <pass> confirm");
+      reply("pressure show (its volts are what cal takes)");
       reply("cal show | cal p1|p2 <volts>:<psi> ... confirm | cal p1|p2 clear confirm");
       reply("log on|off | log level error|warn|info|debug|trace");
       reply("ota status | ota begin <size> <sig> confirm (scripts/ota_upload.py)");
@@ -1067,6 +1133,9 @@ void handle_line(const char* line, bool net) {
     case console::Kind::MemoryShow:
       print_memory();
       return;
+    case console::Kind::PressureShow:
+      print_pressure();
+      return;
     case console::Kind::ModbusShow:
       print_modbus();
       return;
@@ -1110,6 +1179,7 @@ struct Link {
   char                 console_pass[config::kConsolePassMax + 1] = {};
   uint32_t             away_stale_s  = 1800;
   bool                 diag_raw      = false;  // FR-DX2
+  float                p_deadband    = 0.5f;   // FR-P8
   uint32_t             next_diag_ms  = 0;
   bool                 wifi_started  = false;
   bool                 sntp_started  = false;
@@ -1128,7 +1198,8 @@ struct Link {
   bool                 config_due    = false;  // state/config (§3.8)
   uint32_t             next_config_ms = 0;
   comms::AwayTracker   away;
-  comms::TopicGate     gate_uv, gate_valve, gate_pump, gate_spare, gate_health;
+  comms::TopicGate     gate_uv, gate_valve, gate_pump, gate_spare, gate_anomaly, gate_health;
+  pressure::PublishGate gate_pressure;
   // Reassembly of a message the client hands over in pieces.
   uint8_t              in_buf[comms::kConfigMaxBytes];
   char                 in_topic[96]  = {};
@@ -1247,6 +1318,7 @@ void link_reload() {
   snprintf(id, sizeof id, "%s", g_cfg.deviceId());
   g_link.away_stale_s = g_cfg.u32(config::Key::AwayStaleS);
   g_link.diag_raw     = g_cfg.flag(config::Key::DiagRaw);
+  g_link.p_deadband   = g_cfg.real(config::Key::PDeadbandPsi);
   snprintf(g_link.console_pass, sizeof g_link.console_pass, "%s", g_cfg.consolePass());
   xSemaphoreGive(g_model);
   if (std::memcmp(&net, &g_link.net, sizeof net) == 0 && std::strcmp(id, g_link.device_id) == 0) {
@@ -1322,12 +1394,20 @@ void publish_states(uint32_t ms) {
     comms::TopicGate* gate;
     const char*       rel;
     size_t (*build)(const controller::Snapshot&, char*, size_t, bool);
+    bool              active = true;
   };
+  const bool pressure_on = s.features[static_cast<size_t>(config::Feature::Pressure)] !=
+                           config::FeatureMode::Off;
   const Item items[] = {{&l.gate_uv, "state/uv", comms::build_uv},
                         {&l.gate_valve, "state/valve", comms::build_valve},
                         {&l.gate_pump, "state/pump", comms::build_pump},
-                        {&l.gate_spare, "state/spare", comms::build_spare}};
+                        {&l.gate_spare, "state/spare", comms::build_spare},
+                        {&l.gate_anomaly, "state/anomaly", comms::build_anomaly, pressure_on}};
   for (const Item& it : items) {
+    if (!it.active) {
+      it.gate->reset();
+      continue;
+    }
     const size_t   nc = it.build(s, g_cmp, sizeof g_cmp, true);
     const uint32_t h  = comms::fnv1a(g_cmp, nc);
     if (!it.gate->due(h, ms, force)) continue;
@@ -1335,6 +1415,17 @@ void publish_states(uint32_t ms) {
     topic(t, sizeof t, it.rel);
     if (n > 0 && l.mqtt.publish(t, 0, false, reinterpret_cast<const uint8_t*>(g_out), n) != 0) {
       it.gate->sent(h, ms);
+    }
+  }
+
+  // FR-P8, FR-M4.
+  if (!pressure_on) {
+    l.gate_pressure.reset();
+  } else if (l.gate_pressure.due(s.pressure, l.p_deadband, ms, force)) {
+    const size_t n = comms::build_pressure(s, g_out, sizeof g_out);
+    topic(t, sizeof t, "state/pressure");
+    if (n > 0 && l.mqtt.publish(t, 0, false, reinterpret_cast<const uint8_t*>(g_out), n) != 0) {
+      l.gate_pressure.sent(s.pressure, ms);
     }
   }
 
@@ -1719,6 +1810,7 @@ void start(controller::BootReason reason, int64_t rtc_unix, const char* fw,
   q_health = xQueueCreate(1, sizeof(comms::HealthAlerts));
   q_net    = xQueueCreate(1, sizeof(ui::NetView));
   q_mb     = xQueueCreate(1, sizeof(modbus::View));
+  q_frame  = xQueueCreate(50, sizeof(analog::Frame));  // 2 s: logic's tick can wait on a flash write
   q_mbcmd  = xQueueCreate(2, sizeof(uint32_t));
   q_event  = xQueueCreate(16, sizeof(storage::Event));
   q_store  = xQueueCreate(4, sizeof(StoreRequest));

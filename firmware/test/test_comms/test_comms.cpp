@@ -6,6 +6,7 @@
 #include <ArduinoJson.h>
 #include <unity.h>
 
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -435,7 +436,7 @@ void test_discovery() {
   TEST_ASSERT_EQUAL_STRING("aqualink_aqualink", doc["dev"]["ids"][0]);
   TEST_ASSERT_EQUAL_STRING("aqualink/aqualink/status", doc["avty_t"]);
   JsonObjectConst cmps = doc["cmps"];
-  TEST_ASSERT_EQUAL(44 + 43, cmps.size());  // contract §6.2: fixed rows, config numbers
+  TEST_ASSERT_EQUAL(52 + 43, cmps.size());  // contract §6.2: fixed rows, config numbers
 
   const char* keys[] = {"health", "health_reason", "alert_count", "control_mode", "uv_enable",
                         "uv_power", "uv_state", "uv_ready", "uv_fault", "uv_sense_fault",
@@ -447,7 +448,9 @@ void test_discovery() {
                         "last_outage", "heap_free", "heap_min", "heap_largest",
                         "feature_pressure", "feature_pump", "feature_mains", "feature_droplet",
                         "feature_temperature", "relay2", "relay3", "relay4", "input6",
-                        "input7", "input8", "cfg_valve_dwell_s", "cfg_lp_warn_psi"};
+                        "input7", "input8", "cfg_valve_dwell_s", "cfg_lp_warn_psi",
+                        "p1", "p2", "dp", "dp_offset", "p1_valid", "p2_valid", "rail",
+                        "low_pressure"};
   for (const char* k : keys) {
     JsonObjectConst c = cmps[k];
     TEST_ASSERT_FALSE_MESSAGE(c.isNull(), k);
@@ -459,7 +462,8 @@ void test_discovery() {
   for (const char* k : {"uv_fault", "uv_sense_fault", "valve_circuit_fault",
                         "valve_branch_fault", "health", "control_mode", "feature_pressure",
                         "feature_pump", "feature_mains", "feature_droplet",
-                        "feature_temperature", "input6", "input7", "input8"}) {
+                        "feature_temperature", "input6", "input7", "input8", "p1", "p2", "dp",
+                        "dp_offset", "p1_valid", "p2_valid", "rail", "low_pressure"}) {
     TEST_ASSERT_TRUE_MESSAGE(cmps[k]["cmd_t"].isNull(), k);
   }
   // Every command a component can send is one validate() accepts, and none clears.
@@ -516,6 +520,10 @@ void test_discovery_follows_the_features() {
         JsonObjectConst c = doc["cmps"][r.key];
         TEST_ASSERT_EQUAL_STRING("number", c["p"]);
         TEST_ASSERT_EQUAL_MESSAGE(r.f == on.f, c.size() > 1, r.key);
+      }
+      for (const char* k : {"p1", "p2", "dp", "dp_offset", "p1_valid", "p2_valid", "rail",
+                            "low_pressure"}) {
+        TEST_ASSERT_EQUAL_MESSAGE(on.f == config::Feature::Pressure, doc["cmps"][k].size() > 1, k);
       }
       // Always offered, whatever the settings. The module is shared by three features.
       TEST_ASSERT_TRUE(doc["cmps"]["cfg_ai_frozen_s"].size() > 1);
@@ -579,6 +587,60 @@ void test_spare_payload() {
   s.spare_relays = 0;
   build_spare(s, c, sizeof c, true);
   TEST_ASSERT_NOT_EQUAL(0, std::strcmp(b, c));
+}
+
+void test_pressure_payload() {
+  auto s                    = base_snapshot();
+  auto& v                   = s.pressure;
+  v.p[0]                    = {true, pressure::Fault::None, true, 52.3456f, 52.1f, 51.0f, 53.0f,
+                               -0.0001f, 2.6f};
+  v.p[1]                    = {false, pressure::Fault::OpenOrShortLow, false, 9, 9, 9, 9, 9, 9};
+  v.dp                      = 9;
+  v.rail_valid              = true;
+  v.rail_v                  = 5.0314f;
+  char         b[kStateMaxBytes];
+  size_t       n   = build_pressure(s, b, sizeof b);
+  JsonDocument doc = parse(b, n);
+  TEST_ASSERT_EQUAL(100, doc["uptime_s"].as<int>());
+  TEST_ASSERT_NOT_NULL(std::strstr(
+      b, "\"p1\":{\"psi\":52.35,\"mean_psi\":52.1,\"min_psi\":51,\"max_psi\":53,"
+         "\"slope_psi_s\":0,\"valid\":true,\"fault\":null,\"calibrated\":true}"));
+  TEST_ASSERT_NOT_NULL(std::strstr(
+      b, "\"p2\":{\"psi\":null,\"mean_psi\":null,\"min_psi\":null,\"max_psi\":null,"
+         "\"slope_psi_s\":null,\"valid\":false,\"fault\":\"open_or_short_low\","
+         "\"calibrated\":false}"));
+  TEST_ASSERT_NOT_NULL(std::strstr(
+      b, "\"dp_psi\":null,\"dp_mean_psi\":null,\"dp_offset_psi\":null,\"rail_v\":5.031,"
+         "\"stable\":false,\"interval\":null}"));
+  v.p[0].slope = NAN;  // half the window not seen yet
+  n            = build_pressure(s, b, sizeof b);
+  TEST_ASSERT_TRUE(parse(b, n)["p1"]["slope_psi_s"].isNull());
+
+  // The longest payload fits §1.2.
+  s.mono_s = UINT32_MAX;
+  for (auto& c : v.p) {
+    c = {true, pressure::Fault::OpenOrShortLow, false, -123.45f, -123.45f, -123.45f, -123.45f,
+         -123.456f, 0};
+  }
+  v.dp_valid = v.have_offset = true;
+  v.dp = v.dp_mean = v.dp_offset = -123.45f;
+  n = build_pressure(s, b, sizeof b);
+  char msg[48];
+  std::snprintf(msg, sizeof msg, "state/pressure %u bytes", static_cast<unsigned>(n));
+  TEST_MESSAGE(msg);
+  TEST_ASSERT_GREATER_THAN(0, n);
+  TEST_ASSERT_FLOAT_WITHIN(0.001f, -123.45f, parse(b, n)["dp_offset_psi"].as<float>());
+}
+
+void test_anomaly_payload() {
+  auto s = base_snapshot();
+  char b[kStateMaxBytes];
+  build_anomaly(s, b, sizeof b, true);
+  TEST_ASSERT_EQUAL_STRING("{\"low_pressure\":null}", b);
+  s.pressure.low = pressure::Low::Tripped;
+  const size_t n = build_anomaly(s, b, sizeof b, false);
+  TEST_ASSERT_EQUAL_STRING("tripped", parse(b, n)["low_pressure"]);
+  TEST_ASSERT_EQUAL(100, parse(b, n)["uptime_s"].as<int>());
 }
 
 // §4.2a: three topics, two payloads, and nothing that names K1 or the AC relay.
@@ -713,6 +775,8 @@ int main(int, char**) {
   RUN_TEST(test_discovery_worst_case_fits);
   RUN_TEST(test_discovery_follows_the_spares);
   RUN_TEST(test_spare_payload);
+  RUN_TEST(test_pressure_payload);
+  RUN_TEST(test_anomaly_payload);
   RUN_TEST(test_spare_relay_commands);
   RUN_TEST(test_away_staleness);
   RUN_TEST(test_publish_gate);
