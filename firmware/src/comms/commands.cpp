@@ -6,6 +6,7 @@
 
 #include <ArduinoJson.h>
 
+#include <cmath>
 #include <cstring>
 
 #include "logic/interlock.h"
@@ -91,9 +92,46 @@ Inbound service(const uint8_t* p, size_t len) {
   return reject("unknown_value");
 }
 
+// §4.6. One bad key rejects the whole message, so `set` is used only if this passes.
+Inbound config_values(const uint8_t* p, size_t len, ConfigSet* set) {
+  JsonDocument doc;
+  if (!parse_object(p, len, doc)) return reject("malformed");
+  JsonVariantConst  schema = doc["schema"];
+  JsonObjectConst   values = doc["values"];
+  if (!schema.is<int32_t>() || values.isNull() || values.size() == 0) return reject("malformed");
+  if (schema.as<int32_t>() != config::kSchema) return reject("schema_mismatch");
+  set->n = 0;
+  for (JsonPairConst kv : values) {
+    config::Key key;
+    if (!config::parse_key(kv.key().c_str(), &key)) return reject("unknown_value");
+    const config::KeyInfo& ki  = config::info(key);
+    JsonVariantConst       v   = kv.value();
+    Inbound                bad = reject("malformed");
+    bad.key                    = ki.name;
+    if (set->n >= config::kKeyCount) return bad;  // a key given twice
+    double x = 0;
+    if (ki.type == config::Type::Bool) {
+      if (!v.is<bool>()) return bad;
+      x = v.as<bool>() ? 1 : 0;
+    } else {
+      if (!v.is<double>()) return bad;  // a JSON boolean or string isn't one
+      // ArduinoJson keeps a short number as a float, so 0.01 would read below its own limit.
+      x = v.as<double>();
+      if (ki.type == config::Type::Real) x = std::round(x * 1e6) / 1e6;
+    }
+    const config::SetError e = config::check(key, x);
+    if (e != config::SetError::Ok) {
+      bad.code = config::wire(e);
+      return bad;
+    }
+    set->changes[set->n++] = config::Change{key, x};
+  }
+  return with(Action::Config);
+}
+
 }  // namespace
 
-Inbound validate(const char* rel_topic, const uint8_t* payload, size_t len) {
+Inbound validate(const char* rel_topic, const uint8_t* payload, size_t len, ConfigSet* set) {
   if (rel_topic == nullptr) return reject("unknown_value");
   const bool config = std::strcmp(rel_topic, "cmd/config") == 0;
   if (len > (config ? kConfigMaxBytes : kCmdMaxBytes)) return reject("too_large");
@@ -102,7 +140,8 @@ Inbound validate(const char* rel_topic, const uint8_t* payload, size_t len) {
   if (std::strcmp(rel_topic, "cmd/valve") == 0) return valve(payload, len);
   if (std::strcmp(rel_topic, "cmd/away") == 0) return away(payload, len);
   if (std::strcmp(rel_topic, "cmd/service") == 0) return service(payload, len);
-  // cmd/hydrant (2), cmd/config (1B) and anything unlisted.
+  if (config && set != nullptr) return config_values(payload, len, set);
+  // cmd/hydrant (2), the spare relays (FW-26) and anything unlisted.
   return reject("unknown_value");
 }
 

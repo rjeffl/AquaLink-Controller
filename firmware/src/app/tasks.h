@@ -21,7 +21,7 @@
 //   comms -> ui     ui::NetView   mailbox, for the network page
 //   ui    -> logic  panel action  queue. Only the ui task writes it: the only path to
 //                                 panelClear() (FR-UI3).
-//   comms -> logic  command       queue. No command kind clears a latch.
+//   comms -> logic  command       queues. No command kind clears a latch.
 //   any   -> store  Event, log line  queues. A full one drops and counts.
 //   comms -> store  StoreRequest; back come the outage summary and dump lines  queues
 //   logic -> io     unix seconds  mailbox, NTP's time for the RTC

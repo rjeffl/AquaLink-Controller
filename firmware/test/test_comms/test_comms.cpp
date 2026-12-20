@@ -6,6 +6,7 @@
 #include <ArduinoJson.h>
 #include <unity.h>
 
+#include <cstdio>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -26,7 +27,18 @@ using namespace aqualink::comms;
 namespace {
 
 Inbound v(const char* topic, const char* payload) {
-  return validate(topic, reinterpret_cast<const uint8_t*>(payload), std::strlen(payload));
+  static ConfigSet set;
+  return validate(topic, reinterpret_cast<const uint8_t*>(payload), std::strlen(payload), &set);
+}
+
+Inbound cfg(const std::string& values, ConfigSet* set) {
+  const std::string p = "{\"schema\":1,\"values\":{" + values + "}}";
+  return validate("cmd/config", reinterpret_cast<const uint8_t*>(p.data()), p.size(), set);
+}
+
+using Modes = config::FeatureMode[config::kFeatureCount];
+void fill(Modes& m, config::FeatureMode v) {
+  for (auto& x : m) x = v;
 }
 
 controller::Snapshot base_snapshot() {
@@ -150,7 +162,90 @@ void test_no_command_can_clear_a_latch() {
 
 void test_later_phase_topics_are_unknown() {
   TEST_ASSERT_EQUAL_STRING("unknown_value", v("cmd/hydrant", "on").code);
-  TEST_ASSERT_EQUAL_STRING("unknown_value", v("cmd/config", "{}").code);
+  // FW-26's spare relays, and the relays that never get a topic.
+  for (const char* t : {"cmd/relay1", "cmd/relay2", "cmd/relay3", "cmd/relay4", "cmd/relay5",
+                        "cmd/valve_relay", "cmd/ac"}) {
+    TEST_ASSERT_EQUAL_STRING("unknown_value", v(t, "on").code);
+  }
+}
+
+// --- cmd/config (§4.6) --------------------------------------------------------------------
+
+void test_config_parses_every_key_at_its_limits() {
+  for (size_t i = 0; i < config::kKeyCount; ++i) {
+    const config::KeyInfo& ki = config::info(static_cast<config::Key>(i));
+    for (double x : {ki.min, ki.max}) {
+      char b[96];
+      if (ki.type == config::Type::Bool) {
+        std::snprintf(b, sizeof b, "\"%s\":%s", ki.name, x == 1.0 ? "true" : "false");
+      } else {
+        std::snprintf(b, sizeof b, "\"%s\":%g", ki.name, x);
+      }
+      ConfigSet set;
+      TEST_ASSERT_EQUAL_MESSAGE(Action::Config, cfg(b, &set).action, b);
+      TEST_ASSERT_EQUAL(1, set.n);
+      TEST_ASSERT_EQUAL(i, static_cast<size_t>(set.changes[0].key));
+      TEST_ASSERT_TRUE_MESSAGE(set.changes[0].value == x, b);
+    }
+  }
+}
+
+void test_config_rejections() {
+  ConfigSet set;
+  Inbound   r = cfg("\"valve_dwell_s\":45,\"uv_min_on_s\":99999", &set);  // one bad key
+  TEST_ASSERT_EQUAL(Action::None, r.action);
+  TEST_ASSERT_EQUAL_STRING("out_of_range", r.code);
+  TEST_ASSERT_EQUAL_STRING("uv_min_on_s", r.key);
+  TEST_ASSERT_EQUAL_STRING("malformed", cfg("", &set).code);
+  TEST_ASSERT_EQUAL_STRING("unknown_value", cfg("\"nope\":1", &set).code);
+  for (const char* bad : {"\"valve_dwell_s\":\"45\"", "\"valve_dwell_s\":null",
+                          "\"valve_dwell_s\":true", "\"valve_dwell_s\":45.5",
+                          "\"valve_dwell_s\":[45]", "\"buzzer\":1", "\"buzzer\":\"on\""}) {
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("malformed", cfg(bad, &set).code, bad);
+  }
+  TEST_ASSERT_EQUAL_STRING("malformed", v("cmd/config", "{}").code);
+  TEST_ASSERT_EQUAL_STRING("malformed", v("cmd/config", "{\"schema\":1}").code);
+  TEST_ASSERT_EQUAL_STRING("malformed",
+                           v("cmd/config", "{\"values\":{\"valve_dwell_s\":45}}").code);
+  TEST_ASSERT_EQUAL_STRING("malformed", v("cmd/config", "{\"schema\":1,\"values\":[1]}").code);
+  // The schema comes before the values (§4.7).
+  TEST_ASSERT_EQUAL_STRING("schema_mismatch",
+                           v("cmd/config", "{\"schema\":2,\"values\":{\"nope\":1}}").code);
+  std::string big = "{\"schema\":1,\"pad\":\"" + std::string(kConfigMaxBytes, 'x') + "\"}";
+  TEST_ASSERT_EQUAL_STRING("too_large", v("cmd/config", big.c_str()).code);
+}
+
+// FR-C1, FR-C8: no local setting has a key, so none can be set over MQTT.
+void test_config_has_no_key_for_a_local_setting() {
+  ConfigSet set;
+  for (const char* k :
+       {"control_mode", "uv_reset", "valve_reset", "device_id", "pressure", "pump", "mains",
+        "droplet", "temperature", "features", "feature_mains", "log_only", "uv_fault", "latch",
+        "cal_p1", "mqtt_pass", "console_password", "relay2", "relay4", "input6"}) {
+    for (const char* val : {"1", "\"on\"", "true"}) {
+      const std::string s = std::string("\"") + k + "\":" + val;
+      TEST_ASSERT_EQUAL_STRING_MESSAGE("unknown_value", cfg(s, &set).code, s.c_str());
+    }
+  }
+}
+
+void test_config_payload() {
+  config::Config c;
+  double         values[config::kKeyCount];
+  for (size_t i = 0; i < config::kKeyCount; ++i) values[i] = c.get(static_cast<config::Key>(i));
+  char         buf[4096];
+  const size_t n = build_config(values, clock::Now{4000000000u, 1800000000}, buf, sizeof buf);
+  TEST_ASSERT_GREATER_THAN(0, n);
+  TEST_ASSERT_LESS_THAN(kLargeStateMaxBytes - 200, n);  // room for later keys
+  auto doc = parse(buf, n);
+  TEST_ASSERT_EQUAL(config::kSchema, doc["schema"].as<int>());
+  TEST_ASSERT_EQUAL(config::kKeyCount, doc["values"].size());
+  TEST_ASSERT_EQUAL(30, doc["values"]["valve_dwell_s"].as<int>());
+  TEST_ASSERT_TRUE(doc["values"]["buzzer"].is<bool>());
+  TEST_ASSERT_TRUE(doc["values"]["pump_on_a"].isNull());  // not commissioned
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"pump_on_a\":null"));
+  TEST_ASSERT_NOT_NULL(std::strstr(buf, "\"flow_deadband_gpm\":0.05,"));
+  TEST_ASSERT_NULL(std::strstr(buf, "pass"));
 }
 
 // --- payloads -----------------------------------------------------------------------------
@@ -253,12 +348,19 @@ void test_health_payload_and_size_limit() {
     r.reason[alerts::kReasonCap - 1] = '\0';
   }
   AwayView   away{1, false, 2140, -1};
-  DeviceInfo dev{"0.1.0+gabc1234", 1, -61, "192.0.2.80"};
-  char       buf[2048];
+  DeviceInfo dev{"0.1.0+gabc1234", 1, -61, "192.0.2.80", {141320, 118204, 90100}};
+  s.features[0] = config::FeatureMode::Observe;
+  char       buf[4096];
   size_t     n = build_health(s, a, away, dev, buf, sizeof buf, false);
   TEST_ASSERT_TRUE(n > 0);
-  TEST_ASSERT_TRUE(n <= kStateMaxBytes);
+  TEST_ASSERT_TRUE(n <= kLargeStateMaxBytes);
   auto doc = parse(buf, n);
+  TEST_ASSERT_EQUAL(config::kFeatureCount, doc["features"].size());
+  TEST_ASSERT_EQUAL_STRING("observe", doc["features"]["pressure"]);
+  TEST_ASSERT_EQUAL_STRING("off", doc["features"]["mains"]);
+  TEST_ASSERT_EQUAL(141320, doc["memory"]["free_b"].as<int>());
+  TEST_ASSERT_EQUAL(118204, doc["memory"]["min_free_b"].as<int>());
+  TEST_ASSERT_EQUAL(90100, doc["memory"]["largest_block_b"].as<int>());
   TEST_ASSERT_EQUAL(12, doc["alert_count"].as<int>());
   TEST_ASSERT_TRUE(doc["alerts"].size() < 12);  // trimmed to fit
   TEST_ASSERT_TRUE(doc["alerts"].size() >= 1);
@@ -277,6 +379,22 @@ void test_health_payload_and_size_limit() {
   TEST_ASSERT_EQUAL(-61, doc["device"]["wifi_rssi"].as<int>());
   // No credential anywhere (contract §1.5).
   TEST_ASSERT_NULL(std::strstr(buf, "pass"));
+}
+
+// The heap moves all the time: the heartbeat carries it. A feature setting publishes at once.
+void test_health_compare_ignores_memory_but_not_features() {
+  auto         s = base_snapshot();
+  HealthAlerts a{};
+  AwayView     away{-1, false, -1, -1};
+  DeviceInfo   d1{"v", 1, -61, "", {100, 90, 80}}, d2{"v", 1, -61, "", {1, 2, 3}};
+  char         x[2048], y[2048];
+  const size_t nx = build_health(s, a, away, d1, x, sizeof x, true);
+  size_t       ny = build_health(s, a, away, d2, y, sizeof y, true);
+  TEST_ASSERT_EQUAL(nx, ny);
+  TEST_ASSERT_EQUAL_MEMORY(x, y, nx);
+  s.features[2] = config::FeatureMode::On;
+  ny            = build_health(s, a, away, d1, y, sizeof y, true);
+  TEST_ASSERT_FALSE(nx == ny && std::memcmp(x, y, nx) == 0);
 }
 
 void test_event_payload() {
@@ -302,15 +420,16 @@ void test_event_payload() {
 
 void test_discovery() {
   static char buf[kDiscoveryMaxBytes];
-  size_t      n = build_discovery("aqualink", "0.1.0+gabc1234", buf, sizeof buf);
+  Modes       modes;
+  fill(modes, config::FeatureMode::Observe);
+  size_t      n = build_discovery("aqualink", "0.1.0+gabc1234", modes, buf, sizeof buf);
   TEST_ASSERT_TRUE(n > 0);
   JsonDocument doc;
   TEST_ASSERT_EQUAL(DeserializationError::Ok, deserializeJson(doc, buf, n).code());
   TEST_ASSERT_EQUAL_STRING("aqualink_aqualink", doc["dev"]["ids"][0]);
   TEST_ASSERT_EQUAL_STRING("aqualink/aqualink/status", doc["avty_t"]);
   JsonObjectConst cmps = doc["cmps"];
-  TEST_ASSERT_EQUAL(discovery_component_count(), cmps.size());
-  TEST_ASSERT_EQUAL(30, cmps.size());  // contract §6.2, Phase 1A rows
+  TEST_ASSERT_EQUAL(38 + 39, cmps.size());  // contract §6.2: fixed rows, config numbers
 
   const char* keys[] = {"health", "health_reason", "alert_count", "control_mode", "uv_enable",
                         "uv_power", "uv_state", "uv_ready", "uv_fault", "uv_sense_fault",
@@ -318,7 +437,10 @@ void test_discovery() {
                         "lamp_replaced", "valve_enable", "valve_mode", "valve_open",
                         "valve_state", "valve_closed_reason", "valve_circuit_fault",
                         "valve_branch_fault", "valve_12v", "valve_branch", "pump_running",
-                        "ack_info_alerts", "away_effective", "wifi_rssi", "last_command"};
+                        "ack_info_alerts", "away_effective", "wifi_rssi", "last_command",
+                        "last_outage", "heap_free", "heap_min", "heap_largest",
+                        "feature_pressure", "feature_pump", "feature_mains", "feature_droplet",
+                        "feature_temperature", "cfg_valve_dwell_s", "cfg_lp_warn_psi"};
   for (const char* k : keys) {
     JsonObjectConst c = cmps[k];
     TEST_ASSERT_FALSE_MESSAGE(c.isNull(), k);
@@ -326,8 +448,11 @@ void test_discovery() {
                                      c["uniq_id"].as<const char*>(), k);
   }
   // FR-M3: every latched-fault entity is read-only.
+  // So is every local setting (FR-C8).
   for (const char* k : {"uv_fault", "uv_sense_fault", "valve_circuit_fault",
-                        "valve_branch_fault", "health"}) {
+                        "valve_branch_fault", "health", "control_mode", "feature_pressure",
+                        "feature_pump", "feature_mains", "feature_droplet",
+                        "feature_temperature"}) {
     TEST_ASSERT_TRUE_MESSAGE(cmps[k]["cmd_t"].isNull(), k);
   }
   // Every command a component can send is one validate() accepts, and none clears.
@@ -340,14 +465,70 @@ void test_discovery() {
     if (!c["pl_on"].isNull()) payloads.push_back(c["pl_on"].as<std::string>());
     if (!c["pl_off"].isNull()) payloads.push_back(c["pl_off"].as<std::string>());
     if (!c["pl_prs"].isNull()) payloads.push_back(c["pl_prs"].as<std::string>());
+    if (!c["cmd_tpl"].isNull()) {  // a config number, at both ends of its range
+      const std::string tpl = c["cmd_tpl"].as<std::string>();
+      const size_t      at  = tpl.find("{{ value }}");
+      TEST_ASSERT_TRUE(at != std::string::npos);
+      for (const char* end : {"min", "max"}) {
+        payloads.push_back(std::string(tpl).replace(at, 11, c[end].as<std::string>()));
+      }
+    }
     for (JsonVariantConst o : c["ops"].as<JsonArrayConst>()) payloads.push_back(o.as<std::string>());
     TEST_ASSERT_FALSE_MESSAGE(payloads.empty(), kv.key().c_str());
     for (const auto& p : payloads) {
       TEST_ASSERT_NOT_EQUAL_MESSAGE(Action::None, v(rel.c_str(), p.c_str()).action, p.c_str());
     }
   }
+  // `value_json.values` would be the dict's method in Jinja (found on the bench).
+  TEST_ASSERT_EQUAL_STRING("{{ value_json['values']['valve_dwell_s'] }}",
+                           cmps["cfg_valve_dwell_s"]["val_tpl"]);
   TEST_ASSERT_EQUAL_STRING("diagnostic", cmps["valve_12v"]["ent_cat"]);
   TEST_ASSERT_EQUAL_STRING("total_increasing", cmps["lamp_hours"]["stat_cla"]);
+}
+
+// FR-C8: a feature's entities are offered only while it isn't off; otherwise each is reduced
+// to its platform, which removes it from HA (§6.1).
+void test_discovery_follows_the_features() {
+  static char buf[kDiscoveryMaxBytes];
+  struct {
+    config::Feature f;
+    const char*     key;
+  } const rows[] = {{config::Feature::Pressure, "cfg_lp_warn_psi"},
+                    {config::Feature::Pump, "cfg_pump_on_a"},
+                    {config::Feature::Mains, "cfg_mains_loss_delay_s"},
+                    {config::Feature::Droplet, "cfg_flow_deadband_gpm"},
+                    {config::Feature::Temperature, "cfg_freeze_f"}};
+  for (const auto& on : rows) {
+    for (config::FeatureMode m : {config::FeatureMode::Observe, config::FeatureMode::On}) {
+      Modes modes;
+      fill(modes, config::FeatureMode::Off);
+      modes[static_cast<size_t>(on.f)] = m;
+      const size_t n                   = build_discovery("aqualink", "v", modes, buf, sizeof buf);
+      auto         doc                 = parse(buf, n);
+      for (const auto& r : rows) {
+        JsonObjectConst c = doc["cmps"][r.key];
+        TEST_ASSERT_EQUAL_STRING("number", c["p"]);
+        TEST_ASSERT_EQUAL_MESSAGE(r.f == on.f, c.size() > 1, r.key);
+      }
+      // Always offered, whatever the settings.
+      TEST_ASSERT_TRUE(doc["cmps"]["cfg_valve_dwell_s"].size() > 1);
+      TEST_ASSERT_TRUE(doc["cmps"]["feature_mains"].size() > 1);
+    }
+  }
+}
+
+void test_discovery_worst_case_fits() {
+  static char buf[kDiscoveryMaxBytes];
+  Modes       modes;
+  fill(modes, config::FeatureMode::On);
+  const std::string id(config::kDeviceIdMax, 'x');
+  const size_t      n = build_discovery(id.c_str(), "10.10.10+g0123456789-dirty", modes, buf,
+                                        sizeof buf);
+  char msg[48];
+  std::snprintf(msg, sizeof msg, "worst case %u bytes", static_cast<unsigned>(n));
+  TEST_MESSAGE(msg);
+  TEST_ASSERT_GREATER_THAN(0, n);
+  TEST_ASSERT_EQUAL(0, build_discovery(id.c_str(), "v", modes, buf, 4096));  // too small: nothing
 }
 
 // --- away ---------------------------------------------------------------------------------
@@ -426,13 +607,20 @@ int main(int, char**) {
   RUN_TEST(test_service);
   RUN_TEST(test_no_command_can_clear_a_latch);
   RUN_TEST(test_later_phase_topics_are_unknown);
+  RUN_TEST(test_config_parses_every_key_at_its_limits);
+  RUN_TEST(test_config_rejections);
+  RUN_TEST(test_config_has_no_key_for_a_local_setting);
+  RUN_TEST(test_config_payload);
   RUN_TEST(test_iso8601);
   RUN_TEST(test_uv_payload_fields_and_nulls);
   RUN_TEST(test_compare_body_ignores_time_and_lamp_hours);
   RUN_TEST(test_valve_and_pump_payloads);
   RUN_TEST(test_health_payload_and_size_limit);
+  RUN_TEST(test_health_compare_ignores_memory_but_not_features);
   RUN_TEST(test_event_payload);
   RUN_TEST(test_discovery);
+  RUN_TEST(test_discovery_follows_the_features);
+  RUN_TEST(test_discovery_worst_case_fits);
   RUN_TEST(test_away_staleness);
   RUN_TEST(test_publish_gate);
   RUN_TEST(test_outage_payload);

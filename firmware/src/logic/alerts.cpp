@@ -112,6 +112,7 @@ void AlertRegistry::unlist(AlertId id) {
 
 void AlertRegistry::raise(AlertId id, Severity sev, const char* reason, Now now) {
   if (static_cast<size_t>(id) >= kAlertCount) return;
+  if (suppressed_[static_cast<size_t>(id)] && !is_safety(id)) return;
   if (is_safety(id)) sev = Severity::Alarm;
   Slot&        s   = slot(id);
   AlertRecord& r   = s.rec;
@@ -228,6 +229,7 @@ bool AlertRegistry::setLogOnly(AlertId id, bool log_only) {
   if (slots_[i].listed) {
     slots_[i].rec.log_only = log_only;
     changed();
+    if (!log_only && slots_[i].rec.active && !slots_[i].rec.acked) notify();
   }
   return true;
 }
@@ -235,6 +237,27 @@ bool AlertRegistry::setLogOnly(AlertId id, bool log_only) {
 bool AlertRegistry::logOnly(AlertId id) const {
   size_t i = static_cast<size_t>(id);
   return i < kAlertCount && log_only_[i];
+}
+
+bool AlertRegistry::setSuppressed(AlertId id, bool suppressed, Now now) {
+  if (static_cast<size_t>(id) >= kAlertCount || is_safety(id)) return false;
+  size_t i = static_cast<size_t>(id);
+  if (suppressed_[i] == suppressed) return true;
+  suppressed_[i] = suppressed;
+  if (suppressed && slots_[i].listed) {
+    LOG_I(kTag, "withdraw id=%s", info(id).wire_id);
+    if (slots_[i].rec.active) {
+      slots_[i].rec.active = false;
+      observe(AlertChange::Resolved, slots_[i].rec, now);
+    }
+    unlist(id);
+  }
+  return true;
+}
+
+bool AlertRegistry::suppressed(AlertId id) const {
+  size_t i = static_cast<size_t>(id);
+  return i < kAlertCount && suppressed_[i];
 }
 
 Rollup AlertRegistry::rollup() const {

@@ -76,9 +76,37 @@ void test_a_pages_round() {
   TEST_ASSERT_EQUAL(Page::Network, p.page());
   p.press(Button::A, 3, false, false);
   TEST_ASSERT_EQUAL(Page::Reset, p.page());
-  p.press(Button::A, 4, false, false);
+  for (size_t i = 0; i < config::kFeatureCount; ++i) {  // one page a feature
+    p.press(Button::A, 4, false, false);
+    TEST_ASSERT_EQUAL(Page::Feature, p.page());
+    TEST_ASSERT_EQUAL(i, static_cast<size_t>(p.feature()));
+  }
+  p.press(Button::A, 5, false, false);
   TEST_ASSERT_EQUAL(Page::Summary, p.page());
 }
+
+// FR-C8: C twice on a feature's page. A fault that takes the screen drops what was armed, so C
+// on the alert page can only mean clear.
+void test_feature_setting_needs_its_page_and_c_twice() {
+  Panel p;
+  while (p.page() != Page::Feature) p.press(Button::A, 0, false, false);
+  p.press(Button::A, 1, false, false);
+  TEST_ASSERT_TRUE(p.feature() == config::Feature::Pump);
+  TEST_ASSERT_EQUAL(Action::None, p.press(Button::C, 100, false, false));
+  TEST_ASSERT_EQUAL(Action::NextFeature, p.armed());
+  TEST_ASSERT_EQUAL(Action::None, p.press(Button::A, 150, false, false));  // A cancels
+  TEST_ASSERT_TRUE(p.feature() == config::Feature::Pump);                   // and doesn't page
+  p.press(Button::C, 200, false, false);
+  TEST_ASSERT_EQUAL(Action::NextFeature, p.press(Button::C, 300, false, false));
+
+  p.press(Button::C, 400, false, false);
+  p.poll(450, in(Rollup::Fault, 1));
+  TEST_ASSERT_EQUAL(Page::Alerts, p.page());
+  TEST_ASSERT_EQUAL(Action::None, p.armed());
+  TEST_ASSERT_EQUAL(Action::None, p.press(Button::C, 500, false, true));
+  TEST_ASSERT_EQUAL(Action::ClearLatches, p.armed());
+}
+
 
 // FR-A8: C twice on the warm-reset page, and nowhere else. A latch keeps C for the clear.
 void test_reset_setting_needs_its_page_and_c_twice() {
@@ -421,6 +449,29 @@ void test_reset_page() {
   TEST_ASSERT_EQUAL_STRING("A>pg B:off C:clear", sc.line[ui::kRows - 1]);
 }
 
+void test_feature_page() {
+  controller::Snapshot s = snap_ok();
+  s.features[2]          = config::FeatureMode::Observe;
+  ui::Screen sc;
+  for (size_t i = 0; i < config::kFeatureCount; ++i) {
+    ui::View v = view(&s);
+    v.feature  = static_cast<config::Feature>(i);
+    ui::render(Page::Feature, v, &sc);
+    assert_fits(sc);
+    if (i != 2) {
+      TEST_ASSERT_EQUAL_STRING("Now off", sc.line[2]);
+      TEST_ASSERT_EQUAL_STRING("C: observe", sc.line[3]);
+      TEST_ASSERT_EQUAL_STRING("", sc.line[5]);
+      continue;
+    }
+    TEST_ASSERT_EQUAL_STRING("mains 3/5", sc.line[1]);
+    TEST_ASSERT_EQUAL_STRING("Now observe", sc.line[2]);
+    TEST_ASSERT_EQUAL_STRING("C: on", sc.line[3]);
+    TEST_ASSERT_EQUAL_STRING("On: water shuts off", sc.line[5]);
+    TEST_ASSERT_EQUAL_STRING("A>pg B:off C:set", sc.line[ui::kRows - 1]);
+  }
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_clear_needs_c_twice_with_a_latch);
@@ -429,6 +480,8 @@ int main(int, char**) {
   RUN_TEST(test_a_pages_round);
   RUN_TEST(test_reset_setting_needs_its_page_and_c_twice);
   RUN_TEST(test_reset_page);
+  RUN_TEST(test_feature_setting_needs_its_page_and_c_twice);
+  RUN_TEST(test_feature_page);
   RUN_TEST(test_a_cancels_without_paging);
   RUN_TEST(test_panel_clear_only_from_c_twice);
   RUN_TEST(test_fault_forces_alert_page);

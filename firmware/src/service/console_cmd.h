@@ -15,6 +15,10 @@
 //   lamp replaced             ack <alert_id> | ack all    (contract §4.4)
 //   control manual|auto confirm                           (contract §4.0)
 //   reset uv off|hold confirm | reset valve close|reopen|hold confirm | reset show  (FR-A8)
+//   feature show | feature <name> off|observe|on confirm                       (FR-C8)
+//   alert show | alert <alert_id> log_only|notify|default confirm              (FR-C8)
+//   memory show                                           (FR-DX7)
+//   data reset confirm                                    (FR-C9: bench data, never a latch)
 //   net wifi <ssid> [<password>] confirm                  (contract §1.5: local only)
 //   net mqtt <host> <port> <user> [<password>] confirm
 //   net show                                              (never prints a password)
@@ -52,6 +56,8 @@ enum class Kind : uint8_t {
   LogShow, EventsShow, StorageStatus,
   // FW-23
   ResetUv, ResetValve, ResetShow,
+  // FW-25
+  FeatureSet, FeatureShow, AlertSet, AlertShow, MemoryShow, DataReset,
 };
 
 inline constexpr uint32_t kShowDefault = 50;  // entries, for `show` with no count
@@ -63,7 +69,10 @@ struct Command {
   uint8_t         arg   = 0;     // Uv: interlock::UvCmd; Valve: interlock::ValveCmd;
                                  // Control: config::ControlMode; Sim: the knob's new value (1/0);
                                  // ResetUv: config::UvReset; ResetValve: config::ValveReset;
+                                 // FeatureSet: config::FeatureMode;
+                                 // AlertSet: config::AlertNotify (and `alert`);
                                  // LogStream: 1/0; LogLevel: log::Level; CalSet/CalClear: channel
+  config::Feature feature = config::Feature::Count;  // FeatureSet
   SimKnob         knob  = SimKnob::Lamp;
   alerts::AlertId alert = alerts::AlertId::Count;
   // NetWifi: s1 ssid, s2 password. NetMqtt: s1 host, s2 user, s3 password, port.

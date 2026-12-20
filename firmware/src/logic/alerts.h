@@ -124,9 +124,15 @@ class AlertRegistry : public AlertSink {
 
   void restoreSafety(AlertId id, int64_t raised_unix_s, Now now) override;
 
-  // Phase 2 log-only mode. False, and nothing changes, for a safety ID.
+  // Log-only mode (logic/features sets it from the configuration). False, and nothing changes,
+  // for a safety ID. Turning it off notifies if the alert is listed, active and unacked.
   bool setLogOnly(AlertId id, bool log_only);
   bool logOnly(AlertId id) const;
+
+  // FR-C8: a feature the alert needs is `off`. Its raises are dropped, and a record already
+  // listed leaves the list. False, and nothing changes, for a safety ID.
+  bool setSuppressed(AlertId id, bool suppressed, Now now);
+  bool suppressed(AlertId id) const;
 
   Rollup rollup() const;
   // "OK", or the first listed record's line: "<title>: <reason>", or for a safety record
@@ -164,6 +170,7 @@ class AlertRegistry : public AlertSink {
 
   Slot     slots_[kAlertCount];
   bool     log_only_[kAlertCount];
+  bool     suppressed_[kAlertCount] = {};
   uint32_t notify_seq_ = 0;
   uint32_t change_seq_ = 0;
   AlertObserver* observer_ = nullptr;

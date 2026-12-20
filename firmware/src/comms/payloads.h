@@ -8,7 +8,7 @@
 // fit. With `compare` set it leaves out `ts`, `uptime_s` and any field whose change alone
 // doesn't publish (`lamp_h`, §3.2), so the result is the "on change" key (§1.4).
 //
-// `state/health` keeps to the §1.2 limit of 1024 bytes: it carries as many alert records
+// `state/health` keeps to its §1.2 limit of 2048 bytes: it carries as many alert records
 // as fit, most severe first, and `alert_count` stays the true count.
 
 #pragma once
@@ -25,15 +25,24 @@
 namespace aqualink::comms {
 
 inline constexpr size_t kStateMaxBytes   = 1024;  // §1.2
+inline constexpr size_t kLargeStateMaxBytes = 2048;  // §1.2, state/health and state/config
 inline constexpr size_t kHealthMaxAlerts = 16;    // §3.1
 
 using clock::iso8601;
+
+// FR-DX7: internal RAM, in bytes.
+struct Memory {
+  uint32_t free_b;
+  uint32_t min_free_b;       // since boot
+  uint32_t largest_block_b;
+};
 
 struct DeviceInfo {
   const char* fw;             // "0.1.0+g1a2b3c4"
   uint16_t    config_schema;
   int32_t     wifi_rssi;      // dBm; INT32_MIN for null
   const char* ip;             // "" for null
+  Memory      memory;
 };
 
 struct HealthAlerts {
@@ -53,6 +62,9 @@ size_t build_valve(const controller::Snapshot& s, char* out, size_t cap, bool co
 size_t build_pump(const controller::Snapshot& s, char* out, size_t cap, bool compare);
 size_t build_health(const controller::Snapshot& s, const HealthAlerts& a, const AwayView& away,
                     const DeviceInfo& dev, char* out, size_t cap, bool compare);
+
+// §3.8 `state/config`: every tunable, from `values` indexed by config::Key. NaN publishes null.
+size_t build_config(const double* values, clock::Now now, char* out, size_t cap);
 
 // §3.10 `diag/raw` (FR-DX2, task FW-10): the last poll's registers, volts (0–10 V range,
 // mV), the FR-P2 ratios AI1/AI3 and AI2/AI3, the age of the stalest new sample on AI1–AI3,

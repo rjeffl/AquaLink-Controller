@@ -7,7 +7,10 @@
 #include <ArduinoJson.h>
 
 #include <cstdio>
+#include <cstring>
 #include <string>
+
+#include "logic/features.h"
 
 namespace aqualink::comms {
 
@@ -47,9 +50,11 @@ struct Spec {
   bool        diag;
   const char* attr;      // json_attr_t, relative
   const char* attr_tpl;
+  // Offered only while this feature isn't off (FR-C8). Count: always.
+  config::Feature feature = config::Feature::Count;
 };
 
-// Contract §6.2, Phase 1A rows, in order.
+// Contract §6.2, in order. The config numbers follow, from the §4.6 table.
 constexpr Spec kSpecs[] = {
     {"health", P::Sensor, "Health", "state/health", VAL_TPL("rollup"), "enum", nullptr, nullptr,
      "ok,attention,fault", nullptr, nullptr, nullptr, false, "state/health",
@@ -119,10 +124,132 @@ constexpr Spec kSpecs[] = {
     {"wifi_rssi", P::Sensor, "Wi-Fi signal", "state/health", VAL_TPL("device.wifi_rssi"),
      "signal_strength", "dBm", "measurement", nullptr, nullptr, nullptr, nullptr, true, nullptr,
      nullptr},
+    {"heap_free", P::Sensor, "Heap free", "state/health", VAL_TPL("memory.free_b"), "data_size", "B",
+     "measurement", nullptr, nullptr, nullptr, nullptr, true, nullptr, nullptr},
+    {"heap_min", P::Sensor, "Heap lowest", "state/health", VAL_TPL("memory.min_free_b"), "data_size", "B",
+     "measurement", nullptr, nullptr, nullptr, nullptr, true, nullptr, nullptr},
+    {"heap_largest", P::Sensor, "Heap largest block", "state/health", VAL_TPL("memory.largest_block_b"), "data_size", "B",
+     "measurement", nullptr, nullptr, nullptr, nullptr, true, nullptr, nullptr},
+    {"feature_pressure", P::Sensor, "Feature pressure", "state/health", VAL_TPL("features.pressure"),
+     "enum", nullptr, nullptr, "off,observe,on", nullptr, nullptr, nullptr, true, nullptr, nullptr},
+    {"feature_pump", P::Sensor, "Feature pump", "state/health", VAL_TPL("features.pump"),
+     "enum", nullptr, nullptr, "off,observe,on", nullptr, nullptr, nullptr, true, nullptr, nullptr},
+    {"feature_mains", P::Sensor, "Feature mains", "state/health", VAL_TPL("features.mains"),
+     "enum", nullptr, nullptr, "off,observe,on", nullptr, nullptr, nullptr, true, nullptr, nullptr},
+    {"feature_droplet", P::Sensor, "Feature droplet", "state/health", VAL_TPL("features.droplet"),
+     "enum", nullptr, nullptr, "off,observe,on", nullptr, nullptr, nullptr, true, nullptr, nullptr},
+    {"feature_temperature", P::Sensor, "Feature temperature", "state/health", VAL_TPL("features.temperature"),
+     "enum", nullptr, nullptr, "off,observe,on", nullptr, nullptr, nullptr, true, nullptr, nullptr},
     {"last_command", P::Sensor, "Last command", "event/command", VAL_TPL("result"), nullptr,
      nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, true, "event/command", nullptr},
     {"last_outage", P::Sensor, "Last outage", "event/outage", VAL_TPL("duration_s"), "duration",
      "s", nullptr, nullptr, nullptr, nullptr, nullptr, true, "event/outage", nullptr},
+};
+
+// Entity names for the config numbers. nullptr: no entity (the booleans, §6.2). The switch has
+// no default, so a new key has to be named here (-Wswitch).
+const char* number_name(config::Key k) {
+  using config::Key;
+  switch (k) {
+    case Key::UvWarmupTimeoutS:     return "UV warm-up timeout";
+    case Key::UvMinOnS:             return "UV minimum on time";
+    case Key::UvMinOffS:            return "UV minimum off time";
+    case Key::UvSenseSettleS:       return "UV sense settle time";
+    case Key::LampWarnD:            return "Lamp age warning";
+    case Key::LampAlarmD:           return "Lamp age alarm";
+    case Key::ValveDwellS:          return "Valve minimum closed time";
+    case Key::ValveFaultDebounceS:  return "Valve fault debounce";
+    case Key::AwayStaleS:           return "Away stale limit";
+    case Key::PWindowS:             return "Pressure window";
+    case Key::PDeadbandPsi:         return "Pressure deadband";
+    case Key::PAutozeroDwellS:      return "Auto-zero dwell";
+    case Key::PAutozeroStaleDwellS: return "Auto-zero dwell without Droplet";
+    case Key::PAutozeroN:           return "Auto-zero samples";
+    case Key::LpWarnPsi:            return "Low pressure warning";
+    case Key::LpAlarmPsi:           return "Low pressure alarm";
+    case Key::LpTripDebounceS:      return "Pressure switch trip debounce";
+    case Key::FlowDeadbandGpm:      return "Flow deadband";
+    case Key::QualifyMinGpm:        return "Filter qualifying flow";
+    case Key::PumpOnA:              return "Pump on current";
+    case Key::PumpOffA:             return "Pump off current";
+    case Key::PumpStartWindowS:     return "Pump start window";
+    case Key::SurgeEndRatio:        return "Surge end ratio";
+    case Key::PumpStartMargin:      return "Pump start margin";
+    case Key::ShortCyclePerH:       return "Short-cycle rate";
+    case Key::ShortCycleMinS:       return "Short-cycle duration";
+    case Key::DryRunPct:            return "Dry-run current";
+    case Key::MaxRunS:              return "Pump maximum run";
+    case Key::OverloadRatio:        return "Overload ratio";
+    case Key::CtPlausRisePsi:       return "CT check pressure rise";
+    case Key::CtPlausWindowS:       return "CT check window";
+    case Key::MainsAlertS:          return "Mains alert delay";
+    case Key::MainsLossDelayS:      return "Mains-loss shutdown delay";
+    case Key::FreezeF:              return "Freeze threshold";
+    case Key::UnmeteredDebounceS:   return "Unmetered draw debounce";
+    case Key::UnmeteredAlertS:      return "Unmetered draw alert delay";
+    case Key::HydrantExpireS:       return "Hydrant toggle expiry";
+    case Key::DecayRatePsiMin:      return "Pressure decay limit";
+    case Key::ValveMinOpenS:        return "Valve minimum open time";
+    case Key::DiagRaw:
+    case Key::Buzzer:
+    case Key::Count:                break;
+  }
+  return nullptr;
+}
+
+// The unit is the key's suffix (contract §1.3). nullptr: a ratio or a count.
+const char* number_unit(const char* key) {
+  static constexpr struct {
+    const char* suffix;
+    const char* unit;
+  } kUnits[] = {{"_psi_min", "psi/min"}, {"_psi", "psi"}, {"_gpm", "gal/min"}, {"_per_h", "/h"},
+                {"_pct", "%"},           {"_a", "A"},     {"_f", "\u00b0F"},   {"_d", "d"},
+                {"_s", "s"}};
+  const size_t n = std::strlen(key);
+  for (const auto& u : kUnits) {
+    const size_t m = std::strlen(u.suffix);
+    if (n > m && std::strcmp(key + n - m, u.suffix) == 0) return u.unit;
+  }
+  return nullptr;
+}
+
+// Appends to a fixed buffer. Once something doesn't fit, nothing more is written.
+class Writer {
+ public:
+  Writer(char* out, size_t cap) : out_(out), cap_(cap) {}
+  void text(const char* s, size_t n) {
+    if (!ok_ || n_ + n + 1 > cap_) {
+      ok_ = false;
+      return;
+    }
+    std::memcpy(out_ + n_, s, n);
+    n_ += n;
+    out_[n_] = '\0';
+  }
+  void text(const char* s) { text(s, std::strlen(s)); }
+  void json(const JsonDocument& doc) {
+    if (!ok_ || n_ + measureJson(doc) + 1 > cap_) {
+      ok_ = false;
+      return;
+    }
+    n_ += serializeJson(doc, out_ + n_, cap_ - n_);
+  }
+  // One member of "cmps".
+  void component(const char* key, const JsonDocument& doc) {
+    text(first_ ? "\"" : ",\"");
+    first_ = false;
+    text(key);
+    text("\":");
+    json(doc);
+  }
+  size_t size() const { return ok_ ? n_ : 0; }
+
+ private:
+  char*  out_;
+  size_t cap_;
+  size_t n_     = 0;
+  bool   ok_    = true;
+  bool   first_ = true;
 };
 
 void add_options(JsonObject o, const char* csv) {
@@ -141,28 +268,47 @@ void add_options(JsonObject o, const char* csv) {
 
 }  // namespace
 
-size_t discovery_component_count() { return sizeof kSpecs / sizeof kSpecs[0]; }
-
-size_t build_discovery(const char* device_id, const char* fw, char* out, size_t cap) {
+// One component at a time, so the heap holds one small document, not the whole payload.
+size_t build_discovery(const char* device_id, const char* fw, const config::FeatureMode* features,
+                       char* out, size_t cap) {
   const std::string base = std::string("aqualink/") + device_id + "/";
-  JsonDocument      doc;
+  Writer            w(out, cap);
+  auto              offered = [&](config::Feature f) {
+    return f == config::Feature::Count ||
+           features[static_cast<size_t>(f)] != config::FeatureMode::Off;
+  };
 
-  JsonObject dev = doc["dev"].to<JsonObject>();
-  dev["ids"].to<JsonArray>().add(std::string("aqualink_") + device_id);
-  dev["name"] = "AquaLink";
-  dev["mf"]   = "M5Stack";
-  dev["mdl"]  = "StamPLC + StamPLC AC";
-  dev["sw"]   = fw;
-  JsonObject o = doc["o"].to<JsonObject>();
-  o["name"]    = "aqualink-fw";
-  o["sw"]      = fw;
-  doc["avty_t"] = base + "status";
-  doc["qos"]    = 1;
+  {
+    JsonDocument doc;
+    JsonObject   dev = doc["dev"].to<JsonObject>();
+    dev["ids"].to<JsonArray>().add(std::string("aqualink_") + device_id);
+    dev["name"] = "AquaLink";
+    dev["mf"]   = "M5Stack";
+    dev["mdl"]  = "StamPLC + StamPLC AC";
+    dev["sw"]   = fw;
+    JsonObject o = doc["o"].to<JsonObject>();
+    o["name"]    = "aqualink-fw";
+    o["sw"]      = fw;
+    w.text("{\"dev\":");
+    JsonDocument part;
+    part.set(dev);
+    w.json(part);
+    w.text(",\"o\":");
+    part.set(o);
+    w.json(part);
+    part.set(base + "status");
+    w.text(",\"avty_t\":");
+    w.json(part);
+    w.text(",\"qos\":1,\"cmps\":{");
+  }
 
-  JsonObject cmps = doc["cmps"].to<JsonObject>();
   for (const Spec& s : kSpecs) {
-    JsonObject c = cmps[s.key].to<JsonObject>();
-    c["p"]       = platform(s.p);
+    JsonDocument c;
+    c["p"] = platform(s.p);
+    if (!offered(s.feature)) {
+      w.component(s.key, c);  // the platform alone removes it (§6.1)
+      continue;
+    }
     c["uniq_id"] = std::string(device_id) + "_" + s.key;
     c["name"]    = s.name;
     if (s.topic != nullptr) c["stat_t"] = base + s.topic;
@@ -170,7 +316,7 @@ size_t build_discovery(const char* device_id, const char* fw, char* out, size_t 
     if (s.dev_cla != nullptr) c["dev_cla"] = s.dev_cla;
     if (s.unit != nullptr) c["unit_of_meas"] = s.unit;
     if (s.stat_cla != nullptr) c["stat_cla"] = s.stat_cla;
-    if (s.options != nullptr) add_options(c, s.options);
+    if (s.options != nullptr) add_options(c.as<JsonObject>(), s.options);
     if (s.cmd != nullptr) c["cmd_t"] = base + s.cmd;
     if (s.p == P::Switch) {
       c["pl_on"]   = s.pl_on;
@@ -182,11 +328,42 @@ size_t build_discovery(const char* device_id, const char* fw, char* out, size_t 
     if (s.diag) c["ent_cat"] = "diagnostic";
     if (s.attr != nullptr) c["json_attr_t"] = base + s.attr;
     if (s.attr_tpl != nullptr) c["json_attr_tpl"] = s.attr_tpl;
+    w.component(s.key, c);
   }
 
-  const size_t need = measureJson(doc);
-  if (need + 1 > cap) return 0;
-  return serializeJson(doc, out, cap);
+  // FR-M2: a number per tunable, wrapped in the §4.6 envelope.
+  for (size_t i = 0; i < config::kKeyCount; ++i) {
+    const config::Key      k    = static_cast<config::Key>(i);
+    const config::KeyInfo& ki   = config::info(k);
+    const char*            name = number_name(k);
+    if (name == nullptr) continue;
+    const std::string key = std::string("cfg_") + ki.name;
+    config::Feature   f   = config::Feature::Count;
+    features::key_feature(k, &f);
+    JsonDocument c;
+    c["p"] = "number";
+    if (!offered(f)) {
+      w.component(key.c_str(), c);
+      continue;
+    }
+    c["uniq_id"] = std::string(device_id) + "_" + key;
+    c["name"]    = name;
+    c["stat_t"]  = base + "state/config";
+    // Subscripts: in Jinja, `value_json.values` is the dict's own method, not the field.
+    c["val_tpl"] = std::string("{{ value_json['values']['") + ki.name + "'] }}";
+    c["cmd_t"]   = base + "cmd/config";
+    c["cmd_tpl"] = std::string("{\"schema\":") + std::to_string(config::kSchema) +
+                   ",\"values\":{\"" + ki.name + "\":{{ value }} }}";
+    c["min"]  = ki.min;
+    c["max"]  = ki.max;
+    c["step"] = ki.type == config::Type::Int ? 1 : ki.max <= 0.5 ? 0.01 : 0.1;
+    c["mode"] = "box";
+    if (const char* unit = number_unit(ki.name)) c["unit_of_meas"] = unit;
+    c["ent_cat"] = "config";
+    w.component(key.c_str(), c);
+  }
+  w.text("}}");
+  return w.size();
 }
 
 }  // namespace aqualink::comms

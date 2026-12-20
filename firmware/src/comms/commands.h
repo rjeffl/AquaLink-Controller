@@ -4,9 +4,10 @@
 //
 // ARDUINO-FREE: builds under env:native (FR-DX4).
 //
-// validate() runs §4.7 steps 1-5 for the Phase 1A topics and never applies anything.
-// What passes goes to the logic task, which runs step 7 (control mode, interlock, safety
-// ack) and gives the final result. A topic or action from a later phase is `rejected`
+// validate() runs §4.7 steps 1-6, except the cross-key rules, and never applies anything.
+// What passes goes to the logic task, which runs those and step 7 (control mode, interlock,
+// safety ack) and gives the final result. `cmd/config` reaches only the tunable table
+// (contract §4.6): no local setting has a key there. A topic or action from a later phase is `rejected`
 // with `unknown_value` until that phase ships (§4.7).
 //
 // No action here clears a safety latch, and none ever will (§4.4). `ack` of a safety
@@ -17,6 +18,7 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "config/config.h"
 #include "logic/alerts.h"
 
 namespace aqualink::comms {
@@ -32,16 +34,25 @@ enum class Action : uint8_t {
   Ack,           // alert
   AckInfoAlerts,
   LampReplaced,
+  Config,        // the changes are in the ConfigSet
+};
+
+// A whole `cmd/config` message: every value already checked against its type and range.
+struct ConfigSet {
+  size_t         n = 0;
+  config::Change changes[config::kKeyCount] = {};
 };
 
 struct Inbound {
   Action          action = Action::None;
   uint8_t         arg    = 0;
   alerts::AlertId alert  = alerts::AlertId::Count;
-  const char*     code   = "";  // when action is None: "too_large" | "malformed" | "unknown_value"
+  const char*     code   = "";  // when action is None, a §4.7 code
+  const char*     key    = "";  // the `cmd/config` key at fault, if one the firmware knows
 };
 
-// `rel_topic` is relative to the base, such as "cmd/uv".
-Inbound validate(const char* rel_topic, const uint8_t* payload, size_t len);
+// `rel_topic` is relative to the base, such as "cmd/uv". `set` receives a `cmd/config`
+// message's changes; it's only meaningful when the action is Config.
+Inbound validate(const char* rel_topic, const uint8_t* payload, size_t len, ConfigSet* set);
 
 }  // namespace aqualink::comms

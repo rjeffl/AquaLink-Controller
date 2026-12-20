@@ -84,6 +84,10 @@ class Lamp {
   // once. Returns the write's result; the reset holds in RAM either way.
   bool replaced(Now now);
 
+  // FR-C9, before installation: forgets hours, starts and the date, and counts from now as a
+  // first boot does. Persists at once; returns the write's result.
+  bool forget(Now now);
+
   // Console, for the lamp already installed at cutover (DP-02): the date it was replaced
   // and the hours it has run, if known. False, and nothing changes, if `replaced_unix_s`
   // is before clock::kMinPlausibleUnix or after now (when the wall clock is known).

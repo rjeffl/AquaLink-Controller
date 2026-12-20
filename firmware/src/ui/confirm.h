@@ -10,8 +10,8 @@
 // window running out, cancels. Buttons:
 //   A  cancel (otherwise, in ui/buttons, the next page)
 //   B  panel shutdown, or enable while a shutdown holds (FR-UI4)
-//   C  clear latched safety faults (FR-UI3), the only clear there is. With no latch, on the
-//      warm-reset page, the next choice of the FR-A8 settings
+//   C  clear latched safety faults (FR-UI3), the only clear there is. With no latch, on a
+//      page with a setting (warm reset, feature), that setting's next choice
 
 #pragma once
 
@@ -22,7 +22,7 @@ namespace aqualink::ui {
 inline constexpr uint32_t kConfirmWindowMs = 5000;
 
 enum class Button : uint8_t { A, B, C };
-enum class Action : uint8_t { None, ClearLatches, Shutdown, Enable, NextReset };
+enum class Action : uint8_t { None, ClearLatches, Shutdown, Enable, NextReset, NextFeature };
 
 const char* prompt(Action a);  // "C again: clear", ...; fits one panel row
 
@@ -30,13 +30,14 @@ class ConfirmGuard {
  public:
   // A press. Returns the action to perform now, or None (armed, cancelled or ignored).
   // `shutdown_held` picks what B arms; `any_latch` whether C arms the clear, which comes
-  // before anything else C does. `reset_page`: the warm-reset page is showing.
+  // before anything else C does. `page_c`: what C arms on the page showing, else None.
   Action press(Button b, uint32_t now_ms, bool shutdown_held, bool any_latch,
-               bool reset_page = false);
+               Action page_c = Action::None);
   // Expires an armed action. Call each ui pass.
   void   poll(uint32_t now_ms);
 
   Action armed() const { return armed_; }
+  void   cancel() { armed_ = Action::None; }
 
  private:
   Action   armed_    = Action::None;

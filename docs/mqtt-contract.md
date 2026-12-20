@@ -4,8 +4,24 @@
 **Implements:** [PRD v0.7](./AquaLink-PRD.md) §8.1, §8.2, FR-M1 to FR-M4, FR-D6, FR-D7
 **Consumers:** FW-04 (alert registry), FW-03 (interlock, through the alert interface),
 FW-07 and later comms tasks, HA-01 and later HA tasks
-**Status:** Accepted, revision 10 (2026-12-19). Later changes are numbered revisions with a
+**Status:** Accepted, revision 11 (2026-12-20). Later changes are numbered revisions with a
 note here.
+
+> **Revision 11.** From PRD v0.25. The first four parts are FW-25; the spare I/O is FW-26 and
+> isn't in firmware yet.
+> - **Feature settings** (FR-C8, §4.0a): `pressure`, `pump`, `mains`, `droplet` and
+>   `temperature`, each `off`, `observe` or `on`. Local settings, reported in
+>   `state/health.features`. Discovery offers a feature's entities only while it isn't `off`
+>   (§6.1). §5.4 says which features each alert needs.
+> - **Log-only is a saved setting per info alert** (FR-C8, §5.1), local like the features.
+> - **Memory** (FR-DX7): `state/health.memory`, with three diagnostic sensors.
+> - **`cmd/config` and `state/config`** (§3.8, §4.6) are in firmware. The schema is now checked
+>   before the values (§4.7), an empty `values` is `malformed`, and the reason names the key at
+>   fault. `state/health` and `state/config` may be up to 2048 bytes (§1.2).
+> - **Spare relays and inputs** (FR-A9, FR-DI4, FW-26): `state/spare` (§3.12), `cmd/relay2` to
+>   `cmd/relay4` (§4.2a), their entities, and the code `disabled`. No topic names Relay 1 or the
+>   AC relay.
+> - **Correction:** §4.0 said USB can't be reached once the panel is mounted. It can (D35).
 
 > **Revision 10.** From PRD v0.22. The plan task is named for each; FW-22's and
 > FW-23's parts are in firmware, FW-24's isn't yet.
@@ -111,8 +127,8 @@ phases add rows without changing 1A rows.
 - **Availability** (`status`) is a bare string: `online` or `offline`.
 - **Single-value commands** (`cmd/uv`, `cmd/valve`, `cmd/hydrant`) are bare lowercase
   strings, so HA switch, select and button entities send them without templates.
-- **Everything else is a JSON object**, UTF-8, at most 1024 bytes for state and 512 bytes
-  for commands (`cmd/config`: 1024).
+- **Everything else is a JSON object**, UTF-8, at most 1024 bytes for state (`state/health`
+  and `state/config`: 2048) and 512 bytes for commands (`cmd/config`: 1024).
 - **Every state and event payload** carries:
 
   | Field | Type | Meaning |
@@ -136,6 +152,7 @@ phases add rows without changing 1A rows.
 | Temperature | °F | `_f` | `temperature` |
 | Duration | s (integer) unless named | `_s`, `_ms`, `_h`, `_d` | `duration` |
 | Flow | gpm | `_gpm` | `volume_flow_rate` |
+| Memory | bytes | `_b` | `data_size` |
 
 Firmware publishes no volume. Gallon totals (`water`, `total_increasing`) are HA's
 (FR-FL6, FR-HA5).
@@ -203,11 +220,13 @@ Firmware publishes no volume. Gallon totals (`water`, `total_increasing`) are HA
 | `state/temperature` | pub | no | 2 | §3.6a |
 | `state/anomaly` | pub | no | 1B partial, 2 | §3.7 |
 | `state/config` | pub | no | 1B | §3.8: current runtime configuration |
+| `state/spare` | pub | no | 1A | §3.12: spare relays K2–K4 and inputs DI 6–8 (FW-26) |
 | `event/command` | pub | no | 1A | §3.9: result of every inbound command |
 | `event/outage` | pub | no | 1A | §3.11: FR-A2 summary after each reconnect |
 | `diag/raw` | pub | no | 1B | §3.10: FR-DX2, only while enabled |
 | `cmd/uv` | sub | no | 1A | §4.1 |
 | `cmd/valve` | sub | no | 1A | §4.2 |
+| `cmd/relay2`, `cmd/relay3`, `cmd/relay4` | sub | no | 1A | §4.2a: spare relays (FW-26) |
 | `cmd/away` | sub | **yes** | 1A | §4.3 |
 | `cmd/service` | sub | no | **1A partial**, 2 | §4.4 |
 | `cmd/hydrant` | sub | no | 2 | §4.5 |
@@ -257,6 +276,8 @@ sees it, and device facts.
   "alert_count": 1,
   "control_mode": "manual",
   "reset": {"uv_reset": "hold", "valve_reset": "reopen", "uv": "held", "valve": "reopened", "reason": null},
+  "features": {"pressure": "observe", "pump": "off", "mains": "off", "droplet": "off", "temperature": "off"},
+  "memory": {"free_b": 141320, "min_free_b": 118204, "largest_block_b": 90100},
   "away": {"reported": "away", "effective": "home", "age_s": 2140, "ha_online": true},
   "device": {
     "fw": "0.1.0+g1a2b3c4",
@@ -272,7 +293,7 @@ sees it, and device facts.
 |---|---|---|---|
 | `rollup` | `ok` \| `attention` \| `fault` | 1A | §5.3 |
 | `reason` | string | 1A | One line for a notification: the reason of the alert that sets the roll-up, plus the action when there is one. `"OK"` when `rollup` is `ok` |
-| `alerts` | array of alert records | 1A | Every record still listed (§5.2), most severe first, then newest first. At most 16; `alert_count` is the true count |
+| `alerts` | array of alert records | 1A | Every record still listed (§5.2), most severe first, then newest first. As many as fit §1.2, at most 16; `alert_count` is the true count |
 | `alert_count` | integer | 1A | Listed records, including any beyond 16 |
 | `control_mode` | `manual` \| `auto` | 1A | §4.0. Read-only over MQTT |
 | `reset.uv_reset` | `off` \| `hold` | 1A | FR-A8 setting. Read-only over MQTT |
@@ -280,6 +301,10 @@ sees it, and device facts.
 | `reset.uv` | `off` \| `held` | 1A | What the last boot did with UV. `off` also if it was already off |
 | `reset.valve` | `closed` \| `reopening` \| `reopened` \| `held` | 1A | What the last boot did with the valve. `reopening` until the resumed request opens it; `closed` if that's cancelled |
 | `reset.reason` | `cold_boot` \| `no_record` \| `mismatch` \| `latched` \| `not_validated` \| `crash_loop` \| `null` | 1A | Why a relay that its setting would have kept was turned off. `null` if none was |
+| `features.<name>` | `off` \| `observe` \| `on` | 1A | §4.0a setting, one field per feature. Read-only over MQTT |
+| `memory.free_b` | integer | 1A | Free heap in internal RAM now (FR-DX7) |
+| `memory.min_free_b` | integer | 1A | Its lowest value since boot |
+| `memory.largest_block_b` | integer | 1A | The largest block that can be allocated. It falling while `free_b` holds means fragmentation |
 | `away.reported` | `home` \| `away` \| `null` | 1A | Last `cmd/away` value received, `null` if none since boot |
 | `away.effective` | `home` \| `away` | 1A | What firmware acts on after the staleness rule (§4.3) |
 | `away.age_s` | integer or `null` | 1A | Seconds since the last `cmd/away` message |
@@ -289,6 +314,9 @@ sees it, and device facts.
 | `device.boot_reason` | `power_on` \| `watchdog` \| `panic` \| `brownout` \| `software` \| `other` | 1A | ESP reset reason, simplified |
 | `device.wifi_rssi` | integer dBm | 1A | |
 | `device.ip` | string | 1A | |
+
+`memory`, `away.age_s` and `device.wifi_rssi` change all the time, so a change in them alone
+doesn't publish; the 60 s heartbeat carries them.
 
 ### 3.2 `state/uv` — 1A
 
@@ -427,8 +455,11 @@ Deadband: 0.5 °F.
 ### 3.8 `state/config` — 1B
 
 The runtime configuration (FR-C1): `{"ts", "uptime_s", "schema": 1, "values": {<key>: <value>, ...}}`
-with every key from §4.6. Published on connect, on HA birth, and after every accepted
-`cmd/config`. HA number entities read their state from it.
+with every key from §4.6 that the firmware has, whatever the feature settings. A key not yet set
+is `null`. Published on connect, on HA birth, after every accepted `cmd/config`, and every 60 s,
+so an entity that Discovery has just added gets its value. A Jinja template must read it as
+`value_json['values']['<key>']`: `value_json.values` is the dict's own method. HA number entities read their state from it. It never holds a local setting, a
+calibration constant or a credential.
 
 ### 3.9 `event/command` — 1A
 
@@ -472,6 +503,20 @@ boot. Besides `ts` and `uptime_s`:
 
 A message the broker doesn't acknowledge isn't lost: the next summary covers that outage too.
 
+### 3.12 `state/spare` — 1A (FW-26)
+
+The spare relays and inputs (FR-A9, FR-DI4). Each has a local enable setting, default off, under
+§4.0's rule: set from the panel or the service console, never over MQTT.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `relay2`, `relay3`, `relay4` | boolean or `null` | The relay is energized. `null` while it's disabled, when it's always off |
+| `input6`, `input7`, `input8` | boolean or `null` | Debounced DI 6–8, energized = `true`. `null` while it's disabled or the input is invalid |
+| `enabled` | array of strings | Which of the six are enabled, by field name, such as `["relay4", "input6"]` |
+
+Information only: nothing in the interlock or the features reads any of it. Relay 1 and the AC
+relay aren't here; they're in `state/valve` and `state/uv`.
+
 ---
 
 ## 4. Commands
@@ -507,15 +552,34 @@ through the Zen17, and the Viqua contact keeps it safe.
   Whenever firmware turns UV off in `manual`, its mode becomes `off`, so `state/uv` and
   HA's switch show what will happen. The accepted cost: after such a boot the house has no
   water until someone turns UV on and requests the valve, then waits out the warm-up.
-- **Changing the mode is local only:** from the panel or IF-02's local access path,
-  confirm-guarded and persisted. The serial console does it on the bench. Once the panel is
-  mounted, USB can't be reached. No MQTT command changes it, so HA can't hand control to the firmware. It's
+- **Changing the mode is local only:** from the panel or the service console (TCP on the LAN, or
+  USB serial, which stays reachable in the production enclosure, D35), confirm-guarded and
+  persisted. No MQTT command changes it, so HA can't hand control to the firmware. It's
   reported in `state/health.control_mode`.
 - **`uv_reset` and `valve_reset` (FR-A8)** are local settings under the same rule, reported in
   `state/health.reset`.
 - **A change of mode changes nothing physical.** Going to `manual`, a UV mode of `auto`
   becomes `on`; a valve mode of `auto` becomes `open_request` if the valve is open, else
   `closed`. Going to `auto`, the modes stay until HA sends `auto`.
+
+### 4.0a Feature settings — 1A
+
+FR-C8. Five features, each `off`, `observe` or `on`: `pressure`, `pump` (the CT), `mains`,
+`droplet` and `temperature`. Valve, UV and pump on/off from DI 4 are always active.
+
+| Setting | Topics and entities | Alerts (§5.4) | Acts |
+|---|---|---|---|
+| `off` (default) | Not published, not in Discovery | Not raised. One already listed is withdrawn | No |
+| `observe` | Yes | Raised as `log_only`, whatever the alert's own setting | No |
+| `on` | Yes | Raised, `log_only` per the alert's own setting | `mains` only: the mains-loss shutdown (FR-PW4) |
+
+- **Local only,** under the same rule as `control_mode`: panel or service console,
+  confirm-guarded, persisted. **No MQTT command changes one**, and `cmd/config` has no key for
+  one. They're reported in `state/health.features`.
+- **A missing or unreadable setting is `off`.** The unreadable one also raises `config_reset`.
+- **A topic shared with something always active** keeps publishing with a feature `off`:
+  `state/pump` carries DI 4's fields. A feature's own fields are then `null`.
+- **`cmd/config` still accepts a feature's keys while it's `off`**, so it can be set up first.
 
 ### 4.1 `cmd/uv` — 1A
 
@@ -553,6 +617,20 @@ through the Zen17, and the Viqua contact keeps it safe.
   interlock, and the hardware series contact still governs (R-LEGACY-1).
 - After boot the valve is closed until validation, whatever the persisted mode (FR-V4), except
   after a warm reset with `valve_reset` at `hold` (FR-A8).
+
+### 4.2a `cmd/relay2`, `cmd/relay3`, `cmd/relay4` — 1A (FW-26)
+
+Bare strings `on` and `off`, for the spare relays K2–K4 (FR-A9).
+
+- The relay is named by the topic, and these three are the only ones. `cmd/relay1` and any other
+  name are `rejected` with `unknown_value`, so no payload can reach Relay 1 or the AC relay.
+- A relay whose enable setting is off refuses both with `rejected`, `disabled`. Disabling a relay
+  that's on turns it off.
+- `on` and `off` are `accepted`, or `ignored` if already in force. There's no timer and no
+  interlock, and the control mode doesn't matter.
+- The state holds while MQTT or Wi-Fi is down. Through a reset it follows FR-A8; after a power
+  loss every spare is off until commanded.
+- Until FW-26 these topics are `rejected` with `unknown_value` (§4.7).
 
 ### 4.3 `cmd/away` — 1A, retained
 
@@ -600,7 +678,11 @@ the timer. `off` clears it.
 
 - `schema` must equal the device's schema version, else `rejected` with `schema_mismatch`.
 - `values` holds one or more keys. **All are validated before any is applied**; one bad key
-  rejects the whole message (FR-A5).
+  rejects the whole message (FR-A5). The reason names it: `out_of_range: valve_dwell_s`.
+- A key that isn't in the table below is `unknown_value`. That includes every local setting.
+  Numbers are JSON numbers, and the boolean keys are JSON booleans. Real values are rounded to
+  six decimal places.
+- If every value is already in force, the result is `ignored` and nothing is written to flash.
 - Accepted values persist to NVS through FW-02's throttled commit.
 - **No key can disable a latch, a debounce, the interlock or the panel-only clear.** Ranges
   keep every protective timer inside safe bounds.
@@ -649,13 +731,21 @@ the timer. `off` clears it.
 | `decay_rate_psi_min` | psi/min | set at commissioning | 0.1–10 | 2 | FR-D4 |
 | `buzzer` | boolean | false | — | 1B | FR-UI2 |
 
+**Which feature a key belongs to** (§4.0a) decides only when its entity is offered (§6.2):
+`pressure` has `p_*`, `lp_*` and `decay_rate_psi_min`; `pump` has `pump_*`, `surge_end_ratio`,
+`short_cycle_*`, `dry_run_pct`, `max_run_s`, `overload_ratio` and `ct_plaus_*`; `mains` has
+`mains_*`; `droplet` has `flow_deadband_gpm`, `qualify_min_gpm`, `unmetered_*` and
+`hydrant_expire_s`; `temperature` has `freeze_f` and `uv_chamber_high_f`. The rest are always
+offered.
+
 The PRD sets the defaults; the ranges, and the `surge_end_ratio` default, are this
 contract's. **The ranges are frozen as v1** (revision 3). FW-02 enforces them. A bench or
 site result that needs a different range changes it through a numbered contract revision,
 recorded in the `docs/bench/` or `docs/commissioning/` file that found it. Calibration
-constants (FR-C3, FR-C7), the device ID, broker credentials, `control_mode`, `uv_reset` and
-`valve_reset` (§4.0) have no keys here. They're set from the panel or IF-02's local access path (the serial console on the
-bench), never over MQTT.
+constants (FR-C3, FR-C7), the device ID, broker credentials, `control_mode`, `uv_reset`,
+`valve_reset` (§4.0), the feature settings (§4.0a), the per-alert log-only settings (§5.1) and
+the spare I/O enables (§3.12) have no keys here. They're set from the panel or the service
+console, never over MQTT. `uv_chamber_high_f` arrives in firmware with FW-24.
 
 ### 4.7 Validation and rejection codes
 
@@ -666,10 +756,12 @@ Every `cmd/*` message is checked in this order, and the first failure rejects it
 | 1 | Size within the §1.2 limit | `too_large` |
 | 2 | Bare-string topics: exact, case-sensitive match to a listed payload. JSON topics: a valid JSON object | `malformed` |
 | 3 | Every required field present and of the right type | `malformed` |
-| 4 | Enum values listed. Unknown JSON fields are ignored, not rejected | `unknown_value` |
-| 5 | Numbers in range, and cross-key rules hold | `out_of_range` |
-| 6 | `cmd/config` schema matches | `schema_mismatch` |
-| 7 | The action isn't forbidden: a safety ack, an `open_request` the interlock refuses, or an `auto` in `manual` control mode | `requires_panel`, `interlock`, `control_mode` |
+| 4 | `cmd/config` schema matches. Before the values, because another schema's keys and ranges may differ | `schema_mismatch` |
+| 5 | Enum values and `cmd/config` keys listed. Unknown JSON fields elsewhere are ignored, not rejected | `unknown_value` |
+| 6 | Numbers in range, and cross-key rules hold | `out_of_range` |
+| 7 | The action isn't forbidden: a safety ack, an `open_request` the interlock refuses, an `auto` in `manual` control mode, or a disabled spare relay | `requires_panel`, `interlock`, `control_mode`, `disabled` |
+
+A command that arrives faster than the controller can take it is `rejected` with `busy`.
 
 A rejected command changes nothing and is logged (FR-A5) and reported on `event/command`.
 A command for a later phase's topic or action is `rejected` with `unknown_value` until that
@@ -691,12 +783,17 @@ and HA notifications.
 | `severity` | `warning` \| `alarm` | Every safety alert is `alarm` |
 | `active` | boolean | The condition holds now |
 | `acked` | boolean | Acknowledged (info) or cleared at the panel (safety) |
-| `log_only` | boolean | Computed and listed but not notified, and not counted in the roll-up (Phase 2 log-only mode) |
+| `log_only` | boolean | Computed and listed but not notified, and not counted in the roll-up. True while a feature the alert needs is at `observe` (§4.0a), or by the alert's own setting |
 | `raised_ts` | string or `null` | Wall-clock time of the first raise in this record |
 | `raised_uptime_s` | integer | Monotonic time of that raise. With `boot_reason`, places the event when `raised_ts` is `null` |
 | `last_ts` | string or `null` | Wall-clock time of the latest raise |
 | `count` | integer | Raises folded into this record by rate limiting (§5.2) |
 | `reason` | string, ≤ 63 bytes | Human-readable cause with the key value, such as `"P1 11.4 psi, below 12.0"` |
+
+**The log-only setting** (FR-C8) is one per info alert: `log_only`, `notify`, or the catalog's
+default (§5.4). It's local, confirm-guarded and persisted, set from the service console and never
+over MQTT. A safety alert has none and is always notified. Turning log-only off for an alert that
+is listed, active and unacked notifies then.
 
 ### 5.2 Life cycle
 
@@ -712,6 +809,8 @@ and HA notifications.
   the latch and persists it (FR-UV7, FW-02); the registry mirrors it. A panel clear resets
   the interlock latch, and the interlock then resolves and acks the alert. If the condition
   is still present after the clear, the interlock raises it again as a new record.
+- **Withdraw (info).** When a feature the alert needs goes to `off`, its record leaves the list,
+  acked or not. A safety record is never withdrawn.
 - **Reboot.** Safety records are rebuilt at boot from the persisted latches, with `raised_ts`
   restored. Info records don't survive reboot; a condition still present raises again.
 
@@ -760,6 +859,24 @@ with `". Clear at the panel"`.
 | `away_decay` | info | warning | 2 → 3 | FR-D5 | Exceeds the commissioning baseline |
 
 "2 → 3" means log-only in Phase 2 and notified from Phase 3 (§12, RISK-6).
+
+**Features each alert needs** (§4.0a). An alert not listed here is always active. With several,
+it's raised when all are at least `observe`, and notified when all are `on` (FR-C8).
+
+| Feature | Alerts |
+|---|---|
+| `pressure` | `pressure_sensor_p1`, `pressure_sensor_p2`, `low_pressure`, `pressure_switch_tripped`, `away_decay` |
+| `pump` | `pump_start_degraded`, `pump_short_cycle`, `pump_dry_run`, `pump_overload` |
+| `pump` and `pressure` | `ct_fault` |
+| `pump` and `droplet` | `unmetered_draw` |
+| `pressure` and `droplet` | `pressure_decay` |
+| `mains` | `generator_fail`, `mains_loss_shutdown` |
+| `temperature` | `freeze_risk`, `temp_probe`, `uv_chamber_hot` |
+| **Any** of `pressure` and `temperature` | `transducer_rail` |
+| **Any** of `pressure`, `pump` and `temperature` | `modbus_comm` |
+
+The last two report hardware that several features share, so one feature at `on` is enough to
+notify.
 
 FR-D7 says latched safety faults (§5.4, §5.5) need the panel, so the low-pressure alarm is
 `info`: HA can acknowledge it, even though FR-P9 calls it latched.
@@ -896,6 +1013,9 @@ components. HA adds them and keeps the existing ones.
   a `binary_sensor`, the template returns `None` for `null` so HA shows unknown, not off.
 - To remove a component, republish with it reduced to `{"p": "<platform>"}`, per HA's
   device Discovery rules.
+- **Feature entities** (§4.0a). While a feature is `off`, each of its components is sent in that
+  reduced form, which removes any HA had and is harmless if it had none. Firmware republishes
+  Discovery whenever a feature setting changes.
 
 ### 6.2 Entity list
 
@@ -932,6 +1052,12 @@ components. HA adds them and keeps the existing ones.
 | `ack_info_alerts` | button | — | — | `cmd/service` `{"action":"ack_info_alerts"}` | 1A | Individual acks go through `mqtt.publish` from HA scripts |
 | `away_effective` | sensor | enum | `state/health` `away.effective` | R/O | 1A | diag |
 | `wifi_rssi` | sensor | `signal_strength` / dBm | `state/health` `device.wifi_rssi` | R/O | 1A | diag |
+| `heap_free` | sensor | `data_size` / B | `state/health` `memory.free_b` | R/O | 1A | diag; `state_class: measurement` |
+| `heap_min` | sensor | `data_size` / B | `state/health` `memory.min_free_b` | R/O | 1A | diag; `state_class: measurement` |
+| `heap_largest` | sensor | `data_size` / B | `state/health` `memory.largest_block_b` | R/O | 1A | diag; `state_class: measurement` |
+| `feature_<name>` | sensor | enum | `state/health` `features.<name>` | R/O | 1A | diag. One per feature, offered whatever its setting |
+| `relay2` / `relay3` / `relay4` | switch | — | `state/spare` `relay2` / `relay3` / `relay4` | `cmd/relay2` / `cmd/relay3` / `cmd/relay4` `on` / `off` | 1A | FW-26. Only while enabled |
+| `input6` / `input7` / `input8` | binary_sensor | — | `state/spare` `input6` / `input7` / `input8` | R/O | 1A | FW-26. Only while enabled |
 | `last_command` | sensor | — | `event/command` `result` | R/O | 1A | diag; `json_attr_t` = `event/command` |
 | `last_outage` | sensor | `duration` / s | `event/outage` `duration_s` | R/O | 1A | diag; `json_attr_t` = `event/outage` |
 | `p1` / `p2` | sensor | `pressure` / psi | `state/pressure` `p1.psi` / `p2.psi` | R/O | 1B | `state_class: measurement` |
@@ -940,7 +1066,7 @@ components. HA adds them and keeps the existing ones.
 | `p1_valid` / `p2_valid` | binary_sensor | — | `state/pressure` `p1.valid` / `p2.valid` | R/O | 1B | diag |
 | `rail` | sensor | `voltage` / V | `state/pressure` `rail_v` | R/O | 1B | diag |
 | `low_pressure` | sensor | enum | `state/anomaly` `low_pressure` | R/O | 1B | |
-| config numbers | number | per §4.6 | `state/config` `values.<key>` | `cmd/config` | 1B | FR-M2. One per user-tunable key; HA wraps the value in the §4.6 envelope |
+| `cfg_<key>` | number | per §4.6 | `state/config` `values.<key>` | `cmd/config` | 1B | FR-M2. One per numeric §4.6 key, `ent_cat: config`; a command template wraps the value in the §4.6 envelope. A feature's keys are offered only while it isn't `off`. The boolean keys have no entity |
 | `pump_current` | sensor | `current` / A | `state/pump` `current_a` | R/O | 2 | |
 | `ct_valid` | binary_sensor | — | `state/pump` `ct_valid` | R/O | 2 | diag |
 | `pump_cycles_today` | sensor | — | `state/pump` `cycles_today` | R/O | 2 | `state_class: total_increasing` |

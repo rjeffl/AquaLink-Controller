@@ -8,11 +8,11 @@ One file per bench task: `<task-id>.md`, such as `BN-03.md`. Tasks are defined i
 Update this section whenever the bench wiring or the image on it changes, so the next
 session starts from what's actually on the bench.
 
-**As of 2026-12-19, after BN-08:**
+**As of 2026-12-20, after FW-25:**
 
-- **Image (2026-12-19):** `env:stamplc` from `bn-08-held-relays` (`c428dab` plus that branch's
-  bench-only changes, which are compiled out), in both OTA slots, running from `ota_0`. Reset
-  options at the defaults: hold UV, reopen the valve. USB
+- **Image (2026-12-20):** `env:stamplc` from `fw-25-feature-activation` (`e1f68a9`), running from
+  `ota_0`. `ota_1` has `e28b54d`, the same build with HA's threshold entities reading unknown.
+  Every feature is `off`. Reset options at the defaults: hold UV, reopen the valve. USB
   at `/dev/cu.usbmodem1101`; WiFi at 192.168.2.162, TCP console on port 2323 (password set
   in NVS, same as `secrets.h`). It's on the live HA broker as the real device, with
   HA-01's package and alerts live.

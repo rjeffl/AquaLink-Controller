@@ -12,6 +12,7 @@
 #include <cstring>
 
 #include "log/log.h"
+#include "logic/features.h"
 
 namespace aqualink::controller {
 
@@ -97,6 +98,7 @@ void Controller::begin(BootReason reason, const storage::LoadReport& cfg_report,
   boot_reason_ = reason;
   started_     = false;
   di_          = DiFrame{0, 0};
+  features::apply(cfg_, alerts_, now);  // before anything raises
 
   const interlock::PersistedModes stored = loadModes();
   ilk_.begin(stored, now, boot.start);
@@ -155,12 +157,13 @@ interlock::Inputs Controller::mapInputs(const DiFrame& di) const {
   in.v12       = on(kDiV12);
   in.not_ready = !(di.valid & kDiNotReady) || (di.levels & kDiNotReady);
   in.branch    = on(kDiBranch);
-  in.mains_loss = false;  // FR-PW4 is Phase 2
+  in.mains_loss = features::mains_loss_hold(cfg_, mains_loss_request_);
   return in;
 }
 
 void Controller::tick(const DiFrame& di, Now now) {
   di_ = di;
+  features::apply(cfg_, alerts_, now);
   if (!started_) {
     if ((di.valid & kDiInterlock) != kDiInterlock) {
       if (holding_ && now.mono_s >= warm::kValidateS) {
@@ -239,6 +242,43 @@ void Controller::setControlMode(config::ControlMode m) {
   LOG_I(kTag, "control_mode=%s", config::wire(m));
 }
 
+void Controller::setFeature(config::Feature f, config::FeatureMode m, Now now) {
+  if (cfg_.feature(f) == m) return;
+  cfg_.setFeature(f, m);
+  features::apply(cfg_, alerts_, now);
+  LOG_I(kTag, "feature %s=%s", config::wire(f), config::wire(m));
+}
+
+bool Controller::setAlertNotify(alerts::AlertId id, config::AlertNotify n, Now now) {
+  if (!cfg_.setAlertNotify(id, n)) return false;
+  features::apply(cfg_, alerts_, now);
+  LOG_I(kTag, "alert %s=%s", alerts::info(id).wire_id, config::wire(n));
+  return true;
+}
+
+interlock::CmdResult Controller::configCommand(const config::Change* changes, size_t n) {
+  using interlock::Result;
+  bool same = true;
+  for (size_t i = 0; i < n; ++i) same = same && cfg_.get(changes[i].key) == changes[i].value;
+  if (same) return {Result::Ignored, ""};
+  size_t                 bad = 0;
+  const config::SetError e   = cfg_.apply(changes, n, &bad);
+  if (e != config::SetError::Ok) {
+    std::snprintf(cfg_reason_, sizeof cfg_reason_, "%s: %s", config::wire(e),
+                  config::info(changes[bad].key).name);
+    return {Result::Rejected, cfg_reason_};
+  }
+  LOG_I(kTag, "config set keys=%u", static_cast<unsigned>(n));
+  return {Result::Accepted, ""};
+}
+
+bool Controller::benchDataReset(Now now) {
+  const config::ChannelCal none{};
+  for (size_t ch = 0; ch < config::kCalChannels; ++ch) cfg_.setCalibration(ch, none);
+  LOG_W(kTag, "bench data reset");
+  return lamp_.forget(now);
+}
+
 void Controller::panelClear(Now now) { ilk_.panelClear(now); }
 void Controller::panelShutdown(Now now) { ilk_.panelShutdown(now); }
 void Controller::panelEnable(Now now) { ilk_.panelEnable(now); }
@@ -277,6 +317,9 @@ Snapshot Controller::snapshot(Now now) const {
   s.buzzer        = cfg_.flag(config::Key::Buzzer);
   s.boot_reason   = boot_reason_;
   s.reset         = ResetView{cfg_.uvReset(), cfg_.valveReset(), uv_did_, valve_did_, reset_why_};
+  for (size_t i = 0; i < config::kFeatureCount; ++i) {
+    s.features[i] = cfg_.feature(static_cast<config::Feature>(i));
+  }
   s.restart_s     = restart_wanted_ ? static_cast<int32_t>(ilk_.openHoldLeft(now)) : -1;
   s.di_levels     = di_.levels;
   s.di_valid      = di_.valid;

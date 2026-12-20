@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <initializer_list>
 
 namespace aqualink::config {
 namespace {
@@ -128,6 +129,60 @@ void next_reset(UvReset* uv, ValveReset* valve) {
   }
 }
 
+const char* wire(Feature f) {
+  switch (f) {
+    case Feature::Pressure:    return "pressure";
+    case Feature::Pump:        return "pump";
+    case Feature::Mains:       return "mains";
+    case Feature::Droplet:     return "droplet";
+    case Feature::Temperature: return "temperature";
+    case Feature::Count:       break;
+  }
+  return "";
+}
+
+const char* wire(FeatureMode m) {
+  switch (m) {
+    case FeatureMode::Observe: return "observe";
+    case FeatureMode::On:      return "on";
+    default:                   return "off";
+  }
+}
+
+const char* wire(AlertNotify n) {
+  switch (n) {
+    case AlertNotify::LogOnly: return "log_only";
+    case AlertNotify::Notify:  return "notify";
+    default:                   return "default";
+  }
+}
+
+bool parse_feature(const char* name, Feature* out) {
+  for (size_t i = 0; name != nullptr && i < kFeatureCount; ++i) {
+    if (std::strcmp(wire(static_cast<Feature>(i)), name) == 0) {
+      *out = static_cast<Feature>(i);
+      return true;
+    }
+  }
+  return false;
+}
+
+bool parse_feature_mode(const char* name, FeatureMode* out) {
+  for (FeatureMode m : {FeatureMode::Off, FeatureMode::Observe, FeatureMode::On}) {
+    if (name != nullptr && std::strcmp(wire(m), name) == 0) {
+      *out = m;
+      return true;
+    }
+  }
+  return false;
+}
+
+FeatureMode next_mode(FeatureMode m) {
+  return m == FeatureMode::Off       ? FeatureMode::Observe
+         : m == FeatureMode::Observe ? FeatureMode::On
+                                     : FeatureMode::Off;
+}
+
 SetError check(Key key, double value) {
   if (static_cast<size_t>(key) >= kKeyCount || !std::isfinite(value)) return SetError::WrongType;
   const KeyInfo& ki = info(key);
@@ -201,6 +256,8 @@ void Config::reset() {
   control_mode_ = ControlMode::Manual;
   uv_reset_     = UvReset::Hold;
   valve_reset_  = ValveReset::Reopen;
+  for (FeatureMode& m : features_) m = FeatureMode::Off;
+  for (AlertNotify& n : notify_) n = AlertNotify::Default;
   std::snprintf(device_id_, sizeof device_id_, "%s", kDefaultDeviceId);
   std::memset(cal_, 0, sizeof cal_);
   std::memset(&net_, 0, sizeof net_);
@@ -241,10 +298,19 @@ float Config::real(Key key) const { return static_cast<float>(get(key)); }
 bool  Config::flag(Key key) const { return get(key) != 0.0 && !std::isnan(get(key)); }
 bool  Config::isSet(Key key) const { return !std::isnan(get(key)); }
 
-SetError Config::crossCheck(const double* x) {
-  if (!ge(v(x, Key::LampAlarmD), v(x, Key::LampWarnD))) return SetError::CrossKey;
-  if (!gt(v(x, Key::LpWarnPsi), v(x, Key::LpAlarmPsi))) return SetError::CrossKey;
-  if (!gt(v(x, Key::PumpOnA), v(x, Key::PumpOffA))) return SetError::CrossKey;
+SetError Config::crossCheck(const double* x, Key* a, Key* b) {
+  auto broken = [&](Key p, Key q) {
+    if (a != nullptr) *a = p;
+    if (b != nullptr) *b = q;
+    return SetError::CrossKey;
+  };
+  if (!ge(v(x, Key::LampAlarmD), v(x, Key::LampWarnD))) {
+    return broken(Key::LampAlarmD, Key::LampWarnD);
+  }
+  if (!gt(v(x, Key::LpWarnPsi), v(x, Key::LpAlarmPsi))) {
+    return broken(Key::LpWarnPsi, Key::LpAlarmPsi);
+  }
+  if (!gt(v(x, Key::PumpOnA), v(x, Key::PumpOffA))) return broken(Key::PumpOnA, Key::PumpOffA);
   return SetError::Ok;
 }
 
@@ -258,15 +324,19 @@ SetError Config::apply(const Change* changes, size_t n, size_t* bad) {
       if (bad) *bad = i;
       return e;
     }
+    // Unset is NaN, which never compares equal: setting one always counts as a change.
+    persisted |= info(changes[i].key).persisted && next[idx(changes[i].key)] != changes[i].value;
     next[idx(changes[i].key)] = changes[i].value;
-    persisted |= info(changes[i].key).persisted;
   }
-  if (crossCheck(next) != SetError::Ok) {
-    if (bad) *bad = 0;
+  Key a = Key::Count, b = Key::Count;
+  if (crossCheck(next, &a, &b) != SetError::Ok) {
+    for (size_t i = n; bad != nullptr && i-- > 0;) {
+      if (changes[i].key == a || changes[i].key == b) *bad = i;
+    }
     return SetError::CrossKey;
   }
   std::memcpy(values_, next, sizeof next);
-  if (persisted && n > 0) ++revision_;
+  if (persisted) ++revision_;
   return SetError::Ok;
 }
 
@@ -291,6 +361,42 @@ void Config::setValveReset(ValveReset v) {
   if (v == valve_reset_) return;
   valve_reset_ = v;
   ++revision_;
+}
+
+FeatureMode Config::feature(Feature f) const {
+  const size_t i = static_cast<size_t>(f);
+  return i < kFeatureCount ? features_[i] : FeatureMode::Off;
+}
+
+void Config::setFeature(Feature f, FeatureMode m) {
+  const size_t i = static_cast<size_t>(f);
+  if (i >= kFeatureCount || m > FeatureMode::On || features_[i] == m) return;
+  features_[i] = m;
+  ++revision_;
+}
+
+AlertNotify Config::alertNotify(alerts::AlertId id) const {
+  const size_t i = static_cast<size_t>(id);
+  return i < alerts::kAlertCount ? notify_[i] : AlertNotify::Default;
+}
+
+bool Config::setAlertNotify(alerts::AlertId id, AlertNotify n) {
+  const size_t i = static_cast<size_t>(id);
+  if (i >= alerts::kAlertCount || n > AlertNotify::Notify ||
+      alerts::info(id).cls == alerts::AlertClass::Safety) {
+    return false;
+  }
+  if (notify_[i] == n) return true;
+  notify_[i] = n;
+  ++revision_;
+  return true;
+}
+
+bool Config::alertLogOnly(alerts::AlertId id) const {
+  const alerts::AlertInfo& ai = alerts::info(id);
+  if (ai.cls == alerts::AlertClass::Safety) return false;
+  const AlertNotify n = alertNotify(id);
+  return n == AlertNotify::Default ? ai.log_only : n == AlertNotify::LogOnly;
 }
 
 bool Config::setDeviceId(const char* id) {

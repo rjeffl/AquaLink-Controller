@@ -82,7 +82,7 @@ pressure data only drives that alert today. Pressures do show in HA from cutover
 ## 3. Critical path
 
 ```
-Done: FW-01–08, 10, 11, 19, 21–23 · BN-01–04, 06–08 · HA-01, 04
+Done: FW-01–08, 10, 11, 19, 21–23, 25 · BN-01–04, 06–08 · HA-01, 04
 
 Full build (before cutover)
   FW-25 activation ─► FW-26 spare I/O ───────────────────────────────┐
@@ -602,7 +602,7 @@ the production enclosure, so USB does that job. The ID isn't reused.
     start is now saved at once, because after a held reset nothing would count it again. The
     panel has a fifth page, "Reset", where C twice steps through the settings.
 
-#### [ ] FW-25 Feature activation, remote configuration and soak telemetry
+#### [x] FW-25 Feature activation, remote configuration and soak telemetry
 
 - **Depends on:** FW-06, FW-07, FW-19. **Do this first of the remaining firmware**
 - **Covers:** FR-C8, FR-C9, FR-DX7, FR-C1, D34; contract §3.8, §4.6, and a new revision
@@ -625,6 +625,13 @@ the production enclosure, so USB does that job. The ID isn't reused.
 - **Done when:** native tests cover the default, a bad saved value, each feature at each
   setting, that `observe` never notifies or moves a relay, that the data reset can't touch a
   safety latch, and `cmd/config`'s all-or-nothing rule. On the bench, HA plots free heap.
+- **Result** (2026-12-20, `docs/bench/FW-25.md`): done. For later tasks:
+  - `firmware/src/logic/features.h` lists what a feature's task has to register.
+    `Controller::requestMainsLoss()` is FW-15's only way to the interlock.
+  - Discovery is 24.6 KB with every feature on, in a 32 KB static buffer, and sending it takes
+    another block as large. Check both as entities are added.
+  - The panel has a page for each feature, after "Reset": C twice steps its setting. Log-only
+    per alert is console only.
 
 #### [ ] FW-26 Spare relays and inputs
 
