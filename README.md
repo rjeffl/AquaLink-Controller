@@ -41,7 +41,7 @@ Well pump ──► pressure tank ──► [P1] ──► sediment filter ─�
 - **Controller:** [M5Stack StamPLC](https://docs.m5stack.com/en/core/StamPLC) (ESP32-S3,
   relays, isolated inputs, display), in a wall-mounted panel with a 12 V supply on a UPS.
 - **Sensors:** Honeywell MIPAN 0–100 psi transducers (0.5–4.5 V) through a Waveshare
-  RS-485 Modbus analog module, and a split-core current transformer on the pump.
+  RS-485 Modbus analog module, and a solid-core current transformer on the pump.
 - **Controlled equipment:** a 12 V motorized ball valve and a Viqua UV system, whose ready
   contact gates the valve.
 - **Flow:** a Droplet ultrasonic flow meter, read from its own MQTT feed.

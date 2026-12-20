@@ -17,7 +17,9 @@ below are not used in this document)
 > activation steps (§12). New: feature settings `off`, `observe` and `on` (FR-C8), a bench data
 > reset (FR-C9) and memory reporting (FR-DX7). FR-WP2, FR-PW4 and FR-P9 say what they do before
 > activation. The temperature firmware and divider resistors move ahead of cutover; the probes
-> can follow (D33). RISK-17 is new.
+> can follow (D33). RISK-17 is new. USB stays reachable in the production enclosure, so the BLE
+> console is dropped (D35, FR-DX6, FR-C5). The divider resistors are measured 1 % parts, and the
+> CCT40-203 is confirmed solid-core.
 >
 > **Changes from v0.23.** BN-08 passed: held relays stay on through warm resets on the bench, so
 > FR-A8's defaults (option B) stand. RISK-16 records the evidence and what's left for cutover.
@@ -1034,8 +1036,9 @@ Channel assignment:
 | AI8 | Pipe-air temperature | 0–10 V | Same |
 
 **Thermistor dividers (D33).** Each channel has a waterproof 10 kΩ NTC probe from the 5 V
-transducer rail to AIN+, and a 10 kΩ 0.1 % resistor from AIN+ to the 5 V common, with AIN− on
-the common. A typical probe (β 3950) gives about 1.2 V at 32 °F and 2.5 V at 77 °F, or roughly
+transducer rail to AIN+, and a 10 kΩ 1 % resistor from AIN+ to the 5 V common, with AIN− on
+the common. Each resistor is measured before it's fitted, and its value is the channel's starting
+constant. Uncorrected, 1 % would be about 0.4 °F. A typical probe (β 3950) gives about 1.2 V at 32 °F and 2.5 V at 77 °F, or roughly
 0.1 °F per count. The input's own impedance sits in parallel with the fixed resistor, so it
 folds into one effective resistance per channel that FR-C7 calibrates. Each divider draws at
 most 0.5 mA from the rail. The probes must be electrically insulated from the metal they touch.
@@ -1106,9 +1109,8 @@ dry run, overload, short cycling, and coarse start-duration trending.
   Its advantage is a live zero, and FR-WP11 covers that in firmware.
 - **Loading.** Dwyer requires a load of at least 100 kΩ. The Waveshare's 0–10 V input
   impedance isn't published, so bench step 5 (§6.2) checks it.
-- **Core type.** Distributor listings describe the CCT40 as solid-core, which means
-  threading the conductor through it. If the pump feed can't be disconnected for that, use
-  Dwyer's split-core equivalent with the same output and range. Verify before ordering.
+- **Core type.** The CCT40-203 in hand is solid-core, so the pump conductor is disconnected and
+  threaded through it at cutover. The Hawkeye H800 is solid-core too.
 - **Not true RMS.** That's fine for a motor's sinusoidal current. Dwyer's CCT60/70 series
   is the true-RMS alternative if the waveform proves distorted.
 
@@ -1284,7 +1286,7 @@ src/
     flashlog.cpp        — event and log rings, high-rate capture, on the storage partition
   service/
     ota.cpp             — authenticated upload, signature check, rollback (FR-C5)
-    console.cpp         — TCP and BLE service console (FR-DX6)
+    console.cpp         — TCP service console (FR-DX6)
 ```
 
 ### 7.2 Tasking
@@ -1485,8 +1487,8 @@ gauge. Two points are enough for the Waveshare: BN-06 left at most 0.16 psi of e
 - Input dropout voltages (FR-DI2).
 - A Droplet container test (FR-C6).
 
-**FR-C5. Firmware update over the air (D11).** USB can't be reached once the panel is
-mounted, so OTA is required, and it must work before the Phase 1A cutover.
+**FR-C5. Firmware update over the air (D11).** OTA is the normal way to update the
+installed panel, and it must work before the Phase 1A cutover.
 - **Two app slots** (`partitions.csv`). A new image boots on trial and marks itself good only
   after it starts its tasks and reaches the broker. A reset before then boots the last good
   image. Whether the Arduino core's prebuilt bootloader supports rollback is checked on the
@@ -1498,8 +1500,9 @@ mounted, so OTA is required, and it must work before the Phase 1A cutover.
   valve closes for about 30–40 s. The new image must read the old one's saved record, or every
   relay goes off; then in `manual` mode the house has no water until UV is turned on and the
   valve requested. So updates are started by a person.
-- **Last resort: USB.** If OTA, WiFi and BLE all fail, a low-profile USB-C adapter reaches
-  the installed StamPLC's port without taking the panel down. It's never the planned path.
+- **Fallback: USB.** If OTA or WiFi fails, the StamPLC's USB port is reachable in the production
+  enclosure without taking the panel down (D35). Connecting it can reset the chip, which turns
+  both relays off (FR-A8), so the house may lose water until UV is ready again.
 
 **FR-C6. Droplet accuracy.** Draw a measured volume, 5 gal or more, from one downstream
 fixture with nothing else running, and compare it with the sum of the MQTT `volume` deltas.
@@ -1558,9 +1561,10 @@ console. It holds 256 KB, about 2,500 lines, at info level and above; debug and 
 the live stream.
 **FR-DX6. Service console without USB.** The serial console's functions — log stream, log
 level, raw diagnostics, `control_mode`, calibration (FR-C3), device ID, broker credentials,
-and reading the log and event rings — are available over two local paths:
-- **TCP console on the LAN** (primary). Password-protected, one session at a time, and
-  separate from MQTT, so HA can't drive it.
+and reading the log and event rings — are available on a **TCP console on the LAN**. It's
+password-protected, takes one session at a time, and is separate from MQTT, so HA can't drive
+it. When WiFi is down, the same commands work over USB serial, which stays reachable in the
+production enclosure (D35).
 - **BLE console** (fallback, for when WiFi is down). A UART-style serial service, reachable
   from a phone terminal app. It's on only after a panel button turns it on, and it turns off
   by itself after a timeout (default 15 min). Pairing uses a passkey shown on the panel, so
@@ -1569,12 +1573,8 @@ and reading the log and event rings — are available over two local paths:
 
 Changes that can't be undone at a glance (`control_mode`, `uv_reset`, `valve_reset`,
 calibration, credentials) are
-confirm-guarded as at the panel. **Neither console can clear a latched safety fault**
-(FR-A6): that stays the panel button alone. USB serial remains for the bench.
-
-The BLE console is included only if it fits: it ships in the image that's soaked before cutover,
-or it's dropped (D34, FW-20). USB through a low-profile adapter (FR-C5) is then the only
-fallback.
+confirm-guarded as at the panel. **No console can clear a latched safety fault** (FR-A6): that
+stays the panel button alone.
 
 **FR-DX7. Memory reporting.** Publish free heap, its lowest value since boot and the largest free
 block in `state/health`, and show every task's lowest free stack on the console. A slow leak or
@@ -1600,7 +1600,7 @@ still need site work that no bench can do: calibration, pump thresholds and base
 - PRD agreed.
 - **In hand:** StamPLC, StamPLC AC, Waveshare (B) plus a spare, terminal blocks, branch fuse,
   enclosure, CCT40-203, and a spare MIPAN for bench work. **On order:** 1 A slow-blow fuses.
-  **To buy:** thermistor probes and divider resistors.
+  **To buy:** thermistor probes.
 - **Installed and staying in place:** both MIPANs (on the Mimo2+ today), the Hawkeye H800
   pump current switch (on the Zen17 today), the valve (two
   years in service), the Viqua D4+, and the Droplet (integrated in HA). HA production server
@@ -1612,8 +1612,9 @@ still need site work that no bench can do: calibration, pump thresholds and base
 - Pressure, pump, power, Droplet, leak detection, temperature, capture and feature activation
   firmware, all in one image
 - Full-build bench test, including the interlock faults again with every feature `on`
-- Release soak: at least 7 days on one frozen image, with UV on and the valve open most of the
-  time. Any firmware change restarts it
+- Release soak on the bench: at least 7 days on one frozen image, with UV on, the valve open most
+  of the time, and valve, pump and mains activity driven by HA with nobody present. Any firmware
+  change before installation restarts it
 - Bench data reset (FR-C9)
 
 **Exit:** the soak passes with no unexplained reset, false latch or downward trend in free heap.
@@ -1699,13 +1700,13 @@ Prices are indicative only. Items marked **verify** have open selection criteria
 | Spare Honeywell MIPAN2XX100PSAAX | Bench transducer, then installed spare | On order. Lets §6.2 steps 4 and 6 run on the bench (D28) |
 | Input buffer parts, if needed | FR-DI2 outcome | BSS138/2N7002, 1 kΩ, 100 kΩ per channel, plus a small 24 V supply |
 | 10 kΩ NTC probes, waterproof, insulated ×3, plus a spare | Tank, UV chamber and pipe-air temperature (§5.11) | Fitted after Phase 1B (DP-08). 1 % or better, with published constants. Thermistors, not thermocouples, which the Waveshare can't read |
-| 10 kΩ 0.1 % resistors ×3 | Thermistor dividers (§6.2) | On the terminal blocks. Needed at cutover |
+| 10 kΩ 1 % resistors ×3, measured | Thermistor dividers (§6.2) | In hand. On the terminal blocks, fitted on the bench (BN-09) |
 
 ### 13.2 Pump monitoring
 
 | Item | Purpose | Notes |
 |---|---|---|
-| Dwyer CCT40-203 | Pump current, Phase 2 | 0–10 V, self-powered, 10/20/50 A (set to 20 A). **Verify** 250 ms response on Dwyer's datasheet, and solid- vs split-core for the install |
+| Dwyer CCT40-203 | Pump current, Phase 2 | 0–10 V, self-powered, 10/20/50 A (set to 20 A). In hand, solid-core. **Verify** 250 ms response on Dwyer's datasheet |
 | *(Phase 3 option)* Raw CT, 30 A / 1 V, and a conditioning carrier | Fast transient path | Needs GPIO.EXT, which the 120 V breaker blocks in the panel layout (§6.4) |
 | *(Deferred)* Eastron SDM120CTM or SDM630MCT-ETL | Energy, power factor, kWh | Option B, §6.4. SDM630MCT-ETL is ETL listed and handles 1p3w |
 | *(Deferred alt.)* IAMMETER WEM3080T | US split-phase energy meter | Modbus RTU plus its own HA integration |
@@ -1749,7 +1750,7 @@ Waveshare runs on 12 V); the dedicated 5 V transducer supply (D22).
 | D8 | UPS telemetry | **Closed for v1** — passive ride-through timing; NUT on added hardware deferred |
 | D9 | Zen17 / Z-Wave switch | **Closed** — removed and repurposed |
 | D10 | Flow measurement | **Closed** — Droplet, clamp-on, installed |
-| D11 | OTA | **Closed 2026-12-07** — required before the Phase 1A cutover: authenticated, signature-checked, rollback to the last good image, never automatic (FR-C5). USB through a low-profile adapter is the last resort |
+| D11 | OTA | **Closed 2026-12-07** — required before the Phase 1A cutover: authenticated, signature-checked, rollback to the last good image, never automatic (FR-C5). USB is the fallback (D35) |
 | D12 | Data retention | **Closed 2026-12-07** — the flash `storage` partition holds the event and log rings and on-demand captures, read over WiFi; HA recorder (31 days) and logbook keep history; external time-series store only if trending demands it |
 | D13 | Where the filter fit runs | **Proposed** — scheduled pyscript job in `mc-home-assistant` |
 | D14 | Analog module | **Selected** — Waveshare 8CH (B), verified on the bench 2026-12-18 (BN-06) |
@@ -1772,7 +1773,8 @@ Waveshare runs on 12 V); the dedicated 5 V transducer supply (D22).
 | D31 | Valve power | **Closed 2026-12-17** — the valve branch runs from the existing 12 V, 2 A wall supply, on the UPS (the built enclosure has no room for a DIN supply), through a 1 A slow-blow fuse, then Viqua COM → NO → Relay 1 (FR-UV2); its 0 V joins the controller's at EXCON_COM; DI 5 senses it. Reason: DP-01's 0.692 A puts the shared AC module at 94 % before the start-up peak (RISK-12) |
 | D32 | Relay state through a warm reset | **Closed 2026-12-19** — configurable per relay (FR-A8). Default: hold UV, close the valve, reopen it after validation. Both off, and both held, stay available as settings in case holding UV or reopening causes trouble. Reason: each UV power cycle shortens lamp life (G9) |
 | D33 | Temperature sensing | **Closed 2026-12-19** — three 10 kΩ thermistors on Waveshare AI6–AI8. **Revised 2026-12-20 (D34):** firmware and divider resistors before cutover, probes after Phase 1B (was: all after Phase 1A). No new supply or driver: firmware already polls all eight channels. DS18B20 probes on Grove port C were the alternative |
-| D34 | Full firmware build before cutover | **Closed 2026-12-20** — every feature through Phase 2 is built, bench-tested and soaked as one image before installation, then activated in stages with FR-C8. Reason: all wiring through Phase 2 is made on day 1, and the bench allows USB access and faults that the installed panel doesn't. Costs: a later cutover, and more code in the image that first drives the valve (RISK-17). Cutover order (D28) is unchanged |
+| D34 | Full firmware build before cutover | **Closed 2026-12-20** — every feature through Phase 2 is built, bench-tested and soaked as one image before installation, then activated in stages with FR-C8. Reason: all wiring through Phase 2 is made on day 1, and the bench allows faults that can't be tried on the live water system. Costs: a later cutover, and more code in the image that first drives the valve (RISK-17). Cutover order (D28) is unchanged |
+| D35 | Console when WiFi is down | **Closed 2026-12-20** — USB serial. The port stays reachable in the production enclosure, so the BLE console (FW-20) is dropped, along with its RAM and radio use |
 
 ---
 
@@ -1848,8 +1850,9 @@ modified core. Anyone who ships binaries without this source should check LGPL �
 
 1. ~~Waveshare refresh behavior and staleness, from the bench (RISK-1).~~ **Answered
    2026-12-18 (BN-06):** 25 Hz on each channel, not shared, with no stale samples.
-2. The CCT40-203's response time on Dwyer's own datasheet, and whether the install needs a
-   split-core equivalent (D23).
+2. The CCT40-203's response time on Dwyer's own datasheet. ~~Whether the install needs a
+   split-core equivalent (D23).~~ **Answered 2026-12-20:** no. The solid core is threaded at
+   cutover.
 3. ~~The Waveshare's 0–10 V input impedance, against the CCT40-203's 100 kΩ minimum
    (RISK-10).~~
    **Answered 2026-12-18 (BN-07):** it's too low, but costs a fixed 3.4–3.5 % of the CT's

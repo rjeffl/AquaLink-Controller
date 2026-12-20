@@ -1,7 +1,7 @@
 # firmware/partitions.csv - AquaLink's flash layout. Task FW-01.
 #
-# Two OTA app slots from the first image. Once the panel is mounted, USB can't be reached
-# (PRD D11, D29), and a partition table changes only over USB. OTA is required (FR-C5):
+# Two OTA app slots from the first image. A partition table changes only over USB, and the
+# installed panel is updated over the air (PRD D11, D35). OTA is required (FR-C5):
 # a new image boots on trial in the other slot and rolls back if it doesn't mark itself good.
 #
 # The StamPLC's ESP32-S3FN8 has 8 MB. Each app slot gets 3 MB. storage (1.875 MB) holds
