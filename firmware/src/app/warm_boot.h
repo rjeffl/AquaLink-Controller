@@ -26,4 +26,9 @@ void board_start();
 void save(const warm::Record& r);
 void stop_backstop();
 
+#ifdef AQUALINK_BENCH
+// BN-08: spoils both copies of the saved record and stops saving, so the next boot finds none.
+void bench_corrupt_record();
+#endif
+
 }  // namespace aqualink::warm_boot

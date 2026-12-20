@@ -50,6 +50,11 @@
 #define AQUALINK_SIM 0
 #endif
 
+// env:stamplc_bench only (BN-08).
+#ifdef AQUALINK_BENCH
+#include "bench/bench.h"
+#endif
+
 // Bench-provisioning defaults only (secrets.example.h): copied into NVS on a boot that
 // finds no network settings there. NVS wins from then on.
 #if __has_include("secrets.h")
@@ -226,6 +231,9 @@ void io_task(void*) {
       ok  = true;
     } else {
       ok = board_read_inputs(&raw);
+#ifdef AQUALINK_BENCH
+      raw = bench::viqua_contact(raw, want.uv_power, millis());
+#endif
     }
     if (ok) {
       di.sample(raw);
@@ -778,6 +786,9 @@ enum class DumpTo : uint8_t { None, Serial, Net };
 DumpTo g_dump_to = DumpTo::None;
 
 void handle_line(const char* line, bool net) {
+#ifdef AQUALINK_BENCH
+  if (bench::handle(line, reply)) return;
+#endif
   const console::Command c = console::parse(line);
   switch (c.kind) {
     case console::Kind::None:

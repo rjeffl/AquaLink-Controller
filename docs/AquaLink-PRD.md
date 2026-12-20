@@ -1,8 +1,8 @@
 # AquaLink — Water System Controller PRD
 
-**Version:** 0.23
+**Version:** 0.24
 **Date:** 2026-12-19
-**Supersedes:** v0.22 (2026-12-19). Earlier versions are in [`archive/`](./archive/) and git history
+**Supersedes:** v0.23 (2026-12-19). Earlier versions are in [`archive/`](./archive/) and git history
 **Status:** Draft for review
 **Review record:** [`archive/AquaLink-PRD-v0.2-review.md`](./archive/AquaLink-PRD-v0.2-review.md)
 **Hardware selection:** [`Hardware-selection-v0.4.md`](./Hardware-selection-v0.4.md),
@@ -12,6 +12,9 @@ below are not used in this document)
 **Implementation plan:** [`Implementation-plan.md`](./Implementation-plan.md)
 **MQTT and interface contract:** [`mqtt-contract.md`](./mqtt-contract.md)
 
+> **Changes from v0.23.** BN-08 passed: held relays stay on through warm resets on the bench, so
+> FR-A8's defaults (option B) stand. RISK-16 records the evidence and what's left for cutover.
+>
 > **Changes from v0.22.** RISK-12 retires by design: with the valve on its own supply (D31),
 > its current no longer loads the controller's 12 V. The bench brownout and fuse-trip tests are
 > dropped, and BN-04 now checks the branch wiring and interlock with a switch as the Viqua
@@ -1359,8 +1362,9 @@ to 20 ms. Log the write's result for a console that attaches later.
   takes effect at the next reset and moves no relay.
 
 The display library pulses GPIO 3 during startup, which resets both expanders and would drop a
-held relay. Firmware must start the display without that pulse. BN-08 proves this on the bench;
-if it can't be made reliable, the default goes back to option A.
+held relay. Firmware must start the display without that pulse. BN-08 proved this on the bench
+(2026-12-19): both relays held through all 40 repeated resets, and the valve relay's contact never
+read below 12.14 V. The AC relay's contact had no load, so it's watched at cutover (DP-02).
 
 ### 7.4 Time
 
@@ -1725,7 +1729,7 @@ Waveshare runs on 12 V); the dedicated 5 V transducer supply (D22).
 | RISK-13 | A short on the Waveshare feed trips the AC module and resets the controller; PWR-485's 2 A fuse is above the module's 1 A | Watertight enclosure; internal wiring strapped down; power connections checked for shorts before first live power; the valve closes on power loss (R-LEGACY-2) |
 | RISK-14 | ~~The temporary single-pin RS485 connectors work loose~~ | **Retired 2026-12-18:** replaced with the proper 3.96 mm connector. FR-P1's freshness detection still flags a lost bus as all channels stale at once |
 | RISK-15 | The valve loses power within about a minute of opening, before its capacitor is charged, and doesn't close fully. A UV fault, power loss or controller reset can all cause it, and the hardware interlock doesn't prevent it | Planned closes wait (FR-V10); an early close raises a warning; the manual gate valves are the backup. Present in the existing system too |
-| RISK-16 | A held relay stays on with no working firmware behind it, after a hang, a crash loop or a bad saved record | The Viqua contact still closes the valve in hardware; checked record, 10 s validation limit and crash-loop guard (FR-A8); BN-08; either relay can be set back to off |
+| RISK-16 | A held relay stays on with no working firmware behind it, after a hang, a crash loop or a bad saved record | The Viqua contact still closes the valve in hardware; checked record, 10 s validation limit and crash-loop guard (FR-A8), each shown on the bench except the 10 s limit (BN-08, 2026-12-19); either relay can be set back to off |
 
 ### 15.1 Droplet drift, 2026-11-03 to 11-14
 

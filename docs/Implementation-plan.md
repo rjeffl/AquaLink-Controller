@@ -576,8 +576,8 @@ until Phase 1B.
 - **Done when:** native tests cover options A, B and C in both control modes, every reason to
   turn the relays off, a stored latch, timers carried over, validation timing out, and the
   crash-loop guard. Reviewed before merge. BN-08 proves the hardware half.
-- **Result (2026-12-19):** built, with native tests of everything above. **The hardware half is
-  unproven until BN-08.** First flashed later that day, with both relays off
+- **Result (2026-12-19):** built, with native tests of everything above. **BN-08 proved the
+  hardware half.** First flashed later that day, with both relays off
   (`docs/bench/README.md`, Bench state). From the installed source:
   - **`clear_display = false` isn't enough.** M5GFX 0.2.27 skips the panel reset on its first
     try, but a failed detection retries with the reset, and its scan for other boards drives
@@ -673,18 +673,48 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
 - **Result (2026-12-19, `docs/bench/BN-04.md`):** pass. Each step gave the PRD's response, as
   did FR-UV8 and FR-V10's deferred close, with no controller reset.
 
-#### [ ] BN-08 Held relays through a warm reset
+#### [x] BN-08 Held relays through a warm reset
 
-- **Depends on:** FW-23, BN-02
+- **Depends on:** FW-23, BN-02, BN-04
 - **Covers:** FR-A7, FR-A8, RISK-16
-- **Work:** (FW-23's result lists the start-up steps to watch.) Repeat BN-02 with a logic analyzer on GPIO 3 and on the AC relay and K1 drive
-  signals, with no live load. For options A, B and C, force software, panic, interrupt-watchdog and
-  task-watchdog resets, and an OTA with its trial boot and a rollback. Then a USB chip reset, a
-  power cycle, a crash loop, and a boot with a corrupted record. Measure the boot time added
-  to a held relay.
-- **Done when:** over at least 20 resets of each kind, a held relay's drive never drops, and
-  every case that should turn the relays off does. **If a held relay drops, the defaults go
-  back to option A** (`uv_reset` off, `valve_reset` close) and Phase 1A continues with that.
+- **Revised (2026-12-19):** no logic analyzer. The StamPLC and AC module are sealed and already
+  wired in the enclosure, so only the screw terminals, the panel and the console can be
+  observed. GPIO 3 and the relay drive signals can't.
+- **Evidence for each reset:**
+  - **Firmware readback:** the console's `last_boot uv=… valve=… reason=…`. A GPIO 3 pulse resets
+    the expanders, which can't turn a relay back on themselves. `warm_boot::board_start()`
+    reads both latches after the display starts, and any change gives `reason=mismatch` with
+    every relay off.
+  - **K1's contact:** 12 V on K1 NO (the DI 1 terminal), on a DMM clipped on and left in min/max
+    for the whole of the `hold` phase. It's read once, at the end.
+  - **Relay clicks:** none from a held relay, in the `listen` phase.
+- **Bench image:** `env:stamplc_bench` is `env:stamplc` plus forced resets
+  (`bench panic|iwdt|twdt|corrupt|rollback confirm`). It also makes up DI 2 as a healthy Viqua
+  would drive it, so a reset that turns UV off doesn't latch `uv_sense_fault` with nobody at the
+  switch. DI 1 and DI 5 stay real. **Never run it with a valve or Viqua connected.**
+- **Work:** `firmware/scripts/bn08.py` runs each phase and logs to `docs/bench/BN-08-resets.csv`.
+  The switch at ready, USB connected, nothing on the AC relay's L out.
+  1. `prep`, about 1 h, unattended: a software, panic, interrupt-watchdog and task-watchdog reset
+     with options B and A. Then the cases that must turn the relays off: a corrupted record,
+     three crashes within 10 minutes, and a USB chip reset. It ends with option C set and the
+     valve open.
+  2. `listen`, a few minutes, attended: clip the DMM to DI 1 and 0 V, with its auto-off disabled,
+     and start min/max. Then listen to one software reset and one panic.
+  3. `hold`, about 1.5 h, unattended: option C through 20 software resets, 6 of each crash kind,
+     an OTA with its trial boot, and a rollback. Crashes are spaced so that no three fall within
+     10 minutes, or the crash-loop guard turns the relays off.
+  4. Read the DMM's minimum. Then `powercycle`, attended: unplug USB and cycle the breaker.
+  5. Put `env:stamplc` back in both OTA slots, so no rollback can return to the bench image.
+- **Done when:** every held reset reports the relay held, with no `mismatch`, no click heard and
+  the DMM's minimum still 12 V, and every must-off case turns the relays off. **If a held relay
+  drops, the defaults go back to option A** (`uv_reset` off, `valve_reset` close) and Phase 1A
+  continues with that.
+- **Not provable from outside:** a dropout too short to hear or for the meter to catch, and one
+  on the AC relay's contact, which has no load on it. The valve and the Viqua are watched
+  through a restart at cutover (DP-02 step 6).
+- **Result (2026-12-19): pass** ([`bench/BN-08.md`](bench/BN-08.md)). Both relays held through
+  40 of 40 `hold` resets, with a DMM minimum of 12.14 V, and every must-off case turned them off.
+  The defaults stay at option B.
 
 #### [ ] BN-05 Phase 1A soak and fault injection
 

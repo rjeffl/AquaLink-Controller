@@ -6,6 +6,10 @@
 
 #include <esp_attr.h>
 #include <esp_timer.h>
+#ifdef AQUALINK_BENCH
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+#endif
 
 #include <cstdlib>
 
@@ -101,7 +105,21 @@ void board_start() {
   LOG_E(kTag, "held relays changed in start-up: all off dc=%d ac=%d", dc_off, ac_off);
 }
 
+#ifdef AQUALINK_BENCH
+namespace {
+volatile bool g_bench_no_save = false;
+}
+void bench_corrupt_record() {
+  g_bench_no_save = true;
+  vTaskDelay(pdMS_TO_TICKS(200));  // past a save already under way in the logic task
+  for (uint8_t& b : g_mem) b ^= 0x5A;
+}
+#endif
+
 void save(const warm::Record& r) {
+#ifdef AQUALINK_BENCH
+  if (g_bench_no_save) return;
+#endif
   // A simulation build asks for relays it never drives.
   if (!AQUALINK_SIM) warm::save(g_mem, r);
 }
