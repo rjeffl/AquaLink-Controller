@@ -53,9 +53,11 @@ The [hardware selection notes](docs/Hardware-selection-v0.4.md) explain each cho
 Design is complete and firmware is in progress. Work follows the
 [implementation plan](docs/Implementation-plan.md), which puts the valve first:
 
-- **Phase 1A:** valve and UV control move to AquaLink, and the old relay modules come out.
-- **Phase 1B:** pressure monitoring.
-- **Phases 2–3:** pump current, power, flow analytics, then alerting.
+- **Full build:** all the firmware is finished, tested and soaked on the bench as one image.
+- **Phase 1A:** the panel goes in with every sensor wired. Valve and UV control move to
+  AquaLink, and the old relay modules come out.
+- **Phase 1B:** pressure monitoring is calibrated and activated.
+- **Phases 2–3:** pump current, power and flow analytics are activated, then alerting.
 
 Each task in the plan is ticked when its pull request merges.
 

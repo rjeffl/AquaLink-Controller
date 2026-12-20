@@ -1,8 +1,8 @@
 # AquaLink — Water System Controller PRD
 
-**Version:** 0.24
-**Date:** 2026-12-19
-**Supersedes:** v0.23 (2026-12-19). Earlier versions are in [`archive/`](./archive/) and git history
+**Version:** 0.25
+**Date:** 2026-12-20
+**Supersedes:** v0.24 (2026-12-19). Earlier versions are in [`archive/`](./archive/) and git history
 **Status:** Draft for review
 **Review record:** [`archive/AquaLink-PRD-v0.2-review.md`](./archive/AquaLink-PRD-v0.2-review.md)
 **Hardware selection:** [`Hardware-selection-v0.4.md`](./Hardware-selection-v0.4.md),
@@ -12,6 +12,13 @@ below are not used in this document)
 **Implementation plan:** [`Implementation-plan.md`](./Implementation-plan.md)
 **MQTT and interface contract:** [`mqtt-contract.md`](./mqtt-contract.md)
 
+> **Changes from v0.24.** All firmware is built and soaked on the bench before cutover (D34),
+> because every connection through Phase 2 is made that day. Phases 1A, 1B and 2 become
+> activation steps (§12). New: feature settings `off`, `observe` and `on` (FR-C8), a bench data
+> reset (FR-C9) and memory reporting (FR-DX7). FR-WP2, FR-PW4 and FR-P9 say what they do before
+> activation. The temperature firmware and divider resistors move ahead of cutover; the probes
+> can follow (D33). RISK-17 is new.
+>
 > **Changes from v0.23.** BN-08 passed: held relays stay on through warm resets on the bench, so
 > FR-A8's defaults (option B) stand. RISK-16 records the evidence and what's left for cutover.
 >
@@ -500,7 +507,8 @@ If Droplet is stale, require pressure stability alone over a longer dwell (defau
 manual reset at the switch. Publish a **warning** when P1 falls below a configurable threshold
 (default 15 psi) and a **latched alarm** when P1 falls below 12 psi, on the reasoning that
 advance notice is worth far more than after-the-fact notification. Detect the tripped state as
-P1 below cutoff with no pump current for longer than a debounce (default 60 s).
+P1 below cutoff with no pump current for longer than a debounce (default 60 s). Until the
+`pump` feature is `on` (FR-C8), "no pump current" comes from DI 4.
 
 **FR-P10. System curve capture.** Log paired (draw magnitude, pressure sag) observations so the
 relationship between household usage and pressure loss at specific fixtures can be characterized
@@ -714,6 +722,7 @@ CT's output (BN-07). Check it against a clamp meter after replacing the CT or th
 
 **FR-WP2.** Derive pump on/off from a current threshold with hysteresis and debounce, replacing
 the legacy current switch. Retain the switch on DI 4 through commissioning for cross-validation.
+DI 4 stays the source until the `pump` feature is `on` (FR-C8).
 
 **FR-WP3. Start transient capture.** On each pump start, capture the current envelope at full
 rate for a configurable window (default 2 s) and record: surge peak current, surge duration
@@ -783,7 +792,8 @@ around the house. HA correlates.
 Running on it through the generator transfer is normal and triggers nothing. On mains absence
 beyond a configurable delay (`mains_loss_delay_s`, default 45 s, tuned to sit just past expected generator
 transfer), command the valve closed and cut UV power so the system reaches a known state before
-the UPS is exhausted. Record the reason so recovery is clean.
+the UPS is exhausted. Record the reason so recovery is clean. It acts only with the `mains`
+feature at `on` (FR-C8).
 
 **FR-PW5.** On mains restore, run a defined recovery: verify sensors, power UV, await ready, then
 return the valve to `auto`. A latched fault from §5.4 blocks recovery.
@@ -924,8 +934,8 @@ correlate draw against pressure sag to characterize the system curve at specific
 
 ### 5.11 Water temperature
 
-Added after Phase 1A (D33). Information and alerts only: no temperature reading moves the valve
-or switches UV.
+The firmware is part of the full build, and the probes are fitted after Phase 1B (D33, D34).
+Information and alerts only: no temperature reading moves the valve or switches UV.
 
 **FR-T1.** Measure three temperatures with external probes on the Waveshare (§6.2), and publish
 them in °F at 0.1° resolution:
@@ -1019,7 +1029,7 @@ Channel assignment:
 | AI3 | 5 V transducer rail | 0–10 V | Differential across the transducer rail, at the node the transducers see |
 | AI4 | Pump current, CCT40-203 | 0–10 V | No jumper. The input loads the CT by about 3.5 %, corrected in firmware (FR-WP1) |
 | AI5 | Reserved | — | Phase 3 option (§6.4) |
-| AI6 | Tank temperature | 0–10 V | Thermistor divider, below. Fitted after Phase 1A |
+| AI6 | Tank temperature | 0–10 V | Thermistor divider, below. Resistors fitted at cutover, probes later |
 | AI7 | UV chamber temperature | 0–10 V | Same |
 | AI8 | Pipe-air temperature | 0–10 V | Same |
 
@@ -1457,8 +1467,9 @@ from the panel, with the network down. Confirm-guarded.
 
 **FR-C1.** All thresholds, intervals, and calibration constants in NVS with compile-time defaults,
 and viewable on the display. Thresholds and intervals are settable over MQTT (contract §4.6).
-Calibration constants, the device ID, broker credentials, `control_mode`, `uv_reset` and
-`valve_reset` are set only from the panel or the service console (FR-DX6).
+Calibration constants, the device ID, broker credentials, `control_mode`, `uv_reset`,
+`valve_reset` and the feature settings (FR-C8) are set only from the panel or the service console
+(FR-DX6).
 
 **FR-C2.** Config schema versioned, with defined migration or reset-with-warning on mismatch.
 
@@ -1500,6 +1511,32 @@ recorded overnight.
 against a reference thermometer, and store the effective resistance and offset per channel.
 Repeat after replacing a probe or the Waveshare.
 
+**FR-C8. Feature activation (D34).** Five features each have a persisted setting: `pressure`,
+`pump` (the CT), `mains`, `droplet` and `temperature`. Valve, UV and pump on/off from DI 4 are
+always active.
+
+| Setting | Measures and publishes | Alerts | Acts |
+|---|---|---|---|
+| `off` (default) | No | No | No |
+| `observe` | Yes | Listed as log-only, never notified | No |
+| `on` | Yes | Yes, except those still log-only until Phase 3 | `mains` only: the mains-loss shutdown (FR-PW4) |
+
+- **Local settings only:** set from the panel or the service console, confirm-guarded, never over
+  MQTT, and reported in `state/health`. A missing or unreadable setting is `off`.
+- **The interlock doesn't depend on them.** No feature's data reaches it, except the mains-loss
+  shutdown with `mains` at `on`.
+- **A rule that uses several features** runs when all of them are at least `observe`, and
+  notifies only when all of them are `on`, unless its requirement names a fallback (FR-P7 without
+  Droplet, FR-P9 without `pump`).
+- **Log-only is also a setting per alert,** for informational alerts only, so Phase 3 turns
+  analytics alerts on without new firmware. A safety alert can't be made log-only.
+
+**FR-C9. Bench data reset.** One confirm-guarded console command clears what the device learned
+or counted on the bench: pressure and temperature calibration, auto-zero offsets, pump baselines
+and counters, decay baselines, ride-through history, and lamp hours, starts and date. It's run
+once before installation. It keeps thresholds, credentials, the device ID and the feature
+settings, and it **never clears a latched safety fault** (FR-A6).
+
 ---
 
 ## 11. Development and diagnostics
@@ -1535,6 +1572,14 @@ calibration, credentials) are
 confirm-guarded as at the panel. **Neither console can clear a latched safety fault**
 (FR-A6): that stays the panel button alone. USB serial remains for the bench.
 
+The BLE console is included only if it fits: it ships in the image that's soaked before cutover,
+or it's dropped (D34, FW-20). USB through a low-profile adapter (FR-C5) is then the only
+fallback.
+
+**FR-DX7. Memory reporting.** Publish free heap, its lowest value since boot and the largest free
+block in `state/health`, and show every task's lowest free stack on the console. A slow leak or
+fragmentation is then visible in HA's history, during the soak and in service.
+
 ---
 
 ## 12. Phasing
@@ -1545,16 +1590,33 @@ in series don't act on their own. Pressure, pump, and flow are information only.
 existing Z-Wave and Indigo system keeps running and is retired in stages as AquaLink takes
 over each part. Task-level detail is in the [implementation plan](./Implementation-plan.md).
 
+**The firmware is finished first (D34).** One image holds every feature through Phase 2. It's
+tested and then soaked on the bench for at least 7 days, and that same image is installed. Every
+connection through Phase 2 is made at cutover, because the old controllers have to come out to
+make room for the enclosure. Phases 1A, 1B and 2 then activate features through FR-C8. They
+still need site work that no bench can do: calibration, pump thresholds and baselines.
+
 ### Phase 0 — Setup
 - PRD agreed.
 - **In hand:** StamPLC, StamPLC AC, Waveshare (B) plus a spare, terminal blocks, branch fuse,
-  enclosure. **On order:** CCT40-203, and a spare MIPAN for bench work.
+  enclosure, CCT40-203, and a spare MIPAN for bench work. **On order:** 1 A slow-blow fuses.
+  **To buy:** thermistor probes and divider resistors.
 - **Installed and staying in place:** both MIPANs (on the Mimo2+ today), the Hawkeye H800
   pump current switch (on the Zen17 today), the valve (two
   years in service), the Viqua D4+, and the Droplet (integrated in HA). HA production server
   and MCP access are in place.
-- Panel schematic reviewed; the bench build is next.
+- The panel is built and running on the bench.
 - Repo scaffolded with the GateLink board layer copied in.
+
+### Full build — before cutover
+- Pressure, pump, power, Droplet, leak detection, temperature, capture and feature activation
+  firmware, all in one image
+- Full-build bench test, including the interlock faults again with every feature `on`
+- Release soak: at least 7 days on one frozen image, with UV on and the valve open most of the
+  time. Any firmware change restarts it
+- Bench data reset (FR-C9)
+
+**Exit:** the soak passes with no unexplained reset, false latch or downward trend in free heap.
 
 ### Phase 1A — Valve and UV cutover (critical path)
 - Viqua AC power control through the AC module relay, held through a warm reset (FR-A8)
@@ -1566,7 +1628,9 @@ over each part. Task-level detail is in the [implementation plan](./Implementati
 - Pump on/off from the Hawkeye H800 legacy current switch on DI 4
 - Local panel display, shutdown/enable, physical fault clear
 - MQTT and HA Discovery for the valve, UV, pump on/off and health; home/away from HA
-- P1 and P2 rewired to the Waveshare and Grove 5 V, with pressure firmware off
+- P1 and P2 rewired to the Waveshare and Grove 5 V, the CCT40-203 on the pump feed, the
+  mains-sense adapter on DI 3, and the thermistor divider resistors fitted
+- `pressure`, `pump`, `mains` and `droplet` at `observe`; `temperature` at `off`
 - Before cutover: input dropout tests (FR-DI2), relay state through reset (RISK-8), valve
   current measured on the existing installation (Q4, done: 0.692 A), the valve
   branch and interlock on the bench with a switch as the Viqua contact (BN-04), and the §6.2 bench steps with
@@ -1578,18 +1642,19 @@ running. **There's no low-pressure alert until Phase 1B**; that's accepted, sinc
 data drives only that alert today.
 
 ### Phase 1B — Pressure bring-up
-- Pressure firmware enabled on the transducers wired in Phase 1A
-- Calibration against a reference gauge in place
-- Both pressures in HA at rate; low-pressure cutoff warning and alarm restored
+- Calibration against a reference gauge in place, then `pressure` to `on`
+- Low-pressure cutoff warning and alarm restored
 
 **Exit:** pressures match the reference gauge, and the low-pressure alert is live in HA.
 
 ### Phase 2 — New sensing, observation only
+Nothing is installed or flashed, except the temperature probes. Features go to `on` one at a
+time: `pump`, then `droplet`, then `mains`.
 - CCT40-203 on AI4 at 0–10 V, with start-transient capture and the CT plausibility check
   (FR-WP11)
 - Mains sense and ride-through timing
-- Water temperature probes and freeze alert (§5.11). Independent of the rest of Phase 2, and the
-  freeze alert is live from the start
+- Water temperature probes fitted, and freeze alert (§5.11). Independent of the rest of
+  Phase 2, and the freeze alert is live as soon as `temperature` is `on`
 - Droplet subscription, unmetered-draw state, and hydrant toggle
 - Droplet container test (FR-C6)
 - Analytics running in **log-only mode** — computed and trended, no alerting
@@ -1633,8 +1698,8 @@ Prices are indicative only. Items marked **verify** have open selection criteria
 | *(Fallback)* 12 V → 5 V linear regulator, DIN carrier | Transducer 5 V | Only if bench step 6 calls for it |
 | Spare Honeywell MIPAN2XX100PSAAX | Bench transducer, then installed spare | On order. Lets §6.2 steps 4 and 6 run on the bench (D28) |
 | Input buffer parts, if needed | FR-DI2 outcome | BSS138/2N7002, 1 kΩ, 100 kΩ per channel, plus a small 24 V supply |
-| 10 kΩ NTC probes, waterproof, insulated ×3, plus a spare | Tank, UV chamber and pipe-air temperature (§5.11) | After Phase 1A. 1 % or better, with published constants |
-| 10 kΩ 0.1 % resistors ×3 | Thermistor dividers (§6.2) | On the terminal blocks |
+| 10 kΩ NTC probes, waterproof, insulated ×3, plus a spare | Tank, UV chamber and pipe-air temperature (§5.11) | Fitted after Phase 1B (DP-08). 1 % or better, with published constants. Thermistors, not thermocouples, which the Waveshare can't read |
+| 10 kΩ 0.1 % resistors ×3 | Thermistor dividers (§6.2) | On the terminal blocks. Needed at cutover |
 
 ### 13.2 Pump monitoring
 
@@ -1706,7 +1771,8 @@ Waveshare runs on 12 V); the dedicated 5 V transducer supply (D22).
 | D30 | MQTT client and broker access | **Closed 2026-12-07** — espMqttClient 1.7.3 (QoS 1); own Mosquitto user, port 1883, no TLS; broker ACL so only HA's user publishes `cmd/*` (contract §1.5) |
 | D31 | Valve power | **Closed 2026-12-17** — the valve branch runs from the existing 12 V, 2 A wall supply, on the UPS (the built enclosure has no room for a DIN supply), through a 1 A slow-blow fuse, then Viqua COM → NO → Relay 1 (FR-UV2); its 0 V joins the controller's at EXCON_COM; DI 5 senses it. Reason: DP-01's 0.692 A puts the shared AC module at 94 % before the start-up peak (RISK-12) |
 | D32 | Relay state through a warm reset | **Closed 2026-12-19** — configurable per relay (FR-A8). Default: hold UV, close the valve, reopen it after validation. Both off, and both held, stay available as settings in case holding UV or reopening causes trouble. Reason: each UV power cycle shortens lamp life (G9) |
-| D33 | Temperature sensing | **Closed 2026-12-19** — three 10 kΩ thermistors on Waveshare AI6–AI8, after Phase 1A. No new supply or driver: firmware already polls all eight channels. DS18B20 probes on Grove port C were the alternative |
+| D33 | Temperature sensing | **Closed 2026-12-19** — three 10 kΩ thermistors on Waveshare AI6–AI8. **Revised 2026-12-20 (D34):** firmware and divider resistors before cutover, probes after Phase 1B (was: all after Phase 1A). No new supply or driver: firmware already polls all eight channels. DS18B20 probes on Grove port C were the alternative |
+| D34 | Full firmware build before cutover | **Closed 2026-12-20** — every feature through Phase 2 is built, bench-tested and soaked as one image before installation, then activated in stages with FR-C8. Reason: all wiring through Phase 2 is made on day 1, and the bench allows USB access and faults that the installed panel doesn't. Costs: a later cutover, and more code in the image that first drives the valve (RISK-17). Cutover order (D28) is unchanged |
 
 ---
 
@@ -1730,6 +1796,7 @@ Waveshare runs on 12 V); the dedicated 5 V transducer supply (D22).
 | RISK-14 | ~~The temporary single-pin RS485 connectors work loose~~ | **Retired 2026-12-18:** replaced with the proper 3.96 mm connector. FR-P1's freshness detection still flags a lost bus as all channels stale at once |
 | RISK-15 | The valve loses power within about a minute of opening, before its capacitor is charged, and doesn't close fully. A UV fault, power loss or controller reset can all cause it, and the hardware interlock doesn't prevent it | Planned closes wait (FR-V10); an early close raises a warning; the manual gate valves are the backup. Present in the existing system too |
 | RISK-16 | A held relay stays on with no working firmware behind it, after a hang, a crash loop or a bad saved record | The Viqua contact still closes the valve in hardware; checked record, 10 s validation limit and crash-loop guard (FR-A8), each shown on the bench except the 10 s limit (BN-08, 2026-12-19); either relay can be set back to off |
+| RISK-17 | A fault in a monitoring feature resets the controller that drives the valve and UV, since one image now holds everything from day 1 | Features default to `off` and don't feed the interlock (FR-C8); the interlock faults are rerun on the full build (BN-09); 7-day soak with everything `on` (BN-05); the valve fails closed, and the crash-loop guard turns the relays off (FR-A8) |
 
 ### 15.1 Droplet drift, 2026-11-03 to 11-14
 
