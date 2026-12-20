@@ -19,15 +19,15 @@
 //   after kFaultMs. A rail or Modbus fault marks both channels invalid without a sensor alert
 //   for each: FrontEnd raises the one alert for its cause.
 // - **Statistics** (FR-P5, FR-P6) cover p_window_s in kBuckets steps, from fresh samples only.
-// - **Stable** (FR-P7): neither channel has spanned more than kStableBandPsi for
-//   p_autozero_dwell_s. The PRD gives no band; 0.5 psi is 4x BN-06's noise, and a draw of
-//   about 0.2 gpm moves the 20 gal tank further than that in 60 s.
+// - **Stable** (FR-P7): neither channel has spanned more than p_stable_band_psi for
+//   p_autozero_dwell_s. The default, 0.5 psi, is 4x BN-06's noise, and a draw of about 0.2 gpm
+//   moves the 20 gal tank further than that in 60 s.
 // - **Auto-zero** (FR-P7). One event per quiet period, from the mean ΔP over it, so a still
 //   night doesn't fill the median by itself. The pump must be known to be off. Not recorded:
-//   a mean past kMaxOffsetPsi, which no pair of ±2 % transducers explains (a housing isolated
-//   for a filter change), or a system below lp_alarm_psi. A calibration change clears the
-//   history, because old offsets belong to the old one.
-// - **Low pressure** (FR-P9). A level must hold for kLevelMs and ends kHystPsi above its
+//   a mean past p_autozero_max_psi, whose default no pair of ±2 % transducers explains (a
+//   housing isolated for a filter change), or a system below lp_alarm_psi. A calibration change
+//   clears the history, because old offsets belong to the old one.
+// - **Low pressure** (FR-P9). A level must hold for lp_hold_s and ends kHystPsi above its
 //   threshold. Leaving `alarm` doesn't clear the alert: the registry keeps it listed until
 //   it's acknowledged, which is FR-P9's latch. While P1 is invalid the level is unknown, and
 //   alerts stay as they were.
@@ -48,11 +48,8 @@ namespace aqualink::pressure {
 inline constexpr size_t   kBuckets       = 20;
 inline constexpr float    kRatioLow      = 0.05f;  // FR-P4
 inline constexpr float    kRatioHigh     = 0.95f;
-inline constexpr float    kStableBandPsi = 0.5f;
-inline constexpr float    kMaxOffsetPsi  = 5.0f;
 inline constexpr float    kCutoffPsi     = 10.0f;  // FR-P9: the 9013FSG2M4 trips below this
 inline constexpr float    kHystPsi       = 1.0f;
-inline constexpr uint32_t kLevelMs       = 1000;
 inline constexpr size_t   kMaxZeros      = 100;    // p_autozero_n's maximum
 
 enum class Fault : uint8_t { None, OpenOrShortLow, ShortHigh, Rail, Modbus };

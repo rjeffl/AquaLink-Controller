@@ -38,6 +38,7 @@ enum class Key : uint8_t {
   CtPlausRisePsi, CtPlausWindowS, MainsAlertS, MainsLossDelayS, FreezeF,
   UnmeteredDebounceS, UnmeteredAlertS, HydrantExpireS, DecayRatePsiMin, Buzzer,
   ValveMinOpenS,
+  PStableBandPsi, PAutozeroMaxPsi, LpHoldS, AiFrozenS,
   Count
 };
 

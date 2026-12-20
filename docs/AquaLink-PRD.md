@@ -14,7 +14,8 @@ below are not used in this document)
 
 > **Changes from v0.25.** FW-09 fills in what FR-P3, FR-P4, FR-P7 and FR-P9 left open: what a
 > calibration point's volts mean, how long a fault takes to end, what "stable" is, when an
-> auto-zero is refused, and how long a low pressure must last.
+> auto-zero is refused, and how long a low pressure must last. The stable band, the largest
+> auto-zero offset, the low-pressure hold and the frozen-reading limit are settings.
 >
 > **Changes from v0.24.** All firmware is built and soaked on the bench before cutover (D34),
 > because every connection through Phase 2 is made that day. Phases 1A, 1B and 2 become
@@ -492,7 +493,8 @@ uncalibrated channel uses this nominal transfer and is marked uncalibrated.
 **FR-P4.** Flag sensor faults on `Vout/Vsupply < 0.05` (open or short to ground) or `> 0.95`
 (short to supply) sustained beyond 1 s; mark that channel invalid. Mark both channels invalid
 when the rail reading is outside 4.5–5.5 V, or when the Modbus read fails for longer than 1 s.
-A module that answers with every channel unchanged for 10 s counts as a failed read. A sensor
+A module that answers with every channel unchanged for a configurable time (default 10 s)
+counts as a failed read. A sensor
 reading outside its limits is left out of the statistics at once, so a failing wire can't look like
 low pressure. A fault ends after 1 s without it.
 
@@ -508,11 +510,11 @@ instantaneous, mean, min, max, and slope in psi/s.
 a rolling median of the last N auto-zero events (default 20) rather than trusting a single
 sample. Publish the current offset, because drift in it is itself a sensor-aging diagnostic.
 If Droplet is stale, require pressure stability alone over a longer dwell (default 180 s).
-- **Stable** means neither P1 nor P2 has moved by more than 0.5 psi, which is 4× the noise BN-06
-  measured.
+- **Stable** means neither P1 nor P2 has moved by more than a configurable band (default 0.5 psi,
+  which is 4× the noise BN-06 measured).
 - Each quiet period gives one event, from the mean ΔP over it. The pump must be known to be off.
-- A ΔP beyond ±5 psi, or a system below `lp_alarm_psi`, is refused: that's a housing isolated or
-  drained for a filter change, not sensor offset.
+- A ΔP beyond a configurable limit (default ±5 psi), or a system below `lp_alarm_psi`, is
+  refused: that's a housing isolated or drained for a filter change, not sensor offset.
 - The history survives a restart. A calibration change clears it.
 
 > Each transducer is ±1–2 % FS, or ±1–2 psi, which is the same order as the ΔP being trended.
@@ -526,8 +528,8 @@ manual reset at the switch. Publish a **warning** when P1 falls below a configur
 (default 15 psi) and a **latched alarm** when P1 falls below 12 psi, on the reasoning that
 advance notice is worth far more than after-the-fact notification. Detect the tripped state as
 P1 below cutoff with no pump current for longer than a debounce (default 60 s). Until the
-`pump` feature is `on` (FR-C8), "no pump current" comes from DI 4. A level must hold for 1 s, and
-ends 1 psi above its threshold. The latch is the alert, which stays listed until it's acknowledged.
+`pump` feature is `on` (FR-C8), "no pump current" comes from DI 4. A level must hold for a configurable time
+(default 1 s), and ends 1 psi above its threshold. The latch is the alert, which stays listed until it's acknowledged.
 While P1 is invalid the level is unknown and its alerts stay as they were.
 
 **FR-P10. System curve capture.** Log paired (draw magnitude, pressure sag) observations so the

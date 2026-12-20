@@ -7,7 +7,9 @@ FW-07 and later comms tasks, HA-01 and later HA tasks
 **Status:** Accepted, revision 12 (2026-12-20). Later changes are numbered revisions with a
 note here.
 
-> **Revision 12.** From FW-09 (pressure pipeline). FW-12 publishes it:
+> **Revision 12.** From FW-09 (pressure pipeline). FW-12 publishes the pressure topic:
+> - **Four new config keys** (§4.6): `p_stable_band_psi`, `p_autozero_max_psi`, `lp_hold_s` and
+>   `ai_frozen_s`. Their defaults are the limits FW-09 first had fixed in code.
 > - **`calibrated`** joins `p1` and `p2` in `state/pressure` (§3.5). Until a channel is calibrated
 >   its numbers use the nominal transfer instead of being `null`.
 > - **`slope_psi_s`** is `null` until half the window has been seen.
@@ -716,6 +718,10 @@ the timer. `off` clears it.
 | `lp_warn_psi` | psi | 15 | 11–30, > `lp_alarm_psi` | 1B | FR-P9 |
 | `lp_alarm_psi` | psi | 12 | 10–25 | 1B | FR-P9 |
 | `lp_trip_debounce_s` | s | 60 | 10–600 | 1B | FR-P9 |
+| `p_stable_band_psi` | psi | 0.5 | 0.2–3 | 1B | FR-P7 |
+| `p_autozero_max_psi` | psi | 5 | 1–10 | 1B | FR-P7 |
+| `lp_hold_s` | s | 1 | 1–30 | 1B | FR-P9 |
+| `ai_frozen_s` | s | 10 | 5–300 | 1B | FR-P4 |
 | `diag_raw` | boolean | false | — | 1B | FR-DX2, not persisted |
 | `flow_deadband_gpm` | gpm | 0.05 | 0.01–0.5 | 2 | FR-FL4 |
 | `qualify_min_gpm` | gpm | 1.0 | 0.2–5 | 2 | FR-FC2 |
@@ -745,7 +751,7 @@ the timer. `off` clears it.
 `short_cycle_*`, `dry_run_pct`, `max_run_s`, `overload_ratio` and `ct_plaus_*`; `mains` has
 `mains_*`; `droplet` has `flow_deadband_gpm`, `qualify_min_gpm`, `unmetered_*` and
 `hydrant_expire_s`; `temperature` has `freeze_f` and `uv_chamber_high_f`. The rest are always
-offered.
+offered, including `ai_frozen_s`, because three features share the module.
 
 The PRD sets the defaults; the ranges, and the `surge_end_ratio` default, are this
 contract's. **The ranges are frozen as v1** (revision 3). FW-02 enforces them. A bench or
@@ -850,7 +856,7 @@ with `". Clear at the panel"`.
 | `pressure_sensor_p1` | info | alarm | 1B | FR-P4 | P1 `open_or_short_low` or `short_high` |
 | `pressure_sensor_p2` | info | warning | 1B | FR-P4 | P2 `open_or_short_low` or `short_high` |
 | `transducer_rail` | info | alarm | 1B | FR-P4 | Rail outside 4.5–5.5 V > 1 s |
-| `modbus_comm` | info | alarm | 1B | FR-P4, RISK-14 | Waveshare reads failing > 1 s, or every channel unchanged for 10 s |
+| `modbus_comm` | info | alarm | 1B | FR-P4, RISK-14 | Waveshare reads failing > 1 s, or every channel unchanged for `ai_frozen_s` |
 | `low_pressure` | info | warning → alarm | 1B | FR-P9 | P1 below `lp_warn_psi`, then `lp_alarm_psi` |
 | `pressure_switch_tripped` | info | alarm | 1B | FR-P9 | P1 below cutoff, no pump current, past the debounce |
 | `ct_fault` | info | alarm | 2 | FR-WP11 | CT implausible |

@@ -60,6 +60,10 @@ const KeyInfo kKeys[kKeyCount] = {
     {"decay_rate_psi_min", 39, T::Real, false, kUnset, 0.1, 10, true, 2},
     {"buzzer", 40, T::Bool, true, 0, 0, 1, true, 1},
     {"valve_min_open_s", 41, T::Int, true, 60, 60, 600, true, 1},
+    {"p_stable_band_psi", 42, T::Real, true, 0.5, 0.2, 3, true, 1},
+    {"p_autozero_max_psi", 43, T::Real, true, 5, 1, 10, true, 1},
+    {"lp_hold_s", 44, T::Int, true, 1, 1, 30, true, 1},
+    {"ai_frozen_s", 45, T::Int, true, 10, 5, 300, true, 1},
 };
 
 constexpr char kDefaultDeviceId[] = "aqualink";

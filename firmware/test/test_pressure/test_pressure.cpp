@@ -56,7 +56,7 @@ struct Rig {
   FakeNvs&              nvs;
   config::Config        cfg;
   alerts::AlertRegistry reg;
-  analog::FrontEnd      fe{reg};
+  analog::FrontEnd      fe{cfg, reg};
   Pipeline              p{cfg, nvs, reg, fe};
 
   uint32_t t;
@@ -275,6 +275,23 @@ void test_frozen_module() {
   r.run(2);
   TEST_ASSERT_TRUE(r.v().p[0].valid);
   TEST_ASSERT_FALSE(r.active(AlertId::ModbusComm));
+}
+
+void test_frozen_limit_is_a_setting() {
+  Rig r;
+  r.cfg.set(Key::AiFrozenS, 60);
+  r.run(5);
+  r.frozen = true;
+  r.run(58);
+  TEST_ASSERT_TRUE(r.v().p[0].valid);
+  r.run(3);
+  TEST_ASSERT_TRUE(r.v().p[0].fault == Fault::Modbus);
+  Rig s;
+  s.cfg.set(Key::AiFrozenS, 5);
+  s.run(5);
+  s.frozen = true;
+  s.run(6);
+  TEST_ASSERT_TRUE(s.v().p[0].fault == Fault::Modbus);
 }
 
 void test_rail_out_of_window() {
@@ -534,6 +551,23 @@ void test_falling_pressure_is_not_stable() {
   TEST_ASSERT_FALSE(r.v().have_offset);
 }
 
+void test_stable_band_is_a_setting() {
+  Rig wide;
+  wide.cfg.set(Key::PStableBandPsi, 3);
+  wide.ramp(48, 120);  // 1 psi/min: 2 psi in all
+  TEST_ASSERT_TRUE(wide.v().stable);
+  wide.cfg.set(Key::PStableBandPsi, 0.5);  // takes effect at the next sample
+  wide.run(1);
+  TEST_ASSERT_FALSE(wide.v().stable);
+  Rig narrow;
+  narrow.ramp(49.65, 70);
+  TEST_ASSERT_TRUE(narrow.v().stable);  // 0.35 psi plus noise, inside the default
+  Rig n2;
+  n2.cfg.set(Key::PStableBandPsi, 0.2);
+  n2.ramp(49.65, 70);
+  TEST_ASSERT_FALSE(n2.v().stable);
+}
+
 void test_fault_restarts_the_dwell() {
   Rig r;
   r.droplet(0.0f);
@@ -555,6 +589,21 @@ void test_implausible_zero_is_refused() {
   d.p1 = d.p2 = 1;
   d.run(400);
   TEST_ASSERT_FALSE(d.v().have_offset);
+}
+
+void test_largest_offset_is_a_setting() {
+  for (double max : {5.0, 8.0}) {
+    Rig r;
+    r.cfg.set(Key::PAutozeroMaxPsi, max);
+    r.p1 = 56;  // 6 psi apart
+    r.run(200);
+    TEST_ASSERT_EQUAL(max > 6, r.v().have_offset);
+  }
+  Rig t;
+  t.cfg.set(Key::PAutozeroMaxPsi, 1);
+  t.p1 = 51.5;
+  t.run(200);
+  TEST_ASSERT_FALSE(t.v().have_offset);
 }
 
 namespace {
@@ -695,6 +744,23 @@ void test_brief_dip_is_not_low_pressure() {
   r.p1 = 50;
   r.run(5);
   TEST_ASSERT_EQUAL(0, r.reg.listedCount());
+}
+
+void test_low_pressure_hold_is_a_setting() {
+  Rig r;
+  r.cfg.set(Key::LpHoldS, 10);
+  r.run(5);
+  r.p1 = 8;
+  r.run(9);
+  TEST_ASSERT_TRUE(r.v().low == Low::Ok);
+  TEST_ASSERT_EQUAL(0, r.reg.listedCount());
+  r.run(2);
+  TEST_ASSERT_TRUE(r.v().low == Low::Alarm);
+  r.p1 = 50;  // and it holds as long on the way out
+  r.run(9);
+  TEST_ASSERT_TRUE(r.v().low == Low::Alarm);
+  r.run(2);
+  TEST_ASSERT_TRUE(r.v().low == Low::Ok);
 }
 
 void test_low_at_boot() {
@@ -886,6 +952,7 @@ int main() {
   RUN_TEST(test_stale_modbus);
   RUN_TEST(test_sparse_reads_do_not_flap);
   RUN_TEST(test_frozen_module);
+  RUN_TEST(test_frozen_limit_is_a_setting);
   RUN_TEST(test_rail_out_of_window);
   RUN_TEST(test_rail_window_edges);
   RUN_TEST(test_sensor_faults);
@@ -901,8 +968,10 @@ int main() {
   RUN_TEST(test_no_auto_zero_during_a_draw);
   RUN_TEST(test_draw_restarts_the_dwell);
   RUN_TEST(test_falling_pressure_is_not_stable);
+  RUN_TEST(test_stable_band_is_a_setting);
   RUN_TEST(test_fault_restarts_the_dwell);
   RUN_TEST(test_implausible_zero_is_refused);
+  RUN_TEST(test_largest_offset_is_a_setting);
   RUN_TEST(test_rolling_median);
   RUN_TEST(test_history_is_bounded);
   RUN_TEST(test_history_survives_a_restart);
@@ -910,6 +979,7 @@ int main() {
   RUN_TEST(test_forget);
   RUN_TEST(test_low_pressure_levels);
   RUN_TEST(test_brief_dip_is_not_low_pressure);
+  RUN_TEST(test_low_pressure_hold_is_a_setting);
   RUN_TEST(test_low_at_boot);
   RUN_TEST(test_pressure_switch_tripped);
   RUN_TEST(test_trip_needs_a_known_pump_and_the_cutoff);

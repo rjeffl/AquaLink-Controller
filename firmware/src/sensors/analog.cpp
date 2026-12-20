@@ -33,7 +33,8 @@ uint64_t Ticks::to(uint32_t t_ms) {
 }
 
 bool FrontEnd::stale(uint64_t t) {
-  frozen_ = have_ && !rail_out_ && t - last_change_ > kFrozenMs;
+  const uint64_t limit = 1000ull * cfg_.u32(config::Key::AiFrozenS);
+  frozen_ = have_ && !rail_out_ && t - last_change_ > limit;
   return t - (have_ ? last_ok_ : start_) > modbus::kCommFailMs || frozen_;
 }
 

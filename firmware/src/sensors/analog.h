@@ -11,7 +11,7 @@
 // - **Feed.** next_frame() turns each good poll into one Frame. Every frame has to reach
 //   sample() in order: at 25 Hz, a mailbox read by the 2 Hz logic task would lose most of them.
 // - **CommLost**: no good read for over kCommFailMs. Also every channel unchanged for
-//   kFrozenMs with the rail in range: the module answers but has stopped converting (RISK-1).
+//   ai_frozen_s with the rail in range: the module answers but has stopped converting (RISK-1).
 //   Live count noise changes some channel many times a second (BN-06).
 // - **RailOut**: at once, because nothing can be converted. The alert waits kFaultMs.
 // - Both end after kRecoverMs without a fault, so a loose wire doesn't flap.
@@ -23,6 +23,7 @@
 
 #include "clock/clock.h"
 #include "comms/modbus.h"
+#include "config/config.h"
 #include "logic/alerts.h"
 
 namespace aqualink::analog {
@@ -36,7 +37,6 @@ inline constexpr uint16_t kRailMinMv = 4500;  // FR-P4
 inline constexpr uint16_t kRailMaxMv = 5500;
 inline constexpr uint32_t kFaultMs   = 1000;  // FR-P4: "sustained beyond 1 s"
 inline constexpr uint32_t kRecoverMs = 1000;
-inline constexpr uint32_t kFrozenMs  = 10000;
 
 // One good FC04 read.
 struct Frame {
@@ -63,7 +63,7 @@ enum class Status : uint8_t { Waiting, Ok, RailOut, CommLost };  // Waiting: no 
 
 class FrontEnd {
  public:
-  explicit FrontEnd(alerts::AlertSink& alerts) : alerts_(alerts) {}
+  FrontEnd(const config::Config& cfg, alerts::AlertSink& alerts) : cfg_(cfg), alerts_(alerts) {}
 
   void sample(const Frame& f);
   // Each logic tick, after the frames that arrived.
@@ -81,7 +81,8 @@ class FrontEnd {
  private:
   bool stale(uint64_t t);
 
-  alerts::AlertSink& alerts_;
+  const config::Config& cfg_;
+  alerts::AlertSink&    alerts_;
   Ticks    ticks_;
   bool     started_ = false;
   bool     have_    = false;

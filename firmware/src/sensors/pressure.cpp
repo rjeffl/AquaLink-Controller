@@ -345,11 +345,12 @@ void Pipeline::sample(const analog::Frame& f) {
 }
 
 void Pipeline::trackStable(uint64_t t, bool fresh) {
-  bool out = !steady_;
+  const float band = cfg_.real(Key::PStableBandPsi);
+  bool        out  = !steady_;
   for (size_t i = 0; i < config::kCalChannels && !out; ++i) {
     lo_[i] = std::min(lo_[i], ch_[i].psi);
     hi_[i] = std::max(hi_[i], ch_[i].psi);
-    out    = hi_[i] - lo_[i] > kStableBandPsi;
+    out    = hi_[i] - lo_[i] > band;
   }
   if (out) {
     steady_       = true;
@@ -381,7 +382,7 @@ void Pipeline::trackLevel(uint64_t t) {
     want_       = l;
     want_since_ = t;
   }
-  if (want_ != level_ && t - want_since_ >= kLevelMs) level_ = want_;
+  if (want_ != level_ && t - want_since_ >= 1000ull * cfg_.u32(Key::LpHoldS)) level_ = want_;
 
   const bool below = psi < kCutoffPsi + (below_cut_ || tripped_ ? kHystPsi : 0);
   if (below && !below_cut_) cut_since_ = t;
@@ -414,7 +415,7 @@ void Pipeline::tickZero(const Inputs& in, clock::Now now) {
   zero_used_     = true;
   const float dp = static_cast<float>(zero_sum_ / zero_n_);
   const float lp = cfg_.real(Key::LpAlarmPsi);
-  if (std::fabs(dp) > kMaxOffsetPsi || ch_[kP1].psi < lp || ch_[kP2].psi < lp) {
+  if (std::fabs(dp) > cfg_.real(Key::PAutozeroMaxPsi) || ch_[kP1].psi < lp || ch_[kP2].psi < lp) {
     LOG_W(kTag, "auto-zero refused dp=%.2f p1=%.1f p2=%.1f", static_cast<double>(dp),
           static_cast<double>(ch_[kP1].psi), static_cast<double>(ch_[kP2].psi));
     return;

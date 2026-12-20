@@ -435,7 +435,7 @@ void test_discovery() {
   TEST_ASSERT_EQUAL_STRING("aqualink_aqualink", doc["dev"]["ids"][0]);
   TEST_ASSERT_EQUAL_STRING("aqualink/aqualink/status", doc["avty_t"]);
   JsonObjectConst cmps = doc["cmps"];
-  TEST_ASSERT_EQUAL(44 + 39, cmps.size());  // contract §6.2: fixed rows, config numbers
+  TEST_ASSERT_EQUAL(44 + 43, cmps.size());  // contract §6.2: fixed rows, config numbers
 
   const char* keys[] = {"health", "health_reason", "alert_count", "control_mode", "uv_enable",
                         "uv_power", "uv_state", "uv_ready", "uv_fault", "uv_sense_fault",
@@ -517,7 +517,8 @@ void test_discovery_follows_the_features() {
         TEST_ASSERT_EQUAL_STRING("number", c["p"]);
         TEST_ASSERT_EQUAL_MESSAGE(r.f == on.f, c.size() > 1, r.key);
       }
-      // Always offered, whatever the settings.
+      // Always offered, whatever the settings. The module is shared by three features.
+      TEST_ASSERT_TRUE(doc["cmps"]["cfg_ai_frozen_s"].size() > 1);
       TEST_ASSERT_TRUE(doc["cmps"]["cfg_valve_dwell_s"].size() > 1);
       TEST_ASSERT_TRUE(doc["cmps"]["feature_mains"].size() > 1);
     }

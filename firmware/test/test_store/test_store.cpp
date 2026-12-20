@@ -147,6 +147,36 @@ void test_round_trip_all_settings() {
   TEST_ASSERT_EQUAL_UINT8(0, b.calibration(0).n);
 }
 
+// Every setting at its longest still fits the record: one that didn't would never be saved.
+void test_largest_config_fits() {
+  Config a;
+  a.set(Key::PumpOnA, 6);
+  a.set(Key::PumpOffA, 3);
+  a.set(Key::DecayRatePsiMin, 1);
+  for (size_t i = 0; i < alerts::kAlertCount; ++i) {
+    a.setAlertNotify(static_cast<alerts::AlertId>(i), config::AlertNotify::LogOnly);
+  }
+  TEST_ASSERT_TRUE(a.setDeviceId(std::string(config::kDeviceIdMax, 'x').c_str()));
+  TEST_ASSERT_TRUE(a.setConsolePass(std::string(config::kConsolePassMax, 'x').c_str()));
+  config::NetSettings n{};
+  std::memset(n.wifi_ssid, 'x', config::kSsidMax);
+  std::memset(n.wifi_pass, 'x', config::kSecretMax);
+  std::memset(n.mqtt_host, 'x', config::kHostMax);
+  std::memset(n.mqtt_user, 'x', config::kUserMax);
+  std::memset(n.mqtt_pass, 'x', config::kSecretMax);
+  n.mqtt_port = 1883;
+  TEST_ASSERT_TRUE(a.setNet(n));
+  config::ChannelCal cal{};
+  for (; cal.n < config::kCalMaxPoints; ++cal.n) {
+    cal.pts[cal.n] = {static_cast<float>(cal.n), static_cast<float>(cal.n)};
+  }
+  for (size_t ch = 0; ch < config::kCalChannels; ++ch) TEST_ASSERT_TRUE(a.setCalibration(ch, cal));
+  const size_t size = encode(a).size();
+  char         msg[48];
+  std::snprintf(msg, sizeof msg, "largest config %u bytes", static_cast<unsigned>(size));
+  TEST_MESSAGE(msg);
+}
+
 // --- reset with warning ------------------------------------------------------------------
 
 void test_corrupt_record_resets_with_warning_and_rewrites() {
@@ -558,6 +588,7 @@ int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_first_boot_gives_defaults_without_warning);
   RUN_TEST(test_round_trip_all_settings);
+  RUN_TEST(test_largest_config_fits);
   RUN_TEST(test_corrupt_record_resets_with_warning_and_rewrites);
   RUN_TEST(test_garbage_and_truncated_records_reset);
   RUN_TEST(test_newer_schema_resets_with_warning);

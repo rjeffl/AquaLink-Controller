@@ -1051,9 +1051,13 @@ BN-09; only DP-04 is done on site.
   - `sensors/analog` has the Modbus and rail health with their two alerts, apart from
     `sensors/pressure`, because `pump` and `temperature` share them. FW-14 and FW-24 use it, and
     it runs while any of the three measures.
-  - **The PRD left the "stable" band open.** It's 0.5 psi on each channel (FR-P7), a constant in
-    `pressure.h`. DP-03's `observe` data should show an auto-zero on most quiet nights and none
-    during a draw.
+  - **The PRD left the "stable" band open.** It's `p_stable_band_psi`, 0.5 psi on each
+    channel by default (FR-P7). DP-03's `observe` data should show an auto-zero on most quiet
+    nights and none during a draw, and the band can be changed from HA if not.
+  - The largest auto-zero offset, the low-pressure hold and the frozen-reading limit are settings
+    too: `p_autozero_max_psi`, `lp_hold_s` and `ai_frozen_s`.
+  - Discovery is now 28.1 KB with every feature and spare on, and 33.5 KB with the longest device
+    ID. Its buffer is 40 KB. BN-09 should check that the heap has a block that large to send it.
   - **For FW-13:** FR-FC2's qualifying sample wants "pressures stable" at a flow above 1 gpm. FR-P7's
     `stable` is rarely true then, because 1 gpm moves the tank by about 3 to 4 psi a minute.
     It needs its own rule, such as a slope limit.
