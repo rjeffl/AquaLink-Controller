@@ -8,7 +8,7 @@ One file per bench task: `<task-id>.md`, such as `BN-03.md`. Tasks are defined i
 Update this section whenever the bench wiring or the image on it changes, so the next
 session starts from what's actually on the bench.
 
-**As of 2026-12-18, after BN-06, BN-07 and the power rewiring:**
+**As of 2026-12-19, after BN-04:**
 
 - **Image (2026-12-19):** `env:stamplc` from `fix-button-refs` at `4711e06` (FW-22 and FW-23
   plus the button fix), running from `ota_1` after an OTA. `f3d9f78` is still in `ota_0`.
@@ -18,7 +18,9 @@ session starts from what's actually on the bench.
   at `/dev/cu.usbmodem1101`; WiFi at 192.168.2.162, TCP console on port 2323 (password set
   in NVS, same as `secrets.h`). It's on the live HA broker as the real device, with
   HA-01's package and alerts live.
-- **Mode:** `manual`, UV off, valve closed, no latches.
+- **Mode:** `manual`, UV on and ready, valve closed, no latches. The switch is at ready. Moving
+  it to not ready now latches `uv_fault`; turning UV off with it at ready latches
+  `uv_sense_fault`.
 - **Power:**
   - Controller: the StamPLC AC module, through its 120 V breaker. 12.22 V on the DC terminal
     (2026-12-11). The box powers down only as a whole, because the AC module can't be unplugged.
@@ -26,15 +28,12 @@ session starts from what's actually on the bench.
   - MIPAN: Grove port A 5 V. 5.01 V on the 12 V supply alone, 5.17 V with USB connected (BN-06).
   - Valve branch: an external 12 V supply through a 1 A **fast-blow** fuse, its 0 V common with
     the StamPLC's (D31). The 1 A slow-blow fuses are on order.
-- **Inputs:** DI 5 (valve branch) on the fused 12 V. DI 2 ("UV not ready") also on the fused
-  12 V, directly and temporarily, so it always reads "not ready": the valve can't open, and
-  switching UV on latches `uv_fault` at the warm-up timeout. DI 3 on the wiper of a 10 kΩ pot
-  across the Grove 5 V (BN-03; top stop 4.56 V, DI 3 on).
-- **Viqua stand-in:** none working. K4 did this until DI 2 moved. BN-04 and BN-05 need an SPDT
-  toggle: COM on the fused 12 V, NC to DI 2, NO to K1 COM. Take the direct wire off DI 2 when
-  it's fitted.
-- **Outputs:** nothing on K1's NO (no dummy valve load yet, see BN-04). K1's COM was fed from
-  K4's NO; check it before BN-04. Nothing on the AC relay's L out.
+- **Inputs:** DI 5 (valve branch) on the fused 12 V. DI 2 ("UV not ready") on the switch's NC.
+  DI 1 (12 V at the valve) on K1 NO. DI 3 on the wiper of a 10 kΩ pot across the Grove 5 V
+  (BN-03; top stop 4.56 V, DI 3 on).
+- **Viqua stand-in:** a manual SPDT switch: COM on the fused 12 V, NC to DI 2, NO to K1 COM.
+  It doesn't follow the UV relay, so someone has to move it.
+- **Outputs:** K1 NO to DI 1, with no valve load. Nothing on the AC relay's L out.
 - **Waveshare:** on PWR-485, commissioned (FW-10): 115200 8N1, address 1, AI1–AI4 at
   0–10 V, firmware V2.10. AI1: the spare MIPAN, powered from the Grove 5 V (about 460 mV at
   0 psi), on an adjustable regulator with a ball valve. Vent it before disconnecting. AI3: the Grove 5 V (about 4.99 V). AI4: the CCT40-203 on its

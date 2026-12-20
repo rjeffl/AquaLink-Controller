@@ -44,7 +44,7 @@ pressure data only drives that alert today.
   the U.S. Solid valve (2 years in service), the Viqua D4+, and the Droplet (running in HA).
 - **Pressure is verified on the bench with the spare MIPAN** (BN-06), including the loading
   and rail noise tests (§6.2 steps 4 and 6), before the installed transducers are rewired.
-- **The valve can't be bench-tested.** The bench uses a dummy load. Valve inrush is measured
+- **The valve can't be bench-tested.** The bench checks its wiring and interlock with no load. Valve inrush is measured
   on the existing installation, which doesn't disturb it.
 
 ## 2. How to use this plan
@@ -651,23 +651,27 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
   picks up at 2.60 V, so a 5 V USB adapter has 6–10× LED-current margin at 4.75 V. FR-DI2
   is restated in LED current and RISK-7 is retired (PRD 0.16).
 
-#### [ ] BN-04 Valve branch with a dummy load
+#### [x] BN-04 Valve branch and interlock with a Viqua switch
 
-- **Depends on:** BN-01, DP-01 (measured valve current), 1 A slow-blow fuses
-- **Covers:** RISK-12, RISK-13, FR-V8
-- **Work:** Revised 2026-12-17 for D31 (PRD 0.20). Feed the valve branch from the separate
-  12 V, 2 A valve supply (the existing wall supply, or one like it), its 0 V on EXCON_COM. Load it with a resistive dummy sized to the
-  valve's measured travel current (0.692 A, about 17 Ω) and its held-open current. Watch VIN
-  on the INA226 during switching; there should be no dip. Short the branch and confirm the
-  1 A slow-blow fuse opens, or the supply's overload trips, without resetting the
-  controller, and that DI 5 drops.
-- **Done when:** the fuse value is confirmed or changed, and no brownout is seen.
-- **Deferred (2026-12-18):** the external supply is in place with a fast-blow fuse. Still needed:
-  1 A slow-blow fuses (on order; the short test uses some up), an SPDT toggle for the Viqua
-  contact (COM on the fused 12 V, NC to DI 2, NO to K1 COM), and the dummy load: 27 Ω and 47 Ω,
-  25 W each, in parallel for travel (0.70 A) and 27 Ω alone for held open (0.44 A), or two
-  12 V, 5 W bulbs. Run it with USB unplugged, because USB can hide a brownout, and watch the
-  DC terminal with a DMM on min/max, because `env:stamplc` doesn't report VIN yet.
+- **Depends on:** BN-01
+- **Covers:** FR-UV2, FR-UV3, FR-UV6, FR-V1, FR-V2, FR-V7, FR-V8
+- **Narrowed (2026-12-19):** the brownout test and the fuse-short test are dropped, along with
+  the dummy load. D31 put the valve on its own supply, so its current no longer loads the
+  controller's 12 V, and RISK-12 retires by design. Shorting the branch would only test the
+  fuse maker's rating. What's left is the wiring and the firmware's response to it.
+- **Work:** Wire the branch as FR-UV2 draws it, with an SPDT switch as the Viqua contact: COM
+  on the fused 12 V, NC to DI 2, NO to K1 COM, and K1 NO to DI 1. DI 5 stays on the fused
+  12 V. With `env:stamplc`:
+  1. UV off, switch at not ready: DI 2 on, DI 1 off, and an open request is refused.
+  2. UV on, switch to ready inside the warm-up window, open: K1 closes and DI 1 comes on.
+  3. Switch to not ready with the valve open: DI 1 drops with the contact, K1 opens, and
+     `uv_fault` latches and clears only at the panel.
+  4. Lift DI 1 with the valve open: `valve_circuit_fault` latches after 5 s.
+  5. Pull the branch fuse: DI 5 drops, `valve_branch_fault` latches after 5 s, no other valve
+     or UV fault is raised, and the controller doesn't reset.
+- **Done when:** each step gives the PRD's response.
+- **Result (2026-12-19, `docs/bench/BN-04.md`):** pass. Each step gave the PRD's response, as
+  did FR-UV8 and FR-V10's deferred close, with no controller reset.
 
 #### [ ] BN-08 Held relays through a warm reset
 
@@ -686,8 +690,8 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
 
 - **Depends on:** FW-06 to FW-08, FW-22, FW-23, BN-02 to BN-04, BN-08
 - **Covers:** Phase 1A acceptance, FR-A1, FR-A4
-- **Work:** Run the bench panel with the dummy valve load and a toggle switch standing in for
-  the Viqua contact, for at least 72 hours. Inject faults: open the NC wire, blow the branch
+- **Work:** Run the bench panel as BN-04 wired it, with the switch standing in for
+  the Viqua contact, for at least 72 hours. Inject faults: open the NC wire, pull the branch
   fuse, hold "not ready" past warm-up, kill Wi-Fi, stop the broker, force a watchdog reset
   with the valve open (with each FR-A8 option), drop the valve's power inside its minimum open
   time, and cycle controller power.
@@ -753,7 +757,7 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
   where the new enclosure mounts in the space the Zen17 and Mimo2+ free. Write
   `docs/commissioning/rollback.md`: restoring the Zen17, Z-Wave switch, and Mimo2+ with hand
   tools and no firmware.
-- **Done when:** the valve current is recorded for BN-04, and the rollback has been read
+- **Done when:** the valve current is recorded for sizing the branch fuse, and the rollback has been read
   through at the panel against the real wiring.
 - **Progress (2026-12-17, `docs/commissioning/DP-01.md`):** valve current 0.692 A maximum
   over 250 ms during an open; the start-up peak wasn't resolved. That's 94 % of the AC
@@ -773,7 +777,8 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
   3. Bring the existing 12 V, 2 A valve supply (on the UPS) into the enclosure through a
      gland onto screw terminals, its 0 V to EXCON_COM, and retain its plug (D31). Rewire the
      valve's 12 V to the 1 A fused branch in the reversed order (FR-UV2). Land DI 1, DI 2
-     and DI 5. Record the supply's unloaded voltage.
+     and DI 5. Fit the 1 A slow-blow fuse, not the bench's fast-blow, and confirm it holds
+     through several opens. Record the supply's unloaded voltage.
   4. Land the Hawkeye H800 on DI 4, fed from the valve branch.
   5. Check whether the MIPAN cases are tied to their ground pins (Q10), then land P1 and P2
      on the Waveshare and the Grove 5 V breakout, wired as BN-06 proved on the bench.
@@ -1142,7 +1147,7 @@ NUT; WellLink correlation in HA; leak sensors on DI 6–8.
 | 1A | BN-01 | Bench build and bring-up | Bench |
 | 1A | BN-02 | Relay state through reset | Bench |
 | 1A | BN-03 | Input dropout | Bench |
-| 1A | BN-04 | Valve branch, dummy load | Bench |
+| 1A | BN-04 | Valve branch and interlock, Viqua switch | Bench |
 | 1A | BN-05 | Soak and fault injection | Bench |
 | 1A | BN-08 | Held relays through a warm reset | Bench |
 | 1A | HA-01 | Package, valve/UV dashboard, alerts | — |
