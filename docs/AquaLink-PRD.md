@@ -19,7 +19,8 @@ below are not used in this document)
 > activation. The temperature firmware and divider resistors move ahead of cutover; the probes
 > can follow (D33). RISK-17 is new. USB stays reachable in the production enclosure, so the BLE
 > console is dropped (D35, FR-DX6, FR-C5). The divider resistors are measured 1 % parts, and the
-> CCT40-203 is confirmed solid-core.
+> CCT40-203 is confirmed solid-core. Spare relays K2–K4 and inputs DI 6–8 become usable from HA
+> (D36, FR-A9, FR-DI4), and FR-A8 covers K2–K4 through a warm reset.
 >
 > **Changes from v0.23.** BN-08 passed: held relays stay on through warm resets on the bench, so
 > FR-A8's defaults (option B) stand. RISK-16 records the evidence and what's left for cutover.
@@ -971,15 +972,13 @@ the alert stays off until it's set, after a few weeks of readings show what's no
 |---|---|---|
 | AC module relay | Viqua AC power | 120 VAC, NO, 10 A rated |
 | Relay 1 | Valve 12 V | NO contact, downstream of Viqua NO (FR-V1) |
-| Relay 2 | Spare | Freed by the AC module |
-| Relay 3 | Spare | Reserved |
-| Relay 4 | Spare | Reserved |
+| Relay 2–4 | Spare | Switched from HA once enabled (FR-A9). Never wired into the valve branch on the installed panel |
 | DI 1 | 12 V present at valve | Driven by the valve branch |
 | DI 2 | Viqua NC — "UV not ready" | Driven by the valve branch through COM; always live per FR-UV2 |
 | DI 3 | Mains present | Adapter on the generator-backed, non-UPS receptacle beside the UPS (FR-PW1) |
 | DI 4 | Legacy pump current switch | Fed from the valve branch. Commissioning cross-check, then spare |
 | DI 5 | Valve branch present | Downstream of the valve supply and branch fuse, ahead of Viqua COM (FR-V8) |
-| DI 6–8 | Spare | Leak sensors, float switch |
+| DI 6–8 | Spare | Read in HA once enabled (FR-DI4). Leak sensors, float switch |
 | DC power terminal (+, −, C) | DI common | C is the DI common, where the valve supply's 0 V also lands (§6.5, D25, D31) |
 | PWR-485 | Waveshare Analog Input 8CH (B) | RS485 A/B and the Waveshare's 12 V and GND (D25). See §6.2, §6.3 |
 | Grove port A | 5 V for P1 and P2 | Power pin only, unfiltered (§6.5, D22) |
@@ -1251,6 +1250,10 @@ BN-03 measured DI 3 at about 2.45 V; the 12 V inputs take GateLink's result (sti
 **FR-DI3.** Debounce every input in firmware. The input's RC filter (1 µs) is not a contact
 debounce.
 
+**FR-DI4. Spare inputs.** DI 6–8 are debounced like the others and published to HA as on/off
+sensors, each with a local enable setting, default off. They're information only: nothing in the
+interlock or the features reads them.
+
 ---
 
 ## 7. Software design
@@ -1367,6 +1370,8 @@ to 20 ms. Log the write's result for a console that attaches later.
 - **Crash-loop guard.** The third panic or watchdog reset within 10 minutes turns every relay
   off. In either control mode they stay off until a command or a panel enable. Planned
   restarts don't count.
+- **Spare relays (FR-A9)** are in the same record. A valid record holds K2–K4 as they were; if
+  they differ from it, that's a mismatch, and every relay goes off.
 - **Chip resets aren't covered.** Power-on, brownout and USB resets drop both relays in
   hardware (§4.4).
 - **Local settings only.** Both are set from the panel or the service console, confirm-guarded,
@@ -1377,6 +1382,18 @@ The display library pulses GPIO 3 during startup, which resets both expanders an
 held relay. Firmware must start the display without that pulse. BN-08 proved this on the bench
 (2026-12-19): both relays held through all 40 repeated resets, and the valve relay's contact never
 read below 12.14 V. The AC relay's contact had no load, so it's watched at cutover (DP-02).
+
+**FR-A9. Spare relays (D36).** Relays 2–4 can be switched `on` and `off` from HA, for bench use and
+future needs.
+- **Enabled one at a time:** each has a local setting, default off, changed only from the panel or
+  the service console. A disabled relay stays off and refuses commands.
+- **Never the safety relays:** no spare-relay command can name Relay 1 or the AC relay, and nothing
+  about a spare reaches the interlock.
+- **Through a reset:** as FR-A8 says, with the other relays.
+- **Losing the link changes nothing:** a spare keeps its last state while MQTT or Wi-Fi is down.
+- **Wiring rule:** on the installed panel, no spare relay is wired into the valve branch or across
+  the Viqua contact. That would put a firmware-driven contact where the interlock relies on an
+  independent one (R-LEGACY-1). On the bench, with no valve connected, K4 stands in for the Viqua.
 
 ### 7.4 Time
 
@@ -1775,6 +1792,7 @@ Waveshare runs on 12 V); the dedicated 5 V transducer supply (D22).
 | D33 | Temperature sensing | **Closed 2026-12-19** — three 10 kΩ thermistors on Waveshare AI6–AI8. **Revised 2026-12-20 (D34):** firmware and divider resistors before cutover, probes after Phase 1B (was: all after Phase 1A). No new supply or driver: firmware already polls all eight channels. DS18B20 probes on Grove port C were the alternative |
 | D34 | Full firmware build before cutover | **Closed 2026-12-20** — every feature through Phase 2 is built, bench-tested and soaked as one image before installation, then activated in stages with FR-C8. Reason: all wiring through Phase 2 is made on day 1, and the bench allows faults that can't be tried on the live water system. Costs: a later cutover, and more code in the image that first drives the valve (RISK-17). Cutover order (D28) is unchanged |
 | D35 | Console when WiFi is down | **Closed 2026-12-20** — USB serial. The port stays reachable in the production enclosure, so the BLE console (FW-20) is dropped, along with its RAM and radio use |
+| D36 | Spare relays and inputs | **Closed 2026-12-20** — K2–K4 and DI 6–8 are usable from HA, each enabled locally (FR-A9, FR-DI4), and stay in the production build. Reason: K4 as the Viqua contact, K3 on mains sense and K2 on DI 4 let the soak run unattended, and they leave room for later needs |
 
 ---
 

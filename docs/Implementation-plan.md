@@ -85,7 +85,8 @@ pressure data only drives that alert today. Pressures do show in HA from cutover
 Done: FW-01–08, 10, 11, 19, 21–23 · BN-01–04, 06–08 · HA-01, 04
 
 Full build (before cutover)
-  FW-25 activation ─► FW-09 ─► FW-12 ─┬─► FW-14 ─┐
+  FW-25 activation ─► FW-26 spare I/O ───────────────────────────────┐
+                  ├─► FW-09 ─► FW-12 ─┬─► FW-14 ─┐                   │
                   ├─► FW-13 ──────────┼──────────┼─► FW-16 ─► FW-17 ─┐
                   └─► FW-15 ──────────┼──────────┼───────────────────┤
                                       └─► FW-24 ─┴───────────────────┤
@@ -104,18 +105,20 @@ Activation (no new firmware planned)
   Phase 3 — alerting from tuned analytics
 ```
 
-**Build order:** FW-25, FW-09, FW-12, FW-13, FW-14, FW-15, FW-16, FW-24, FW-17. FW-25 goes
+**Build order:** FW-25, FW-26, FW-09, FW-12, FW-13, FW-14, FW-15, FW-16, FW-24, FW-17. FW-25 goes
 first because every later task registers its feature with it.
 
-**MQTT contract:** FW-25 starts with the next contract revision, for the feature settings and the
-memory fields, before any code. Later tasks build to it and revise it only if they must.
+**MQTT contract:** FW-25 starts with the next contract revision, for the feature settings, the
+memory fields and FW-26's spare I/O, before any code. Later tasks build to it and revise it only
+if they must.
 
-**FW-15 is the only remaining firmware task that can move the valve or switch UV.** It gets the
-same review as FW-03.
+**FW-15 and FW-26 are the only remaining firmware tasks on the safety path.** FW-15 can close the
+valve and cut UV. FW-26 shares the valve relay's register and changes the warm-reset code. Both
+get the same review as FW-03.
 
 ### What can run in parallel
 
-- After FW-25: FW-09, FW-13 and FW-15 are separate modules.
+- After FW-25: FW-26, FW-09, FW-13 and FW-15 are separate modules.
 - DP-01 (site records) needs no firmware. It's still open and gates DP-02.
 - HA-02, HA-03 and HA-08 need the bench unit, so test them before it moves to the wall. HA-08
   can't finish without it.
@@ -623,6 +626,26 @@ the production enclosure, so USB does that job. The ID isn't reused.
   setting, that `observe` never notifies or moves a relay, that the data reset can't touch a
   safety latch, and `cmd/config`'s all-or-nothing rule. On the bench, HA plots free heap.
 
+#### [ ] FW-26 Spare relays and inputs
+
+- **Depends on:** FW-25 (its contract revision covers these topics too), FW-23
+- **Covers:** FR-A9, FR-DI4, D36, FR-A7, FR-A8
+- **SAFETY-CRITICAL:** K2–K4 share one output register with K1, the valve relay, and FW-23's
+  warm-reset code treats any of them on at boot as a mismatch and turns every relay off. Reviewed
+  before merge, as for FW-23.
+- **Work:**
+  - **Relays K2–K4** (FR-A9): `on` and `off` from HA, each with an enable setting. The command
+    path can't name K1 or the AC relay. The `io` task stays the only writer of the register, and
+    K1's bit comes only from the interlock.
+  - **Inputs DI 6–8** (FR-DI4): the debouncer already reads them. Publish each enabled one.
+  - **Warm reset:** add K2–K4 to the saved record under a new version. A valid record holds them
+    as they were; K2–K4 differing from it is a mismatch. Every case that turns the relays off
+    turns these off too.
+  - **`env:stamplc_bench`:** stop making up DI 2, since K4 now drives the real input.
+- **Done when:** native tests cover every command against K1 and the AC relay, a disabled relay
+  refusing a command, disabling one that's on, K1 never changing with a spare's write, and the
+  warm-reset table again with each spare on and off. BN-09 repeats the hardware half of BN-08.
+
 ### Bench
 
 Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, verdict.
@@ -747,11 +770,12 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
 
 #### [ ] BN-09 Full-build bench test
 
-- **Depends on:** FW-09, FW-12 to FW-17, FW-24, FW-25, BN-04, BN-08
+- **Depends on:** FW-09, FW-12 to FW-17, FW-24 to FW-26, BN-04, BN-08
 - **Covers:** FR-A1, FR-A4, FR-C8, FR-C9, FR-UI3, FR-UI4, FR-PW1 to FR-PW5, FR-P6, FR-WP2
 - **Work:** The first run of the complete image, on the bench panel. Update the bench state in
   `docs/bench/README.md` first. Attended:
-  1. **Interlock again:** BN-04's steps on this image, with every feature `on`.
+  1. **Interlock again:** BN-04's steps on this image, with every feature `on`. **Use the manual
+     switch, not K4,** so the controller doesn't drive the input under test.
   2. **What BN-05 left open:** lift the NC wire (DI 2). With WiFi off, raise a UV fault, then
      check the latch, the panel clear, and the panel shutdown and enable.
   3. **P2:** put a signal on AI2, which has never had one (the pot wiper, or a jumper from AI1),
@@ -767,6 +791,12 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
   7. **Activation:** step each feature through `off`, `observe` and `on`, and check its entities
      and alerts in HA. Unplug the Waveshare in each setting.
   8. **Data reset:** run it with a safety latch set. The latch holds; the bench data is gone.
+  9. **Spare I/O:** each of K2–K4 from HA, enabled and disabled, and a signal on each of DI 6–8.
+  10. **Held relays again:** rewire K4 as the Viqua contact, then run a short BN-08 with K4 on
+     and option C set: one software reset, one of each crash kind (spaced, so the crash-loop
+     guard stays out of it), a corrupted record and a power cycle. The first four hold K1, K4
+     and UV; the last two turn everything off. Then put the release image and the default
+     options back.
 - **Done when:** every step gives the PRD's response, and the lowest free heap and stacks are
   recorded with every feature `on`.
 - **Not provable here:** the valve's real load, the Hawkeye H800 on DI 4, real pump starts, and
@@ -774,32 +804,40 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
 
 #### [ ] HA-09 Bench activity driver
 
-- **Depends on:** HA-01, FW-12, FW-14, FW-15, FW-25. **Gates BN-05**
+- **Depends on:** HA-01, FW-12, FW-14, FW-15, FW-25, FW-26. **Gates BN-05**
 - **Covers:** BN-05's activity, with nobody at the bench
 - **Why:** from 2026-12-09 to 12-20 the bench sat mostly idle, because activity needed someone
   there. A soak of an idle controller proves little.
 - **Work:** A temporary HA package, separate from `mc_aqualink_package.yaml`, with one switch to
   start and stop it. HA does this because the broker lets only HA publish commands (contract
-  §1.5). It runs against the production image, with no bench code in firmware:
+  §1.5). It runs against the production image, through FW-26's spare relays:
 
   | Activity | How | Starting schedule |
   |---|---|---|
+  | Viqua contact | K4 follows UV power: on after a simulated warm-up, off as soon as UV goes off | With every UV change |
   | Valve | `cmd/valve`, closed and then open again, with UV held on | Closed 2 min, every 30 min |
-  | Pump cycles | A smart plug switching a load through the CT | On 3 min, every 20 min |
-  | Generator transfer | A smart plug feeding the mains-sense adapter | Off 25 s, every 6 h. Under `mains_loss_delay_s`, so nothing shuts down |
+  | UV cycle | `cmd/uv` off, then on past `uv_min_off_s`, then the valve opens again | Once a day |
+  | Pump cycles | A smart plug switching a load through the CT, with K2 driving DI 4 in step as the H800 would | On 3 min, every 20 min |
+  | Generator transfer | K3 breaks the mains adapter's low-voltage feed to DI 3 | Off 25 s, every 6 h. Under `mains_loss_delay_s`, so nothing shuts down |
+  | Mains-loss shutdown | The same, for longer than `mains_loss_delay_s`, then UV and valve commanded back on | Once a day |
   | Flow | The live Droplet feed, as it comes | — |
   | Pressure | The spare MIPAN at a steady pressure above `lp_warn_psi` | — |
 
   - **Checks itself:** after each action it compares the device's state with what's expected, and
     counts passes and failures. It stops on a safety latch or the first mismatch, so the evidence
     isn't overwritten.
+  - **Timing:** K4 has to drop within `uv_sense_settle_s` (5 s) of UV going off, or
+    `uv_sense_fault` latches. Skip UV and mains actions during BN-05's planned link outages, when
+    HA can't move K4.
   - **Records** uptime, boot reason, free heap and largest block for the whole run.
   - **Load through the CT:** about 1–2 A and safe to leave unattended for a week, such as
-    incandescent bulbs. Not a heater or heat gun.
-- **Left attended, in BN-09:** UV off and on, a long mains loss, and every fault that latches. The
-  Viqua stand-in is a manual switch, and only the panel button clears a latch. An HA-controlled
-  SPDT relay in place of the switch would automate UV cycles too. That's optional, because UV is
-  meant to stay on (G9).
+    incandescent bulbs. Not a heater or heat gun. It's the only 120 V load: keep mains off the
+    StamPLC's relay terminals (PRD §6.5).
+  - **Bench wiring:** K4 replaces the manual switch, wired the same way: COM on the fused 12 V, NC
+    to DI 2, NO to K1 COM. K4 off therefore means not ready, as with the Viqua. K2 switches the
+    fused 12 V to DI 4. Record it in `docs/bench/README.md`.
+- **Left attended:** faults that latch, because only the panel button clears them. The exception
+  is the last step of BN-05, where HA drops K4 with the valve open.
 - **Done when:** it runs for 24 hours unattended with every check passing, and a planted mismatch
   stops it. Remove the package after BN-05.
 
@@ -821,12 +859,13 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
 - **Work:** Build the release image from a clean, tagged commit and put it in both OTA slots.
   Run it for **at least 7 days**, with every feature `on`, UV on, the Viqua switch at ready and
   the valve open most of the time. Nobody has to be at the bench while it runs:
-  - HA-09 cycles the valve, the pump load and mains sense, and checks each result.
+  - HA-09 cycles UV, the valve, the pump load and mains sense, and checks each result.
   - Break the broker link once and WiFi once, for at least 30 minutes each.
   - Restart once from the console with the valve open.
 
-  To finish, run the bench data reset, set the features as DP-02 wants them, restart, and check
-  the result.
+  As the last step, HA drops K4 with the valve open: `uv_fault` latches and the valve closes.
+  Someone then clears it at the panel. To finish, run the bench data reset, set the features as
+  DP-02 wants them, restart, and check the result.
 - **The clock restarts** on any firmware change or unexplained event. Planned faults and
   settings changes don't restart it.
 - **The 7-day rule applies only here,** on the bench before installation. It's a step in this
@@ -929,8 +968,10 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
      breaker off, and an electrician if preferred). Its core is solid, so thread the conductor
      through it. Plug the mains-sense adapter into the generator-backed, non-UPS
      receptacle and land it on DI 3.
-  7. Remove BN-09's probe stand-ins. Leave the three divider resistors in place and label the
-     AI6–AI8 terminals, so DP-08 only adds probes.
+  7. Remove the bench wiring from K2–K4, and disable all three (FR-A9). **No spare relay is ever
+     wired into the valve branch on the installed panel.** Remove BN-09's probe stand-ins. Leave
+     the three divider resistors in place and label the AI6–AI8 terminals, so DP-08 only adds
+     probes.
   8. Confirm the image is the one BN-05 soaked and that the bench data reset (FR-C9) has run.
      Set `pressure`, `pump`, `mains` and `droplet` to `observe` and `temperature` to `off`. Enter
      the installed lamp's replacement date, or accept a count from today (FW-21). Check that
@@ -1330,6 +1371,7 @@ NUT; WellLink correlation in HA; leak sensors on DI 6–8.
 | 1A | BN-02 | Relay state through reset | Bench |
 | 1A | BN-03 | Input dropout | Bench |
 | 1A | BN-04 | Valve branch and interlock, Viqua switch | Bench |
+| Build | FW-26 | Spare relays K2–K4 and inputs DI 6–8 | Bench |
 | Build | BN-09 | Full-build bench test | Bench |
 | Build | HA-09 | Bench activity driver (gates BN-05) | Bench |
 | Build | BN-05 | Release soak (gates DP-02) | Bench |
