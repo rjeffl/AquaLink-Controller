@@ -814,8 +814,14 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
   10. **Held relays again:** rewire K4 as the Viqua contact, then run a short BN-08 with K4 on
      and option C set: one software reset, one of each crash kind (spaced, so the crash-loop
      guard stays out of it), a corrupted record and a power cycle. The first four hold K1, K4
-     and UV; the last two turn everything off. Then put the release image and the default
-     options back.
+     and UV; the last two turn everything off.
+     Then two cases where the relays differ, each with one software reset and one panic:
+     - **Option B, K4 on:** K1 drops and K4 stays on, in one register write. K1 then reopens,
+       though start-up skipped the relay expander's setup because K4 was held.
+     - **UV off and the valve closed, K2 on:** K2 stays on through the display's start-up. K4 is
+       off here, so DI 2 reads not ready.
+
+     Put the release image and the default options back.
 - **Done when:** every step gives the PRD's response, and the lowest free heap and stacks are
   recorded with every feature `on`.
 - **Not provable here:** the valve's real load, the Hawkeye H800 on DI 4, real pump starts, and
