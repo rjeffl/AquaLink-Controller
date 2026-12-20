@@ -479,6 +479,9 @@ void test_discovery() {
       TEST_ASSERT_NOT_EQUAL_MESSAGE(Action::None, v(rel.c_str(), p.c_str()).action, p.c_str());
     }
   }
+  // `value_json.values` would be the dict's method in Jinja (found on the bench).
+  TEST_ASSERT_EQUAL_STRING("{{ value_json['values']['valve_dwell_s'] }}",
+                           cmps["cfg_valve_dwell_s"]["val_tpl"]);
   TEST_ASSERT_EQUAL_STRING("diagnostic", cmps["valve_12v"]["ent_cat"]);
   TEST_ASSERT_EQUAL_STRING("total_increasing", cmps["lamp_hours"]["stat_cla"]);
 }

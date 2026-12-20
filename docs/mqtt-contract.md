@@ -457,7 +457,8 @@ Deadband: 0.5 °F.
 The runtime configuration (FR-C1): `{"ts", "uptime_s", "schema": 1, "values": {<key>: <value>, ...}}`
 with every key from §4.6 that the firmware has, whatever the feature settings. A key not yet set
 is `null`. Published on connect, on HA birth, after every accepted `cmd/config`, and every 60 s,
-so an entity that Discovery has just added gets its value. HA number entities read their state from it. It never holds a local setting, a
+so an entity that Discovery has just added gets its value. A Jinja template must read it as
+`value_json['values']['<key>']`: `value_json.values` is the dict's own method. HA number entities read their state from it. It never holds a local setting, a
 calibration constant or a credential.
 
 ### 3.9 `event/command` — 1A

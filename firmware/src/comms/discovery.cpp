@@ -349,7 +349,8 @@ size_t build_discovery(const char* device_id, const char* fw, const config::Feat
     c["uniq_id"] = std::string(device_id) + "_" + key;
     c["name"]    = name;
     c["stat_t"]  = base + "state/config";
-    c["val_tpl"] = std::string("{{ value_json.values.") + ki.name + " }}";
+    // Subscripts: in Jinja, `value_json.values` is the dict's own method, not the field.
+    c["val_tpl"] = std::string("{{ value_json['values']['") + ki.name + "'] }}";
     c["cmd_t"]   = base + "cmd/config";
     c["cmd_tpl"] = std::string("{\"schema\":") + std::to_string(config::kSchema) +
                    ",\"values\":{\"" + ki.name + "\":{{ value }} }}";
