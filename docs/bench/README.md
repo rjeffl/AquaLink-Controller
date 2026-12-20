@@ -8,19 +8,17 @@ One file per bench task: `<task-id>.md`, such as `BN-03.md`. Tasks are defined i
 Update this section whenever the bench wiring or the image on it changes, so the next
 session starts from what's actually on the bench.
 
-**As of 2026-12-19, after BN-04:**
+**As of 2026-12-19, after BN-08:**
 
-- **Image (2026-12-19):** `env:stamplc` from `fix-button-refs` at `4711e06` (FW-22 and FW-23
-  plus the button fix), running from `ota_1` after an OTA. `f3d9f78` is still in `ota_0`.
-  The first OTA that day, `456e1e2`, panicked at its first button poll and rolled back: the
-  core dump showed `M5StamPLC.BtnA` null, because the link order constructed M5StamPLC before
-  M5. Both relays were off throughout, so neither OTA tests held relays (BN-08). USB
+- **Image (2026-12-19):** `env:stamplc` from `bn-08-held-relays` (`c428dab` plus that branch's
+  bench-only changes, which are compiled out), in both OTA slots, running from `ota_0`. Reset
+  options at the defaults: hold UV, reopen the valve. USB
   at `/dev/cu.usbmodem1101`; WiFi at 192.168.2.162, TCP console on port 2323 (password set
   in NVS, same as `secrets.h`). It's on the live HA broker as the real device, with
   HA-01's package and alerts live.
-- **Mode:** `manual`, UV on and ready, valve closed, no latches. The switch is at ready. Moving
-  it to not ready now latches `uv_fault`; turning UV off with it at ready latches
-  `uv_sense_fault`.
+- **Mode:** `manual`, UV off, valve closed, no latches. The switch is at **not ready**. Turn UV on
+  before moving it to ready: ready with UV off latches `uv_sense_fault`. With UV on and ready,
+  moving it to not ready latches `uv_fault`.
 - **Power:**
   - Controller: the StamPLC AC module, through its 120 V breaker. 12.22 V on the DC terminal
     (2026-12-11). The box powers down only as a whole, because the AC module can't be unplugged.
