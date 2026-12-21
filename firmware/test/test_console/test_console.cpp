@@ -212,6 +212,9 @@ void test_feature_commands() {
   TEST_ASSERT_EQUAL(Kind::FeatureShow, parse("feature show").kind);
   TEST_ASSERT_EQUAL(Kind::AlertShow, parse("alert show").kind);
   TEST_ASSERT_EQUAL(Kind::MemoryShow, parse("memory show").kind);
+  TEST_ASSERT_EQUAL(Kind::PressureShow, parse("pressure show").kind);
+  TEST_ASSERT_EQUAL(Kind::Unknown, parse("pressure").kind);
+  TEST_ASSERT_EQUAL(Kind::Unknown, parse("pressure show p1").kind);
   for (const char* bad :
        {"feature mains on", "feature valve on confirm", "feature uv off confirm",
         "feature mains auto confirm", "feature mains confirm", "alert pump_dry_run notify",

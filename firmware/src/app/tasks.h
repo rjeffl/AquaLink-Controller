@@ -5,7 +5,7 @@
 //   io     25 Hz  core 1  prio 5  DI read and debounce, relay writes, button poll. The
 //                                 internal I2C bus's only user. Never waits on anything
 //                                 but its own period.
-//   logic   2 Hz  core 1  prio 4  Controller: interlock, alerts, lamp. Reads the latest
+//   logic   2 Hz  core 1  prio 4  Controller: interlock, alerts, lamp, pressure. Reads the latest
 //                                 inputs, writes the outputs. Never touches the network.
 //   ui     10 Hz  core 0  prio 3  Pages, buzzer and the confirm guard (FR-UI1 to FR-UI4).
 //   comms  20 Hz  core 1  prio 2  The log queue to USB serial, and the serial console.
@@ -16,6 +16,8 @@
 // Data moves only through queues, so no task reads another's state:
 //   io    -> logic  DiFrame       mailbox (length 1, overwritten)
 //   logic -> io     Outputs       mailbox
+//   io    -> logic  analog::Frame  queue, every good Waveshare read (FW-12). A full one drops
+//                                 the oldest, so what's left is current, and counts.
 //   logic -> ui, comms  Snapshot and alert list  mailboxes
 //   io    -> ui     button bits   queue
 //   comms -> ui     ui::NetView   mailbox, for the network page

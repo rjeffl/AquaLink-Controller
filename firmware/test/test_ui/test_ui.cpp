@@ -433,6 +433,29 @@ void test_pump_page() {
   TEST_ASSERT_EQUAL_STRING("Lamp 1234.5 h", sc.line[4]);
 }
 
+// FW-12: the rows only change while `pressure` measures, and the widest readings fit.
+void test_pressures_on_the_panel() {
+  controller::Snapshot s = snap_ok();
+  s.features[0]          = config::FeatureMode::Observe;
+  s.pressure.p[0].valid  = true;
+  s.pressure.p[0].psi    = 52.34f;
+  ui::Screen sc;
+  ui::render(Page::Summary, view(&s), &sc);
+  TEST_ASSERT_EQUAL_STRING("P1 52.3 P2 --", sc.line[4]);
+  ui::render(Page::Pump, view(&s), &sc);
+  TEST_ASSERT_EQUAL_STRING("Tank 52.3 dP --", sc.line[3]);
+  s.pressure.p[1].valid = s.pressure.dp_valid = true;
+  s.pressure.p[0].psi = s.pressure.p[1].psi = 100.0f;
+  s.pressure.dp       = -10.0f;
+  ui::render(Page::Summary, view(&s), &sc);
+  TEST_ASSERT_EQUAL_STRING("P1 100.0 P2 100.0", sc.line[4]);
+  ui::render(Page::Pump, view(&s), &sc);
+  TEST_ASSERT_EQUAL_STRING("Tank 100.0 dP -10.0", sc.line[3]);
+  s.features[0] = config::FeatureMode::Off;
+  ui::render(Page::Summary, view(&s), &sc);
+  TEST_ASSERT_EQUAL_STRING("Pressure: no sensor", sc.line[4]);
+}
+
 // FR-V10: the time left on a held close, UV-off or restart. The longest must fit the row.
 void test_summary_shows_held_changes() {
   controller::Snapshot s = snap_ok();
@@ -541,5 +564,6 @@ int main(int, char**) {
   RUN_TEST(test_network_page);
   RUN_TEST(test_pump_page);
   RUN_TEST(test_summary_shows_held_changes);
+  RUN_TEST(test_pressures_on_the_panel);
   return UNITY_END();
 }

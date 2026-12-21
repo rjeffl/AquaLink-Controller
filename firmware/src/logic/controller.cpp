@@ -55,7 +55,9 @@ Controller::Controller(config::Config& cfg, storage::Backend& backend,
       latches_(backend),
       ilk_(cfg, latches_, alerts),
       lamp_(cfg, backend, alerts),
-      spares_(cfg) {}
+      spares_(cfg),
+      analog_(cfg, alerts),
+      pressure_(cfg, backend, alerts, analog_) {}
 
 interlock::PersistedModes Controller::loadModes() {
   interlock::PersistedModes m;
@@ -133,6 +135,7 @@ void Controller::begin(BootReason reason, const storage::LoadReport& cfg_report,
   }
 
   lamp_.begin(now, held.uv_power);
+  pressure_.begin(now);
 
   if (reason == BootReason::Watchdog || reason == BootReason::Panic ||
       reason == BootReason::Brownout) {
@@ -194,6 +197,33 @@ void Controller::tick(const DiFrame& di, Now now) {
   lamp_.tick(ilk_.outputs().uv_power, now);
   followReopen();
   if (ilk_.modesRevision() != saved_modes_rev_) persistModes();
+}
+
+// FW-14 and FW-24 also need analog_. They then have to run it, and stop it, by whether any of
+// the three features measures (sensors/analog.h).
+bool Controller::pressureMeasures() const {
+  return features::measures(cfg_, config::Feature::Pressure);
+}
+
+void Controller::pressureFrame(const analog::Frame& f) {
+  if (!pressureMeasures()) return;
+  analog_.sample(f);
+  pressure_.sample(f);
+}
+
+void Controller::pressureTick(uint32_t t_ms, Now now) {
+  if (!pressureMeasures()) return;
+  // DI 4 until FW-14 reads the CT (FR-P9). No flow until FW-13, so FR-P7 uses its longer dwell.
+  pressure::Inputs in;
+  const int8_t     pump = pumpOn();
+  in.pump = pump < 0 ? pressure::Pump::Unknown : pump ? pressure::Pump::On : pressure::Pump::Off;
+  analog_.tick(t_ms, now);
+  pressure_.tick(in, now);
+}
+
+int8_t Controller::pumpOn() const {
+  const bool branch = (di_.valid & kDiBranch) && (di_.levels & kDiBranch);
+  return !(di_.valid & kDiPump) || !branch ? -1 : (di_.levels & kDiPump) ? 1 : 0;
 }
 
 interlock::Outputs Controller::outputs() const {
@@ -270,6 +300,11 @@ void Controller::setControlMode(config::ControlMode m) {
 void Controller::setFeature(config::Feature f, config::FeatureMode m, Now now) {
   if (cfg_.feature(f) == m) return;
   cfg_.setFeature(f, m);
+  if (f == config::Feature::Pressure && m == config::FeatureMode::Off) {
+    pressure_.flush(now);  // nothing ticks it from here on
+    pressure_.stop(now);
+    analog_.stop(now);
+  }
   features::apply(cfg_, alerts_, now);
   LOG_I(kTag, "feature %s=%s", config::wire(f), config::wire(m));
 }
@@ -301,7 +336,8 @@ bool Controller::benchDataReset(Now now) {
   const config::ChannelCal none{};
   for (size_t ch = 0; ch < config::kCalChannels; ++ch) cfg_.setCalibration(ch, none);
   LOG_W(kTag, "bench data reset");
-  return lamp_.forget(now);
+  const bool zeros = pressure_.forget(now);
+  return lamp_.forget(now) && zeros;
 }
 
 void Controller::panelClear(Now now) { ilk_.panelClear(now); }
@@ -315,6 +351,7 @@ uint32_t Controller::requestRestart(Now now) {
 
 bool Controller::flush(Now now) {
   bool ok = lamp_.flush(now);
+  ok      = pressure_.flush(now) && ok;
   if (ilk_.modesRevision() != saved_modes_rev_) {
     persistModes();
     ok = ok && ilk_.modesRevision() == saved_modes_rev_;
@@ -330,8 +367,7 @@ Snapshot Controller::snapshot(Now now) const {
   s.uv            = ilk_.uvView(now);
   s.valve         = ilk_.valveView(now);
   s.lamp          = lamp_.view(now);
-  const bool branch = (di_.valid & kDiBranch) && (di_.levels & kDiBranch);
-  s.pump_on       = !(di_.valid & kDiPump) || !branch ? -1 : (di_.levels & kDiPump) ? 1 : 0;
+  s.pump_on       = pumpOn();
   s.mains         = !(di_.valid & kDiMains) ? -1 : (di_.levels & kDiMains) ? 1 : 0;
   s.rollup        = alerts_.rollup();
   alerts_.rollupReason(s.rollup_reason, sizeof s.rollup_reason);
@@ -352,6 +388,7 @@ Snapshot Controller::snapshot(Now now) const {
   s.restart_s     = restart_wanted_ ? static_cast<int32_t>(ilk_.openHoldLeft(now)) : -1;
   s.di_levels     = di_.levels;
   s.di_valid      = di_.valid;
+  if (pressureMeasures()) s.pressure = pressure_.view();
   return s;
 }
 

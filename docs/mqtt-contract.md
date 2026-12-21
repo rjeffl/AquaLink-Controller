@@ -4,8 +4,16 @@
 **Implements:** [PRD v0.7](./AquaLink-PRD.md) §8.1, §8.2, FR-M1 to FR-M4, FR-D6, FR-D7
 **Consumers:** FW-04 (alert registry), FW-03 (interlock, through the alert interface),
 FW-07 and later comms tasks, HA-01 and later HA tasks
-**Status:** Accepted, revision 12 (2026-12-20). Later changes are numbered revisions with a
+**Status:** Accepted, revision 13 (2026-12-20). Later changes are numbered revisions with a
 note here.
+
+> **Revision 13.** From FW-12 (pressure integration). All are in firmware.
+> - **`state/pressure`** (§3.5) and its entities ship. Its numbers have a stated resolution, and
+>   `dp_offset_psi` is `null` until the first auto-zero.
+> - **`state/anomaly`** (§3.7) ships with `low_pressure` only. Neither topic is published while
+>   `pressure` is `off`.
+> - **`modbus_comm` and `transducer_rail`** (§5.4) are raised only from the `pressure` feature until
+>   `pump` (FW-14) and `temperature` (FW-24) have code that reads the module.
 
 > **Revision 12.** From FW-09 (pressure pipeline). FW-12 publishes the pressure topic:
 > - **Four new config keys** (§4.6): `p_stable_band_psi`, `p_autozero_max_psi`, `lp_hold_s` and
@@ -412,14 +420,16 @@ Deadband for `current_a`: 0.2 A.
 ### 3.5 `state/pressure` — 1B
 
 Published per FR-P8: 1 Hz while a draw is in progress, otherwise on change with a 0.5 psi
-deadband and the 60 s heartbeat.
+deadband and the 60 s heartbeat. Not published while the `pressure` feature is `off` (§4.0a).
+Pressures are in steps of 0.01 psi, the slope 0.001 psi/s. The deadband is `p_deadband_psi`. A change
+of validity, fault, calibration, `stable` or offset publishes at once, within §1.4's limit.
 
 | Field | Type | Meaning |
 |---|---|---|
 | `p1`, `p2` | object | One per channel: `psi` (instantaneous), `mean_psi`, `min_psi`, `max_psi`, `slope_psi_s` (FR-P5 window), `valid` (boolean, FR-P4), `fault` (`open_or_short_low` \| `short_high` \| `rail` \| `modbus` \| `null`), `calibrated` (boolean). Numbers are `null` while `valid` is false. `slope_psi_s` is also `null` until half the window has been seen. `valid` false with `fault` `null` means no reading yet |
 | `dp_psi` | number or `null` | ΔP = P1 − P2, offset applied (FR-P6, FR-P7) |
 | `dp_mean_psi` | number or `null` | Rolling mean of `dp_psi` |
-| `dp_offset_psi` | number or `null` | Current auto-zero offset (FR-P7) |
+| `dp_offset_psi` | number or `null` | Current auto-zero offset (FR-P7). `null` until there's one; `dp_psi` is uncorrected until then |
 | `rail_v` | number, 0.001 V, or `null` | AI3 |
 | `stable` | boolean | Pressures stable per FR-P7 |
 | `interval` | object or `null` | FR-FC1 and FR-FC2, for the last completed Droplet interval: `seq` (integer, increments per Droplet `state` message), `end_ts`, `dur_s`, `flow_gpm` (derived, FR-FL3), `dp_mean_psi`, `qualifying` (boolean). HA deduplicates on `seq` |
@@ -451,6 +461,8 @@ Phase 2 fills `interval`. In 1B it's `null`.
 Deadband: 0.5 °F.
 
 ### 3.7 `state/anomaly` — 1B partial, 2
+
+Published while a feature that fills one of its fields isn't `off`. In 1B that's `pressure`.
 
 | Field | Type | Phase | Meaning |
 |---|---|---|---|

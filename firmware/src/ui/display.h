@@ -7,7 +7,8 @@
 //
 // The 1.14" panel in landscape, at the board layer's 12x16-pixel font, holds kRows rows of
 // kCols characters. The last row is the prompt row: an armed action's prompt, or what
-// each button does now. The pressure pages show "not connected" until Phase 1B (FW-12).
+// each button does now. Pressures read
+// "no sensor" while the `pressure` feature is off, and "--" while invalid.
 
 #pragma once
 

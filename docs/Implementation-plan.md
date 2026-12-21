@@ -1101,7 +1101,7 @@ BN-09; only DP-04 is done on site.
   - SNTP sets the wall clock hourly and the RTC with it.
   - Losing WiFi now ends the MQTT connection at once, so the outage starts when it did.
 
-#### [ ] FW-12 Pressure integration and MQTT
+#### [x] FW-12 Pressure integration and MQTT
 
 - **Depends on:** FW-09, FW-10, FW-07
 - **Covers:** §8.1 `state/pressure`, FR-P8, FR-P9, FR-M4
@@ -1116,6 +1116,19 @@ BN-09; only DP-04 is done on site.
   - Show `norm_v` on the console: it's the voltage to enter in `cal`.
 - **Done when:** on the bench with BN-06's voltage source, pressure entities appear in HA,
   and the Phase 1A interlock behavior is unchanged (BN-09 reruns the fault list on the full build).
+- **Result** (2026-12-21): passed on the bench, in [`docs/bench/FW-12.md`](./bench/FW-12.md).
+  `logic/controller` owns the pipeline, and `io` queues every good read to it. P1 and P2 shared one
+  MIPAN, so BN-09 step 3 is still the first real ΔP. The calibration gauge is unverified.
+  - **Discovery size, for FW-14 on:** 29.9 KB with everything on, 35.7 KB with the longest device ID, in a
+    40 KB buffer. The contract's remaining entities, about 30, would take roughly another 9 KB, so the
+    longest ID will stop fitting before FW-24 is done. The MQTT client also needs a free block that
+    large to send it. Shorten the payload or split it before growing the buffer.
+  - **For FW-13:** `Controller::pressureTick()` passes no flow, so auto-zero uses the longer dwell.
+    Fill `Inputs::droplet_fresh` and `flow_gpm` there, and `interval` in `build_pressure()`.
+  - **For FW-14:** FR-P9's pump state is DI 4 whatever `pump` is set to. Change it in
+    `pressureTick()`.
+  - **For FW-14 and FW-24:** the shared `analog::FrontEnd` runs and stops with `pressure` alone. Widen
+    `Controller::pressureMeasures()` for it to any of the three features.
 
 #### [x] BN-06 Waveshare and transducer bench verification
 

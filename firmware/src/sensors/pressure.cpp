@@ -224,8 +224,7 @@ bool Pipeline::commit(clock::Now now) {
 }
 
 bool Pipeline::forget(clock::Now now) {
-  cfg_rev_   = cfg_.revision();
-  cal_print_ = calPrint();
+  syncConfig();  // the calibration may have been cleared with it
   n_zeros_   = 0;
   zero_run_  = false;
   dirty_     = true;
