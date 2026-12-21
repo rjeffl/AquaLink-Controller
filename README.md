@@ -66,6 +66,8 @@ Each task in the plan is ticked when its pull request merges.
 | Path | Contents |
 |---|---|
 | [`firmware/`](firmware/) | PlatformIO project for the StamPLC, with host-side unit tests |
+| [`docs/User-guide.md`](docs/User-guide.md) | Running the system from the panel and Home Assistant |
+| [`docs/UI-controls-review.md`](docs/UI-controls-review.md) | Every panel and HA control, and the decisions still to make |
 | [`docs/AquaLink-PRD.md`](docs/AquaLink-PRD.md) | Product requirements: the single source of truth for behavior |
 | [`docs/Implementation-plan.md`](docs/Implementation-plan.md) | The PRD broken into session-sized tasks |
 | [`docs/mqtt-contract.md`](docs/mqtt-contract.md) | Every MQTT topic, payload, command, alert and HA entity |

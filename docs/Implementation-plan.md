@@ -82,7 +82,7 @@ pressure data only drives that alert today. Pressures do show in HA from cutover
 ## 3. Critical path
 
 ```
-Done: FW-01–08, 10, 11, 19, 21–23, 25 · BN-01–04, 06–08 · HA-01, 04
+Done: FW-01–12, 19, 21–23, 25, 26 · BN-01–04, 06–08 · HA-01, 04
 
 Full build (before cutover)
   FW-25 activation ─► FW-26 spare I/O ───────────────────────────────┐
@@ -90,6 +90,7 @@ Full build (before cutover)
                   ├─► FW-13 ──────────┼──────────┼─► FW-16 ─► FW-17 ─┐
                   └─► FW-15 ──────────┼──────────┼───────────────────┤
                                       └─► FW-24 ─┴───────────────────┤
+  Jeff's controls review ─► FW-27 controls ──────────────────────────┤
                                                                      ▼
                           HA-02, HA-03, HA-08 ◄────── BN-09 full-build bench test
                                    │                                 ▼
@@ -106,7 +107,8 @@ Activation (no new firmware planned)
 ```
 
 **Build order:** FW-25, FW-26, FW-09, FW-12, FW-13, FW-14, FW-15, FW-16, FW-24, FW-17. FW-25 goes
-first because every later task registers its feature with it.
+first because every later task registers its feature with it. FW-27 fits anywhere before BN-09, once the
+controls review is settled.
 
 **MQTT contract:** FW-25 starts with the next contract revision, for the feature settings, the
 memory fields and FW-26's spare I/O, before any code. Later tasks build to it and revise it only
@@ -665,6 +667,20 @@ the production enclosure, so USB does that job. The ID isn't reused.
   - Discovery is 26.5 KB with every feature and spare on, and 31.7 KB of the 32 KB buffer with the
     longest device ID. The next task that adds entities has to raise `kDiscoveryMaxBytes`.
 
+#### [ ] FW-27 Panel and HA controls
+
+- **Depends on:** Jeff's answers in [`UI-controls-review.md`](./UI-controls-review.md). **Gates BN-09**,
+  because it changes the panel code in the image that gets soaked
+- **Covers:** FR-UI1, FR-UI3, FR-UI4, and any PRD or contract change the review brings
+- **Why:** the controls were built from the PRD without agreeing on which ones are wanted. FW-12's
+  bench run (2026-12-21) showed the panel isn't intuitive, and HA doesn't explain a waiting or refused command.
+- **Work:** Don't start until the brief's section 5 is answered. Then put the decisions in the PRD (§9)
+  and the contract, and change the panel, the HA dashboard and [`User-guide.md`](./User-guide.md) to match.
+  Find out which HA control didn't seem to work, and test `cmd/uv` from HA.
+- **Unchanged whatever the review decides:** safety faults clear only at the panel, and nothing opens the
+  valve around the interlock.
+- **Done when:** the agreed controls work on the bench and in HA, and the guide matches them.
+
 ### Bench
 
 Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, verdict.
@@ -789,7 +805,7 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
 
 #### [ ] BN-09 Full-build bench test
 
-- **Depends on:** FW-09, FW-12 to FW-17, FW-24 to FW-26, BN-04, BN-08
+- **Depends on:** FW-09, FW-12 to FW-17, FW-24 to FW-27, BN-04, BN-08
 - **Covers:** FR-A1, FR-A4, FR-C8, FR-C9, FR-UI3, FR-UI4, FR-PW1 to FR-PW5, FR-P6, FR-WP2
 - **Work:** The first run of the complete image, on the bench panel. Update the bench state in
   `docs/bench/README.md` first. Attended:
