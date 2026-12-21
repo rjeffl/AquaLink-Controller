@@ -20,6 +20,7 @@ session starts from what's actually on the bench.
 - **Mode:** `manual`, **UV on and K4 on (ready)**, valve closed, no latches. Turn UV on before K4:
   ready with UV off latches `uv_sense_fault`. With UV on and ready, turning K4 off latches
   `uv_fault`. To shut down, turn UV off, then K4 off within `uv_sense_settle_s` (5 s).
+  Last checked 2026-12-21 23:01 UTC, after opening and closing the valve from HA. DI 3 (mains) read off.
 - **Power:**
   - Controller: the StamPLC AC module, through its 120 V breaker. 12.22 V on the DC terminal
     (2026-12-11). The box powers down only as a whole, because the AC module can't be unplugged.
