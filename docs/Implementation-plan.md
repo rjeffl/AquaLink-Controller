@@ -708,6 +708,9 @@ the production enclosure, so USB does that job. The ID isn't reused.
   [`User-guide.md`](./User-guide.md).
 - **Done when:** every screen is right on the bench, Jeff can read the overview through the smoked door, C clears
   a latched fault from any page, and the guide matches.
+- **Built 2026-12-22, bench run still to do:** steps in [`docs/bench/FW-28.md`](./bench/FW-28.md). The native
+  tests pass, and `firmware/scripts/panel_preview.sh` draws every screen on the host with the firmware's own code.
+  PRD v0.29 has what building it settled.
 
 ### Bench
 

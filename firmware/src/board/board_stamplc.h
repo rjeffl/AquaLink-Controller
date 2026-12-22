@@ -159,6 +159,9 @@ void board_beep(uint16_t freq_hz, uint16_t ms);
 // internal I2C bus, so only the `io` task calls this.
 void board_set_backlight(bool on);
 
+// The RGB status light, each color on or off. On the same expander, so the `io` task only.
+void board_set_status_light(bool r, bool g, bool b);
+
 // Mounts the card under the SpiLock. FAT32 only; the core's FatFs has no exFAT
 // (engineering log, 2026-10-06).
 bool board_sd_begin();

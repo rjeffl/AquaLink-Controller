@@ -7,7 +7,7 @@
 //                                 but its own period.
 //   logic   2 Hz  core 1  prio 4  Controller: interlock, alerts, lamp, pressure. Reads the latest
 //                                 inputs, writes the outputs. Never touches the network.
-//   ui     10 Hz  core 0  prio 3  Pages, buzzer and the confirm guard (FR-UI1 to FR-UI4).
+//   ui     10 Hz  core 0  prio 3  Screens, buzzer and the confirm guard (FR-UI1 to FR-UI4).
 //   comms  20 Hz  core 1  prio 2  The log queue to USB serial, and the serial console.
 //                                 FW-07 adds MQTT.
 //   store  10 Hz  core 0  prio 1  The event and log rings in flash (FW-11), and throttled
@@ -20,9 +20,11 @@
 //                                 the oldest, so what's left is current, and counts.
 //   logic -> ui, comms  Snapshot and alert list  mailboxes
 //   io    -> ui     button bits   queue
-//   comms -> ui     ui::NetView   mailbox, for the network page
+//   comms -> ui     ui::NetView   mailbox, for the device page
 //   ui    -> logic  panel action  queue. Only the ui task writes it: the only path to
 //                                 panelClear() (FR-UI3).
+//   logic -> ui     why a panel action was refused  mailbox
+//   ui    -> io     status light  mailbox
 //   comms -> logic  command       queues. No command kind clears a latch.
 //   any   -> store  Event, log line  queues. A full one drops and counts.
 //   comms -> store  StoreRequest; back come the outage summary and dump lines  queues

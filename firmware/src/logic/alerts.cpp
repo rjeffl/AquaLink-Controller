@@ -205,11 +205,12 @@ AckResult AlertRegistry::ack(AlertId id, AckSource src, Now now) {
   return AckResult::Ok;
 }
 
-size_t AlertRegistry::ackAllInfo(AckSource src, Now now) {
+size_t AlertRegistry::ackAllInfo(AckSource src, Now now, bool log_only_too) {
   size_t n = 0;
   for (size_t i = 0; i < kAlertCount; ++i) {
     AlertId id = static_cast<AlertId>(i);
     if (!slots_[i].listed || is_safety(id) || slots_[i].rec.acked) continue;
+    if (slots_[i].rec.log_only && !log_only_too) continue;
     if (ack(id, src, now) == AckResult::Ok) ++n;
   }
   return n;
@@ -279,6 +280,18 @@ Rollup AlertRegistry::rollup() const {
 size_t AlertRegistry::listedCount() const {
   size_t n = 0;
   for (const Slot& s : slots_) n += s.listed ? 1 : 0;
+  return n;
+}
+
+size_t AlertRegistry::shownCount() const {
+  size_t n = 0;
+  for (const Slot& s : slots_) n += s.listed && !s.rec.log_only ? 1 : 0;
+  return n;
+}
+
+size_t AlertRegistry::toClearCount() const {
+  size_t n = 0;
+  for (const Slot& s : slots_) n += s.listed && !s.rec.log_only && !s.rec.acked ? 1 : 0;
   return n;
 }
 

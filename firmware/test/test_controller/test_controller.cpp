@@ -20,7 +20,7 @@
 #include "logic/interlock.h"
 #include "logic/sim_plant.h"
 #include "storage/nvs_store.h"
-#include "ui/confirm.h"
+#include "ui/buttons.h"
 
 using namespace aqualink;
 using alerts::AlertId;
@@ -59,7 +59,7 @@ struct Unit {
   Controller               ctl;
   debounce::Debouncer      di;
   sim::Plant&              plant;
-  ui::ConfirmGuard         guard;
+  ui::Panel                panel;
   uint64_t                 ms = 0;
 
   Unit(FakeNvs& n, sim::Plant& p, config::ControlMode mode = config::ControlMode::Manual,
@@ -87,7 +87,8 @@ struct Unit {
   bool valve() const { return ctl.outputs().valve_relay; }
   ui::Action press(ui::Button b) {
     auto s = ctl.snapshot(now());
-    return guard.press(b, static_cast<uint32_t>(ms), s.shutdown_held, s.any_latch);
+    panel.poll(static_cast<uint32_t>(ms), &s);
+    return panel.press(b, static_cast<uint32_t>(ms), &s);
   }
 };
 
@@ -167,12 +168,12 @@ void test_scripted_uv_fault_latches_holds_across_reboot_and_clears_only_from_but
 
   // One press of C only arms; the confirm guard needs a second within the window.
   TEST_ASSERT_EQUAL(ui::Action::None, u.press(ui::Button::C));
-  TEST_ASSERT_EQUAL(ui::Action::ClearLatches, u.guard.armed());
+  TEST_ASSERT_EQUAL(ui::Action::Clear, u.panel.armed());
   u.run_s(6);  // window runs out
   TEST_ASSERT_EQUAL(ui::Action::None, u.press(ui::Button::A));
   TEST_ASSERT_EQUAL(ui::Action::None, u.press(ui::Button::C));
-  TEST_ASSERT_EQUAL(ui::Action::ClearLatches, u.press(ui::Button::C));
-  u.ctl.panelClear(u.now());
+  TEST_ASSERT_EQUAL(ui::Action::Clear, u.press(ui::Button::C));
+  ui::perform(ui::Action::Clear, u.panel.shownSeq(), &u.ctl, u.now());
   TEST_ASSERT_FALSE(u.ctl.interlock().latched(AlertId::UvFault));
   TEST_ASSERT_FALSE(latch_stored(nvs, AlertId::UvFault));
   TEST_ASSERT_FALSE(u.reg.listed(AlertId::UvFault));
@@ -281,27 +282,6 @@ void test_config_reset_report_raises_alert() {
   TEST_ASSERT_TRUE(reg.listed(AlertId::ConfigReset));
 }
 
-void test_confirm_guard_rules() {
-  ui::ConfirmGuard g;
-  // C does nothing without a latch.
-  TEST_ASSERT_EQUAL(ui::Action::None, g.press(ui::Button::C, 0, false, false));
-  TEST_ASSERT_EQUAL(ui::Action::None, g.armed());
-  // B arms shutdown; another button cancels.
-  g.press(ui::Button::B, 0, false, false);
-  TEST_ASSERT_EQUAL(ui::Action::Shutdown, g.armed());
-  TEST_ASSERT_EQUAL(ui::Action::None, g.press(ui::Button::C, 100, false, true));
-  TEST_ASSERT_EQUAL(ui::Action::None, g.armed());
-  // B twice in the window: shutdown; while held, B twice enables.
-  g.press(ui::Button::B, 1000, false, false);
-  TEST_ASSERT_EQUAL(ui::Action::Shutdown, g.press(ui::Button::B, 2000, false, false));
-  g.press(ui::Button::B, 3000, true, false);
-  TEST_ASSERT_EQUAL(ui::Action::Enable, g.press(ui::Button::B, 3500, true, false));
-  // The window is exclusive of its end.
-  g.press(ui::Button::C, 10000, false, true);
-  TEST_ASSERT_EQUAL(ui::Action::None,
-                    g.press(ui::Button::C, 10000 + ui::kConfirmWindowMs, false, true));
-}
-
 void test_sim_plant_model() {
   sim::Plant          p;
   interlock::Outputs  off{false, false};
@@ -378,7 +358,6 @@ int main(int, char**) {
   RUN_TEST(test_pump_from_di4_and_null_without_branch);
   RUN_TEST(test_power_on_raises_no_reset_alert_but_panic_does);
   RUN_TEST(test_config_reset_report_raises_alert);
-  RUN_TEST(test_confirm_guard_rules);
   RUN_TEST(test_sim_plant_model);
   RUN_TEST(test_restart_waits_for_min_open);
   RUN_TEST(test_restart_is_immediate_with_the_valve_closed);

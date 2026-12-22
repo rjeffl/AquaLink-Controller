@@ -58,6 +58,18 @@ less than `valve_min_open_s` ago, the reboot waits for the rest of it (FR-V10). 
 a reboot, so treat it as a maintenance event. What happens to the water depends on the two
 settings below.
 
+## Panel screens (FW-28)
+
+`ui/buttons` decides what a press does, `ui/display` turns the state into colored blocks, and `ui/paint` draws the
+ones that changed. All three run on the host, so the screens can be checked without the board. This draws
+them to image files, with the same code and fonts, and names any text that doesn't fit:
+
+```
+scripts/panel_preview.sh <out-dir>
+```
+
+The user guide's pictures come from it. macOS only, after a `pio run -e stamplc` has fetched the fonts.
+
 ## Warm resets (FW-23, FR-A8)
 
 By default a reboot, panic or watchdog reset keeps UV powered, and the valve closes and then
@@ -74,7 +86,7 @@ reset uv off|hold confirm
 reset valve close|reopen|hold confirm
 ```
 
-The panel's "Reset" page changes the same settings: press C twice.
+HA changes the same settings (contract §4.6a).
 
 ## Features, settings and memory (FW-25)
 
@@ -85,22 +97,22 @@ built (FW-12). Until another feature's own task is done, its setting only shows 
 
 ```
 feature show
-feature <name> off|observe|on confirm          # also on the panel: its page, then C twice
+feature <name> off|observe|on confirm
 alert show                                     # each alert's setting, and what it does now
 alert <id> log_only|notify|default confirm     # safety alerts always notify
 memory show                                    # heap, and each task's lowest free stack
 data reset confirm                             # before installation: calibration and lamp record
 ```
 
-None of these can be changed over MQTT. Thresholds can, through `cmd/config` or HA's number
+Features and alert settings can also be changed from HA (`cmd/setting`, contract §4.6a). Thresholds can too, through `cmd/config` or HA's number
 entities (contract §4.6). `data reset` keeps every setting and never clears a latched fault.
 `src/logic/features.h` says how a later task adds a feature's code.
 
 ## Pressure (FW-12)
 
 `feature pressure observe confirm` starts the Waveshare's readings through the pressure pipeline.
-P1, P2, ΔP, the rail and the low-pressure state then appear in HA and on the panel's summary and pump
-pages. Nothing about pressure reaches the interlock. `pressure show` prints the live values, the
+P1, P2, ΔP, the rail and the low-pressure state then appear in HA and on the panel's overview and
+sensors page. Nothing about pressure reaches the interlock. `pressure show` prints the live values, the
 auto-zero offset and each channel's `volts`.
 
 ## Pressure calibration (FW-09, FR-C3)
@@ -119,7 +131,7 @@ cal p1|p2 clear confirm
 
 ## Spare relays and inputs (FW-26)
 
-K2–K4 and DI 6–8, each disabled until enabled here or on the panel (its page, then C twice):
+K2–K4 and DI 6–8, each disabled until enabled here or from HA:
 
 ```
 spare show

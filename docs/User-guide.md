@@ -1,96 +1,103 @@
 # AquaLink user guide
 
 How to run the water system from the panel and from Home Assistant (HA). It describes the firmware as
-of FW-27 (2026-12-22) in `manual` control mode, with the default times. The times are settings.
+of FW-28 (2026-12-22), with the default times. The times are settings.
 
 ## The one rule
 
 **Water flows only when UV is on and the Viqua reports ready.** Nothing on the panel or in HA can
 open the valve otherwise. If UV isn't ready, the valve waits or stays closed.
 
-**The panel screens are being replaced** (FW-28), so expect this guide to change.
-
 ## Quick reference
+
+What the panel's Control screen offers depends on the control mode, which its title shows. `manual` has UV and
+the valve separately. `auto` has one water system control.
 
 | I want to | At the panel | In HA (MC AquaLink dashboard) |
 |---|---|---|
-| Turn everything off | **B**, then **B** again | Turn **Water system** off. This can wait up to 15 min |
-| Turn on after a panel shutdown | **B**, then **B** again | Not possible. What's turned off at the panel is turned on there |
-| Turn on after a power cut | **B B** (off), then **B B** (on) | **Water system** on |
-| Close only the valve | Not available | **Request water** off |
-| Reopen only the valve | Not available. B B, then B B, restarts UV too | **Request water** on |
-| Clear a UV or valve fault | **C**, then **C** again | Not possible, by design |
-| Acknowledge other alerts | Not available | **Acknowledge alerts** |
+| Turn everything off | Close the ball valve. **Control**, choose UV (or Water system), **Change**, **Yes** | Turn **Water system** off |
+| Turn everything off at once | The same, then **Control** again: **Off now** | Not available |
+| Turn on, in `auto` | **Control**, **Change**, **Yes** | **Water system** on |
+| Turn on, in `manual` | **Control**, UV, **Change**, **Yes**. Then **Control**, **Next** for the valve, **Change**, **Yes** | **Water system** on |
+| Close or open only the valve | `manual` only: **Control**, **Next**, **Change**, **Yes** | **Request water** |
+| Clear a UV, valve or interlock fault | **Clear**, **Yes** | Not possible, by design |
+| Acknowledge other alerts | **Clear**, **Yes** | **Acknowledge alerts** |
+
+**What's turned off at the panel can only be turned on at the panel,** even after a power cut. HA is refused.
 
 ## The panel
 
+### The overview
+
+![Overview screens](./img/panel-overview.png)
+
+The banner gives the overall state, or a countdown. The tiles are UV, valve, pump, and the pressure
+before the filter.
+
+| Banner | Meaning |
+|---|---|
+| Green | Water is on, with no alerts |
+| Amber | Waiting for something, or an alert is listed |
+| Red | A fault or an alarm, by name |
+| Gray | Off on purpose, or the valve is shut |
+
+The panel's status light follows the banner: green, amber, red, or dark for gray.
+
+`--` for the pressure means that the reading is missing or that pressure sensing is off.
+
 ### Buttons
 
-| Button | What it does |
-|---|---|
-| **A** | Next page. If the bottom row is asking you to confirm, A cancels instead |
-| **B** | Shuts the whole system down, or turns it back on after a panel shutdown |
-| **C** | Clears a latched safety fault. On a settings page with no such fault, changes the setting |
+The bottom row says what each button does now. A blank label means that the button does nothing.
 
-**B and C need two presses within 5 seconds.** The first press only asks, and the bottom row shows
-the question, such as `B again: shut down`. Press the same button again to do it. Any other button, or
-waiting 5 seconds, cancels.
+| Button | Overview and info pages | Control | Asking to confirm |
+|---|---|---|---|
+| **A** (left) | Info: alerts, sensors, device, and back | Back | Cancel |
+| **B** (middle) | Control | Next item | Cancel |
+| **C** (right) | Clear, when there's something to clear | Change the framed item | Yes |
 
-### The bottom row
+**Every change asks first,** and says what it will do. With no answer in 5 seconds, it cancels. After 60 seconds
+without a press, the panel goes back to the overview. A new fault does that at once.
 
-The bottom row says what the buttons do now:
+If the panel can't do what you asked, the banner says `NOT DONE` and why.
 
-| It shows | Meaning |
-|---|---|
-| `A>pg B:off` | A goes to the next page. B would shut the system **down** |
-| `A>pg B:on` | The system is shut down from the panel. B would turn it **on** |
-| `C:clear` | A safety fault is latched, and C would clear it |
-| `C:set` | This page has a setting, and C would change it |
+### Control
 
-`B:off` is what B will do, not the state now. It also appears when UV and the valve are already off,
-for example after a power cut.
+![Control and confirm screens](./img/panel-control.png)
 
-### Pages
+The white frame marks the item that **Change** acts on.
 
-Press A to step through them. After 60 seconds without a press, the panel goes back to the summary,
-or to the alerts page while there's a fault.
+### Info pages
 
-| Page | Shows |
-|---|---|
-| AquaLink (summary) | UV, valve, pump, P1 and P2, control mode, shutdown |
-| Pump | Pump, mains, tank pressure and ΔP, lamp hours, days and starts |
-| Alerts | Current alerts. `!` is an alarm and `*` a warning. A latched safety fault is in red |
-| Network | WiFi, IP address, MQTT, firmware, time since start |
-| Reset | What UV and the valve do after a controller restart. **C C** changes it |
-| Feature (5 pages) | `off`, `observe` or `on` for each feature. **C C** changes it |
-| Spare (6 pages) | Enables spare relays and inputs. **C C** changes it |
+![Info pages](./img/panel-pages.png)
 
-On the last three, the `C:` line shows what you'd change to. Leave them alone in normal use.
+On the alerts page, red is a fault or alarm and amber a warning. Gray ones are `seen` (acknowledged) or `log` (recorded
+only). `over` means that the cause has gone away and the alert hasn't been cleared.
+
+There are no settings on the panel. They're in HA and the service console.
 
 ## Turning the system on
 
-At the panel, with `B:on` on the bottom row: press **B**, then **B** again.
-
 1. **UV may wait.** The lamp must have been off for 5 minutes, and that count restarts when the
-   controller powers up. The summary shows `UV off` meanwhile, **with no countdown**. The request was
-   taken, so don't press B again: that starts a shutdown.
-2. **UV warms up.** The summary shows `UV warming`. If the Viqua isn't ready within 5 minutes, a UV
-   fault latches.
-3. **The valve opens** by itself once UV is ready: `UV ready`, `Valve open`.
+   controller powers up. The banner counts down: `UV ON IN 4:12`.
+2. **UV warms up:** `UV WARMING 3:12`. That's the time left before a fault latches, and it's normally ready sooner.
+3. **The valve opens** by itself once UV is ready, if it's been asked to. In `manual` at the panel, that's the second step in
+   the table above. You don't need to wait for UV before doing it.
+4. **`Open the ball valve`** shows for 5 minutes, if the system had been turned off. The controller can't sense that
+   valve, so this is only a reminder.
 
-**After a power cut**, UV and the valve stay off until someone turns them on. If the system was on, the
-panel shows `B:off`, because it wasn't shut down from the panel. Press B B to shut down, then B B to turn on.
+**After a power cut:** in `auto`, the system comes back by itself unless it had been turned off. In `manual`, UV and the
+valve stay off until someone turns them on.
 
 ## Turning the system off
 
-- **Panel, B B:** the valve closes and UV turns off at once. HA can't turn it back
-  on, even after a power cut or restart.
-- **HA, Water system or UV power off:** waits until UV has been on for 15 minutes and the valve open for 60
-  seconds. The panel counts down with `UV off in …`. **Close the manual ball valve first if you can:** UV
-  goes off, and the valve stays open for up to 10 seconds to test that the Viqua cuts its power. It
-  normally takes about a second. **Interlock test** shows the result.
-- **HA, Request water off:** closes the valve and leaves UV on. It waits until the valve has been
-  open for 60 seconds. The panel counts down with `Valve close in …`.
+- **Close the manual ball valve first if you can.** UV goes off, and the main valve stays open for up to 10 seconds to
+  test that the Viqua cuts its power. It normally takes about a second.
+- **It can wait up to 15 minutes,** until UV has been on for that long: `UV OFF IN 8:40`.
+- **To skip the wait,** open **Control** during the countdown. `Off now` is already chosen. It closes the valve and turns
+  UV off at once, without the test.
+- **To change your mind** during the countdown, open **Control**, press **Next** to UV or Water system, and
+  turn it back on.
+- **Closing only the valve** leaves UV on. It waits until the valve has been open for 60 seconds.
 
 ## Faults and alerts
 
@@ -100,14 +107,14 @@ and latch.
 1. Find and fix the cause first. If it's still there, the fault latches again.
    An **interlock fault** means the Viqua didn't cut the valve's power when UV went off: keep the manual ball
    valve closed until that's repaired.
-2. At the panel, press **C**, then **C** again.
-3. **The valve stays closed after the clear.** Turn water back on from HA with **Request water**, or
-   at the panel with B B, then B B.
+2. At the panel, press **Clear**. The screen names what it will clear, and says whether the valve can open again
+   afterward. Press **Yes**.
+3. **In `manual`, the valve stays shut after the clear.** Open it from the panel or HA. **In `auto`, it opens by
+   itself** when UV is ready, unless the system is off.
 
 **Everything else** (low pressure, sensors, Modbus and so on) doesn't move the valve. These
-alerts end when the cause goes away, but an alarm keeps the panel showing `FAULT` until someone presses
-**Acknowledge alerts** in HA. The panel returns to the alerts page until then. A still works for looking
-at other pages.
+alerts end when the cause goes away, but stay listed until someone clears them at the panel or
+acknowledges them in HA.
 
 ## Home Assistant
 

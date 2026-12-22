@@ -1,14 +1,12 @@
 // SPDX-License-Identifier: MIT
 //
-// Status pages on the panel (FR-UI1, FR-UI2). Task FW-08.
+// The panel's screens (FR-UI1 to FR-UI4, docs/img/panel-proposal.svg). Tasks FW-08 and FW-28.
 //
-// ARDUINO-FREE: builds under env:native (FR-DX4). render() turns the latest state into
-// text rows; the ui task draws the rows that changed.
+// ARDUINO-FREE: builds under env:native (FR-DX4). render() turns the latest state into colored
+// blocks; ui/paint draws the ones that changed.
 //
-// The 1.14" panel in landscape, at the board layer's 12x16-pixel font, holds kRows rows of
-// kCols characters. The last row is the prompt row: an armed action's prompt, or what
-// each button does now. Pressures read
-// "no sensor" while the `pressure` feature is off, and "--" while invalid.
+// The panel is 240 x 135 pixels in landscape. The bottom row says what each button does now.
+// Every color comes with a word (FR-UI1).
 
 #pragma once
 
@@ -22,15 +20,47 @@
 
 namespace aqualink::ui {
 
-inline constexpr size_t kRows = 8;
-inline constexpr size_t kCols = 19;
+inline constexpr int16_t kWidth  = 240;
+inline constexpr int16_t kHeight = 135;
 
-struct Screen {
-  char line[kRows][kCols + 1];
-  bool alert[kRows];  // drawn white on red
+enum class Color : uint8_t { Black, White, Green, Amber, Red, Gray, Dark, Dim, Blue, Teal, Bar };
+uint32_t rgb(Color c);  // 0xRRGGBB
+
+enum class Icon : uint8_t { None, Lamp, Valve, Pump };
+enum class Font : uint8_t { Plain, Small, Medium, Large };  // drawn smaller if it doesn't fit
+enum class Align : uint8_t { Left, Center, Right };
+
+inline constexpr size_t kLineCap   = 32;
+inline constexpr size_t kMaxLines  = 4;
+inline constexpr size_t kMaxBlocks = 9;
+
+struct Line {
+  char    s[kLineCap];
+  Font    font;
+  Align   align;
+  int16_t cy;  // the middle of the capitals, from the block's top
 };
 
-// The comms task's view of the network, for the network page.
+struct Block {
+  int16_t x, y, w, h;
+  Color   bg, fg;
+  Icon    icon;
+  int16_t icon_cy;
+  bool    frame;  // the selected item
+  uint8_t n;
+  Line    line[kMaxLines];
+};
+bool same(const Block& a, const Block& b);
+
+enum class Layout : uint8_t { Overview, List, Control1, Control2, Control3, Confirm };
+
+struct Screen {
+  Layout  layout;  // a change clears the whole panel
+  uint8_t n;
+  Block   block[kMaxBlocks];
+};
+
+// The comms task's view of the network, for the device page.
 struct NetView {
   bool    configured;  // Wi-Fi and broker set (config::net_configured)
   bool    wifi_up;
@@ -42,19 +72,22 @@ struct NetView {
 };
 
 struct View {
-  const controller::Snapshot* snap;  // nullptr until logic's first tick
-  const alerts::AlertRecord*  recs;  // most severe first (contract §3.1)
-  size_t                      n_recs;
-  size_t                      alert_count;  // the true count, may exceed n_recs
-  const NetView*              net;          // nullptr until comms's first pass
-  Action                      armed;
-  bool                        sim;  // the stamplc_sim build
-  config::Feature             feature = config::Feature::Pressure;  // the feature page's
-  config::Spare               spare   = config::Spare::Relay2;       // the spare page's
+  const controller::Snapshot* snap   = nullptr;  // nullptr until logic's first tick
+  const alerts::AlertRecord*  recs   = nullptr;  // most severe first (contract §3.1)
+  size_t                      n_recs = 0;
+  size_t                      alert_count = 0;   // the true count, may exceed n_recs
+  const NetView*              net    = nullptr;  // nullptr until comms's first pass
+  Page                        page   = Page::Overview;
+  Item                        selected = Item::System;
+  Action                      armed  = Action::None;
+  bool                        remind = false;    // "Open the ball valve"
+  const char*                 note   = nullptr;  // why logic refused the last action
+  bool                        sim    = false;    // the stamplc_sim build
 };
 
-const char* title(Page p);
+void render(const View& v, Screen* out);
 
-void render(Page p, const View& v, Screen* out);
+// The overview's banner color, whatever screen is up. For the status light.
+Color banner_color(const View& v);
 
 }  // namespace aqualink::ui

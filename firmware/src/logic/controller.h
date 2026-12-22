@@ -27,8 +27,8 @@
 // - **Pressure** (FW-12) is in sensors/analog and sensors/pressure. It runs while the `pressure`
 //   feature measures, before the interlock's inputs have settled too, and its results go only
 //   to the snapshot and the alerts.
-// - **No method here clears a latch except panelClear()**, which the ui task calls after
-//   its confirm guard (FR-UI3). Commands pass straight to the interlock, which refuses.
+// - **No method here clears a latch except panelClear() and panelClearShown()**, which the ui
+//   task's confirmed clear calls (FR-UI3). Commands pass straight to the interlock, which refuses.
 
 #pragma once
 
@@ -94,6 +94,8 @@ struct Snapshot {
   alerts::Rollup        rollup;
   char                  rollup_reason[96];
   uint32_t              notify_seq;
+  uint8_t               alerts_shown;   // listed, without the log-only ones
+  uint8_t               to_clear;       // of those, what a panel clear would act on (FR-UI3)
   bool                  any_latch;
   bool                  shutdown_held;  // any panel hold (FR-A10)
   interlock::SystemView system;         // contract §3.13
@@ -148,7 +150,7 @@ class Controller {
   bool                 lampReplaced(Now now);
   alerts::AckResult    ack(alerts::AlertId id, alerts::AckSource src, Now now);
   size_t               ackAllInfo(alerts::AckSource src, Now now);
-  // Operating settings: `cmd/setting`, the console and the panel (FR-C1, contract §4.6a).
+  // Operating settings: `cmd/setting` and the console (FR-C1, contract §4.6a).
   void                 setControlMode(config::ControlMode m);
   // FR-A8, the same rule. No relay moves: the next reset uses it.
   void                 setUvReset(config::UvReset v) { cfg_.setUvReset(v); }
@@ -176,6 +178,10 @@ class Controller {
 
   // --- panel, after the ui task's confirm guard (FR-UI3, FR-UI4) ---
   void panelClear(Now now);
+  // Button C (FR-UI3): clears the latches and acknowledges the other alerts that notify. False,
+  // and nothing changes, if an alert has come in since `shown_seq`, so the screen that was
+  // confirmed didn't name it.
+  bool panelClearShown(uint32_t shown_seq, Now now);
   void panelShutdown(Now now);
   void panelEnable(Now now);
 

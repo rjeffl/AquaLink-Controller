@@ -1,8 +1,8 @@
 # AquaLink — Water System Controller PRD
 
-**Version:** 0.28
+**Version:** 0.29
 **Date:** 2026-12-22
-**Supersedes:** v0.27 (2026-12-22). Earlier versions are in [`archive/`](./archive/) and git history
+**Supersedes:** v0.28 (2026-12-22). Earlier versions are in [`archive/`](./archive/) and git history
 **Status:** Draft for review
 **Review record:** [`archive/AquaLink-PRD-v0.2-review.md`](./archive/AquaLink-PRD-v0.2-review.md)
 **Hardware selection:** [`Hardware-selection-v0.4.md`](./Hardware-selection-v0.4.md),
@@ -12,6 +12,10 @@ below are not used in this document)
 **Implementation plan:** [`Implementation-plan.md`](./Implementation-plan.md)
 **MQTT and interface contract:** [`mqtt-contract.md`](./mqtt-contract.md)
 
+> **Changes from v0.28.** From building FW-28 (§9). Control can be opened with a fault latched, so UV can be turned
+> off then. `auto` also offers the valve when it was closed by itself. A clear covers only what its
+> screen named. A refused action says why. The status light follows the banner.
+>
 > **Changes from v0.27.** From building FW-27. FR-UV9 says what enforces its limit when a task stops,
 > an unreadable record of the modes counts as a panel off (FR-A10), and the bench data reset forgets
 > the interlock test (FR-C9).
@@ -1560,7 +1564,7 @@ HA is the main interface. Screens are drawn in
 
 **FR-UI1. Overview and pages.** The overview has a banner with the overall state or the countdown in
 force, and a tile each for UV, valve, pump and pressure. Every tile has an icon and a word, so
-nothing depends on color alone:
+nothing depends on color alone. The status light follows the banner, if it shows through the door (FW-28):
 
 | Color | Meaning |
 |---|---|
@@ -1578,7 +1582,8 @@ without a press. Buzzer configurable, default off.
 
 **FR-UI3. Physical fault clear.** Button C clears latched safety faults and acknowledges other
 alerts. It's offered only when there's something to clear, names it, and needs a second press. It's
-the only way to clear a safety fault (FR-UV6).
+the only way to clear a safety fault (FR-UV6). An alert that arrives before the second press cancels the
+clear, and log-only alerts are left alone.
 
 **FR-UI4. Panel control.** Button B opens control, which works with the network down. In `auto` it offers the
 water system; in `manual`, UV and the valve separately. The selected item is marked. A confirm screen
@@ -1586,7 +1591,11 @@ shows the present and new state, and cancels after 5 s.
 - **Turning UV or the system off** says "Close ball valve first". Once the valve has opened after an off, the
   overview says "Open the ball valve" for 5 minutes.
 - **During an off countdown,** B offers "Off now, no test": the valve closes and UV turns off at once.
-- **A safety latch closes the control screen,** so C then always means clear.
+- **A new safety latch closes the control screen,** so a press meant for it can't clear the fault. Control can be
+  opened again under a latch, because UV must be possible to turn off then.
+- **In `auto`, control also offers the valve** if UV is on and the valve was closed by itself. The system
+  control could reopen it only by turning UV off first.
+- **A refused action** shows why on the overview.
 
 ---
 
