@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT
 //
-// Status pages (FR-UI1, FR-UI2). Task FW-08. Arduino-free.
+// The panel's screens (FR-UI1 to FR-UI4). Tasks FW-08 and FW-28. Arduino-free.
 
 #include "ui/display.h"
 
+#include <cctype>
+#include <cmath>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -15,261 +17,593 @@ namespace aqualink::ui {
 
 namespace {
 
-// Writes row `r`, cut to kCols.
-void row(Screen* s, size_t r, const char* fmt, ...) __attribute__((format(printf, 3, 4)));
-void row(Screen* s, size_t r, const char* fmt, ...) {
-  if (r >= kRows) return;
+using controller::Snapshot;
+using interlock::Hold;
+using interlock::Pending;
+using interlock::Phase;
+using interlock::UvState;
+using interlock::ValveState;
+
+constexpr int16_t kBarY = 113;  // the button row
+constexpr int16_t kBarH = 22;
+
+Block* add(Screen* s, int16_t x, int16_t y, int16_t w, int16_t h, Color bg, Color fg) {
+  Block* b = &s->block[s->n < kMaxBlocks ? s->n++ : kMaxBlocks - 1];
+  *b       = Block{};
+  b->x     = x;
+  b->y     = y;
+  b->w     = w;
+  b->h     = h;
+  b->bg    = bg;
+  b->fg    = fg;
+  return b;
+}
+
+void text(Block* b, Font f, Align a, int16_t cy, const char* fmt, ...)
+    __attribute__((format(printf, 5, 6)));
+void text(Block* b, Font f, Align a, int16_t cy, const char* fmt, ...) {
+  if (b->n >= kMaxLines) return;
+  Line&   l = b->line[b->n++];
   va_list ap;
   va_start(ap, fmt);
-  std::vsnprintf(s->line[r], sizeof s->line[r], fmt, ap);
+  std::vsnprintf(l.s, sizeof l.s, fmt, ap);
   va_end(ap);
+  l.font  = f;
+  l.align = a;
+  l.cy    = cy;
 }
 
-const char* rollup_word(alerts::Rollup r) {
-  switch (r) {
-    case alerts::Rollup::Fault:     return "FAULT";
-    case alerts::Rollup::Attention: return "ATTN";
-    case alerts::Rollup::Ok:        return "OK";
+struct Str {
+  char s[kLineCap];
+};
+
+// "3:12"
+Str mmss(int32_t s) {
+  Str o{};
+  if (s < 0) s = 0;
+  if (s > 5999) s = 5999;  // 99:59
+  std::snprintf(o.s, sizeof o.s, "%ld:%02ld", static_cast<long>(s / 60), static_cast<long>(s % 60));
+  return o;
+}
+
+Str psi(bool valid, float v) {
+  Str o{};
+  if (valid) {
+    std::snprintf(o.s, sizeof o.s, "%.1f psi", static_cast<double>(v));
+  } else {
+    std::snprintf(o.s, sizeof o.s, "--");
   }
-  return "";
+  return o;
 }
 
-const char* tri(int8_t v, const char* on, const char* off) {
-  return v < 0 ? "--" : v ? on : off;
-}
+const char* tri(int8_t v, const char* on, const char* off) { return v < 0 ? "--" : v ? on : off; }
 
-bool has_pressure(const controller::Snapshot& n) {
+bool has_pressure(const Snapshot& n) {
   return n.features[static_cast<size_t>(config::Feature::Pressure)] != config::FeatureMode::Off;
 }
+bool uv_latch(const Snapshot& n) { return n.uv.fault_latched || n.uv.sense_fault_latched; }
+bool valve_latch(const Snapshot& n) {
+  return n.valve.circuit_fault_latched || n.valve.branch_fault_latched ||
+         n.system.interlock_latched;
+}
+bool is_safety(const alerts::AlertRecord& r) {
+  return alerts::info(r.id).cls == alerts::AlertClass::Safety;
+}
+bool alert_active(const View& v, alerts::AlertId id, alerts::Severity* sev) {
+  for (size_t i = 0; i < v.n_recs; ++i) {
+    const alerts::AlertRecord& r = v.recs[i];
+    if (r.id != id || !r.active || r.log_only) continue;
+    *sev = r.severity;
+    return true;
+  }
+  return false;
+}
 
-struct Psi {
-  char s[8];
+// --- the overview -------------------------------------------------------------------------
+
+struct Banner {
+  Color bg;
+  Str   main;
+  Str   sub;
 };
-Psi psi(bool valid, float v) {
-  Psi p{"--"};
-  if (valid) std::snprintf(p.s, sizeof p.s, "%.1f", static_cast<double>(v));
-  return p;
+
+Banner make(Color bg, const char* main, const char* sub = "") {
+  Banner b{bg, {}, {}};
+  std::snprintf(b.main.s, sizeof b.main.s, "%s", main);
+  std::snprintf(b.sub.s, sizeof b.sub.s, "%s", sub);
+  return b;
+}
+Banner waiting(const char* what, int32_t s) {
+  Banner b = make(Color::Amber, what);
+  if (s >= 0) std::snprintf(b.main.s, sizeof b.main.s, "%.20s %.6s", what, mmss(s).s);
+  return b;
 }
 
-void header(Screen* s, const View& v, const char* name) {
-  if (v.snap == nullptr) {
-    row(s, 0, "%s%s", name, v.sim ? " SIM" : "");
-    return;
-  }
-  row(s, 0, "%s%s %s", name, v.sim ? " SIM" : "", rollup_word(v.snap->rollup));
-  s->alert[0] = v.snap->rollup == alerts::Rollup::Fault;
+// A state that isn't waiting: its color, or amber with the count while an alert is listed.
+Banner settled(const Snapshot& n, Color bg, const char* what, const char* sub) {
+  Banner b = make(bg, what, sub);
+  if (n.alerts_shown == 0) return b;
+  b.bg = Color::Amber;
+  std::snprintf(b.main.s, sizeof b.main.s, "%.12s: %u alert%s", what,
+                static_cast<unsigned>(n.alerts_shown), n.alerts_shown == 1 ? "" : "s");
+  return b;
 }
 
-void summary(Screen* s, const View& v) {
-  header(s, v, "AquaLink");
-  if (v.snap == nullptr) {
-    row(s, 2, "Starting");
-    return;
+Banner fault_banner(const View& v) {
+  const Snapshot& n = *v.snap;
+  Banner          b = make(Color::Red, "FAULT");
+  if (v.n_recs > 0) {
+    const char* title = alerts::info(v.recs[0].id).title;
+    std::snprintf(b.main.s, sizeof b.main.s, "%s", title);
+    if (std::strlen(title) <= 14) {  // longer ones are easier to read, and fit, as written
+      for (char* c = b.main.s; *c; ++c) *c = static_cast<char>(std::toupper(static_cast<unsigned char>(*c)));
+    }
   }
-  const controller::Snapshot& n = *v.snap;
-  const bool uv_latch = n.uv.fault_latched || n.uv.sense_fault_latched;
-  const bool v_latch  = n.valve.circuit_fault_latched || n.valve.branch_fault_latched;
-  // A held change shows its countdown, unless a latch needs the row (FR-UV4, FR-V10).
-  if (!uv_latch && n.uv.pending == interlock::Pending::Off) {
-    row(s, 1, "UV off in %lds", static_cast<long>(n.uv.pending_s));
-  } else {
-    row(s, 1, "UV %s%s", interlock::wire(n.uv.state), uv_latch ? " LATCH" : "");
+  if (n.uv.pending == Pending::Off) {
+    std::snprintf(b.sub.s, sizeof b.sub.s, "UV off in %.6s", mmss(n.uv.pending_s).s);
+  } else if (n.alerts_shown > 1) {
+    std::snprintf(b.sub.s, sizeof b.sub.s, "and %u more", static_cast<unsigned>(n.alerts_shown - 1));
+  } else if (!n.any_latch) {
+    std::snprintf(b.sub.s, sizeof b.sub.s, "Water is %s",
+                  n.valve.state == ValveState::Open ? "on" : "off");
   }
-  s->alert[1] = uv_latch;
-  if (!v_latch && n.valve.pending_close) {
-    row(s, 2, "Valve close in %lds", static_cast<long>(n.valve.pending_s));
-  } else {
-    row(s, 2, "Valve %s%s", interlock::wire(n.valve.state), v_latch ? " LATCH" : "");
-  }
-  s->alert[2] = v_latch;
-  row(s, 3, "Pump %s", tri(n.pump_on, "on", "off"));
-  if (has_pressure(n)) {
-    const pressure::Channel* p = n.pressure.p;
-    row(s, 4, "P1 %s P2 %s", psi(p[0].valid, p[0].psi).s, psi(p[1].valid, p[1].psi).s);
-  } else {
-    row(s, 4, "Pressure: no sensor");
-  }
-  row(s, 5, "Mode %s", config::wire(n.control_mode));
-  if (n.shutdown_held) {
-    row(s, 6, "SHUTDOWN (panel)");
-    s->alert[6] = true;
-  } else if (n.restart_s >= 0) {
-    row(s, 6, "Restart in %lds", static_cast<long>(n.restart_s));
-  } else if (!n.started) {
-    row(s, 6, "Waiting for inputs");
-  }
+  return b;
 }
 
-void pump(Screen* s, const View& v) {
-  header(s, v, "Pump");
+Banner state_banner(const View& v) {
+  const Snapshot& n = *v.snap;
+  if (n.rollup == alerts::Rollup::Fault) return fault_banner(v);
+  if (n.restart_s >= 0) return waiting("RESTART IN", n.restart_s);
+  if (!n.started) return make(Color::Amber, "STARTING");
+  const char* held = n.system.hold != Hold::None ? "Turned off at the panel" : "";
+  switch (n.system.phase) {
+    case Phase::MainsLoss: return make(Color::Amber, "MAINS OUT", "Water is off");
+    case Phase::Testing:   return waiting("TESTING", n.system.phase_s);
+    case Phase::OffWait:   return waiting("UV OFF IN", n.system.phase_s);
+    case Phase::UvWait:    return waiting("UV ON IN", n.system.phase_s);
+    case Phase::UvWarming:
+      return n.system.phase_s >= 0 ? waiting("UV WARMING", n.system.phase_s)
+                                   : make(Color::Amber, "UV NOT READY");
+    case Phase::ValveWait: return waiting("OPENING IN", n.system.phase_s);
+    case Phase::ValveClosed:
+      if (n.valve.closed_reason == interlock::ClosedReason::BranchLost) {
+        return make(Color::Amber, "NO VALVE POWER");
+      }
+      return settled(n, Color::Gray, "VALVE SHUT", held);
+    case Phase::On:
+      if (n.valve.pending_close) return waiting("CLOSING IN", n.valve.pending_s);
+      if (n.valve.state != ValveState::Open) return make(Color::Amber, "OPENING");
+      return settled(n, Color::Green, "WATER ON", v.remind ? "Open the ball valve" : "");
+    case Phase::Fault:  // the latch's alert is on its way to the list
+      return make(Color::Red, "FAULT");
+    case Phase::Off: break;
+  }
+  return settled(n, Color::Gray, "WATER OFF", held);
+}
+
+Banner banner(const View& v) {
+  Banner b = v.snap == nullptr ? make(Color::Amber, "STARTING") : state_banner(v);
+  if (v.note != nullptr) {
+    b = make(Color::Amber, "NOT DONE", v.note);
+  } else if (v.sim) {
+    std::snprintf(b.sub.s, sizeof b.sub.s, "SIMULATION: relays off");
+  }
+  return b;
+}
+
+Color on(Color bg) {
+  return bg == Color::Red || bg == Color::Gray || bg == Color::Blue || bg == Color::Black
+             ? Color::White
+         : bg == Color::Dark ? Color::Dim
+                             : Color::Black;
+}
+
+struct Look {
+  Color       bg;
+  const char* word;
+};
+
+Look uv_look(const Snapshot& n) {
+  if (uv_latch(n)) return {Color::Red, "Fault"};
+  if (n.uv.state == UvState::Ready) return {Color::Blue, "Ready"};
+  if (n.uv.state == UvState::Warming) return {Color::Amber, "Warm"};
+  if (n.uv.pending == Pending::On) return {Color::Amber, "Wait"};
+  return {Color::Dark, "Off"};
+}
+Look valve_look(const Snapshot& n) {
+  if (valve_latch(n)) return {Color::Red, "Fault"};
+  if (n.valve.state == ValveState::Open) return {Color::Teal, "Open"};
+  if (n.valve.relay) return {Color::Amber, "Wait"};
+  return {Color::Dark, "Shut"};
+}
+Look pump_look(const Snapshot& n) {
+  if (n.pump_on < 0) return {Color::Dark, "--"};
+  return n.pump_on ? Look{Color::Green, "Run"} : Look{Color::Dark, "Idle"};
+}
+
+Block* tile(Screen* s, int i, const Look& k, Icon icon) {
+  Block* b   = add(s, static_cast<int16_t>(3 + i * 59), 48, 57, 62, k.bg, on(k.bg));
+  b->icon    = icon;
+  b->icon_cy = 23;
+  if (k.word[0] != '\0') text(b, Font::Small, Align::Center, 49, "%s", k.word);
+  return b;
+}
+
+void pressure_tile(Screen* s, const View& v) {
+  const Snapshot& n  = *v.snap;
+  Color           bg = Color::Dark;
+  alerts::Severity sev;
+  if (alert_active(v, alerts::AlertId::PressureSensorP1, &sev) ||
+      alert_active(v, alerts::AlertId::LowPressure, &sev)) {
+    bg = sev == alerts::Severity::Alarm ? Color::Red : Color::Amber;
+  }
+  Block* b = tile(s, 3, Look{bg, ""}, Icon::None);
+  if (bg == Color::Dark) b->fg = Color::White;
+  if (has_pressure(n) && n.pressure.p[0].valid) {
+    text(b, Font::Medium, Align::Center, 23, "%ld", std::lround(n.pressure.p[0].psi));
+  } else {
+    text(b, Font::Medium, Align::Center, 23, "--");
+  }
+  text(b, Font::Small, Align::Center, 49, "psi");
+}
+
+void overview(Screen* s, const View& v) {
+  s->layout      = Layout::Overview;
+  const Banner b = banner(v);
+  Block*       h = add(s, 0, 0, kWidth, 44, b.bg, on(b.bg));
+  if (b.sub.s[0] == '\0') {
+    text(h, Font::Large, Align::Center, 22, "%s", b.main.s);
+  } else {
+    text(h, Font::Medium, Align::Center, 14, "%s", b.main.s);
+    text(h, Font::Small, Align::Center, 33, "%s", b.sub.s);
+  }
   if (v.snap == nullptr) return;
-  const controller::Snapshot& n = *v.snap;
-  row(s, 1, "Pump %s", tri(n.pump_on, "on", "off"));
-  row(s, 2, "Mains %s", tri(n.mains, "on", "off"));
-  if (has_pressure(n)) {  // P1 is at the tank
-    row(s, 3, "Tank %s dP %s", psi(n.pressure.p[0].valid, n.pressure.p[0].psi).s,
-        psi(n.pressure.dp_valid, n.pressure.dp).s);
-  } else {
-    row(s, 3, "Tank: no sensor");
-  }
-  row(s, 4, "Lamp %u.%u h", static_cast<unsigned>(n.lamp.lamp_h_tenths / 10),
-      static_cast<unsigned>(n.lamp.lamp_h_tenths % 10));
-  row(s, 5, "Lamp %u d %s", static_cast<unsigned>(n.lamp.lamp_d), lamp::wire(n.lamp.status));
-  s->alert[5] = n.lamp.status == lamp::Status::Alarm;
-  row(s, 6, "Lamp starts %u", static_cast<unsigned>(n.lamp.starts));
+  tile(s, 0, uv_look(*v.snap), Icon::Lamp);
+  tile(s, 1, valve_look(*v.snap), Icon::Valve);
+  tile(s, 2, pump_look(*v.snap), Icon::Pump);
+  pressure_tile(s, v);
 }
 
-// The first record gets its title and reason; the rest a row each. '!' marks an alarm,
-// '*' a warning. Titles run to 19 characters, so a latch shows in red, not as a word.
-void alert_list(Screen* s, const View& v) {
-  header(s, v, "Alerts");
+// --- info pages ---------------------------------------------------------------------------
+
+void list_title(Screen* s, const View& v, const char* what) {
+  s->layout = Layout::List;
+  Block* b  = add(s, 0, 0, kWidth, 20, Color::Black, Color::White);
+  text(b, Font::Small, Align::Center, 10, "%s%s", what, v.sim ? " (SIM)" : "");
+}
+
+constexpr uint8_t kRows = 5;
+
+Block* row(Screen* s, uint8_t i, Color bg, Color fg, const char* left, const char* right,
+           Font f = Font::Small) {
+  Block* b = add(s, 0, static_cast<int16_t>(21 + i * 18), kWidth, 18, bg, fg);
+  text(b, f, Align::Left, 8, "%s", left);
+  if (right[0] != '\0') text(b, Font::Plain, Align::Right, 8, "%s", right);
+  return b;
+}
+
+constexpr size_t  kReasonChars = 25;  // what fits across in Font::Plain
+constexpr uint8_t kReasonRows  = 3;
+
+// Copies one row's worth of words from `s` and returns the rest.
+const char* wrap(const char* s, char (&out)[kLineCap]) {
+  size_t n = std::strlen(s);
+  if (n > kReasonChars) {
+    n = kReasonChars;
+    while (n > 0 && s[n] != ' ') --n;
+    if (n == 0) n = kReasonChars;  // one long word
+  }
+  std::snprintf(out, sizeof out, "%.*s", static_cast<int>(n), s);
+  s += n;
+  while (*s == ' ') ++s;
+  return s;
+}
+
+// The worst first. It gets its reason too, on up to three rows. Alarms are white on red and warnings amber; what's
+// been acknowledged, or is only logged, is gray.
+void alert_page(Screen* s, const View& v) {
+  list_title(s, v, "ALERTS");
   if (v.alert_count == 0) {
-    row(s, 1, "No alerts");
+    row(s, 0, Color::Black, Color::White, "No alerts", "");
     return;
   }
-  constexpr size_t kLast = kRows - 2;  // the last list row; kRows - 1 is the prompt
-  size_t r     = 1;
-  size_t shown = 0;
-  for (size_t i = 0; i < v.n_recs && r <= kLast; ++i) {
-    // Leave the last row for "+N more" when more are listed than fit.
-    if (r == kLast && v.alert_count - i > 1) break;
-    const alerts::AlertRecord& a      = v.recs[i];
-    const alerts::AlertInfo&   ai     = alerts::info(a.id);
-    const bool                 safety = ai.cls == alerts::AlertClass::Safety;
-    row(s, r, "%c%s%s", a.severity == alerts::Severity::Alarm ? '!' : '*', ai.title,
-        a.acked ? " ack" : "");
-    s->alert[r] = safety;  // a latch: red, and the prompt row offers C
-    ++r;
+  uint8_t r     = 0;
+  size_t  shown = 0;
+  for (size_t i = 0; i < v.n_recs && r < kRows; ++i) {
+    if (r == kRows - 1 && v.alert_count - i > 1) break;  // for "and N more"
+    const alerts::AlertRecord& a     = v.recs[i];
+    const bool                 quiet = a.acked || a.log_only;
+    const bool                 red   = !quiet && a.severity == alerts::Severity::Alarm;
+    row(s, r++, red ? Color::Red : Color::Black,
+        red     ? Color::White
+        : quiet ? Color::Dim
+                : Color::Amber,
+        alerts::info(a.id).title,
+        a.log_only   ? "log"
+        : a.acked    ? "seen"
+        : !a.active  ? "over"
+        : is_safety(a) ? "fault"
+                       : "");
     ++shown;
-    if (i == 0 && a.reason[0] != '\0' && r < kLast) row(s, r++, " %s", a.reason);
+    if (i == 0 && a.reason[0] != '\0') {
+      char        part[kLineCap];
+      const char* rest = a.reason;
+      for (uint8_t l = 0; l < kReasonRows && *rest != '\0'; ++l) {
+        rest = wrap(rest, part);
+        row(s, r++, Color::Black, Color::White, part, "", Font::Plain);
+      }
+    }
   }
   if (shown < v.alert_count) {
-    row(s, kLast, "+%u more", static_cast<unsigned>(v.alert_count - shown));
+    char more[kLineCap];
+    std::snprintf(more, sizeof more, "and %u more", static_cast<unsigned>(v.alert_count - shown));
+    row(s, kRows - 1, Color::Black, Color::Dim, more, "");
   }
 }
 
-void network(Screen* s, const View& v) {
-  header(s, v, "Network");
-  if (v.net == nullptr) {
-    row(s, 1, "Starting");
-    return;
-  }
-  const NetView& n = *v.net;
-  if (!n.configured) {
-    row(s, 1, "WiFi not set");
-  } else if (n.wifi_up) {
-    row(s, 1, "WiFi up %ld dBm", static_cast<long>(n.rssi_dbm));
+void sensor_page(Screen* s, const View& v) {
+  list_title(s, v, "SENSORS");
+  if (v.snap == nullptr) return;
+  const Snapshot& n = *v.snap;
+  auto            r = [s](uint8_t i, const char* left, const char* right) {
+    row(s, i, Color::Black, Color::White, left, right);
+  };
+  if (has_pressure(n)) {
+    r(0, "Before filter", psi(n.pressure.p[0].valid, n.pressure.p[0].psi).s);
+    r(1, "After filter", psi(n.pressure.p[1].valid, n.pressure.p[1].psi).s);
+    r(2, "Filter drop", psi(n.pressure.dp_valid, n.pressure.dp).s);
   } else {
-    row(s, 1, "WiFi down");
+    r(0, "Before filter", "off");
+    r(1, "After filter", "off");
+    r(2, "Filter drop", "off");
   }
-  if (n.wifi_up) row(s, 2, "%s", n.ip);
-  row(s, 3, "MQTT %s", n.mqtt_up ? "up" : "down");
-  row(s, 4, "%s", n.device_id);
-  row(s, 5, "%s", n.fw);
+  char b[kLineCap];
+  std::snprintf(b, sizeof b, "%s, mains %s", tri(n.pump_on, "on", "off"), tri(n.mains, "on", "off"));
+  r(3, "Pump", b);
+  std::snprintf(b, sizeof b, "%u h, %u days", static_cast<unsigned>(n.lamp.lamp_h_tenths / 10),
+                static_cast<unsigned>(n.lamp.lamp_d));
+  row(s, 4, Color::Black, n.lamp.status == lamp::Status::Ok ? Color::White : Color::Amber, "UV lamp",
+      b);
+}
+
+void device_page(Screen* s, const View& v) {
+  list_title(s, v, "DEVICE");
+  auto r = [s](uint8_t i, const char* left, const char* right) {
+    row(s, i, Color::Black, Color::White, left, right);
+  };
+  char b[kLineCap] = "starting";
+  if (v.net != nullptr) {
+    const NetView& n = *v.net;
+    if (!n.configured) {
+      std::snprintf(b, sizeof b, "not set");
+    } else if (n.wifi_up) {
+      std::snprintf(b, sizeof b, "%ld dBm", static_cast<long>(n.rssi_dbm));
+    } else {
+      std::snprintf(b, sizeof b, "down");
+    }
+    r(0, "WiFi", b);
+    r(1, "Address", n.wifi_up ? n.ip : "--");
+    r(2, "Home Assistant", n.mqtt_up ? "connected" : "down");
+    std::snprintf(b, sizeof b, "%.31s", n.fw);
+    r(3, "Build", b);
+  } else {
+    r(0, "WiFi", b);
+  }
   if (v.snap != nullptr) {
     const uint32_t up = v.snap->mono_s;
-    row(s, 6, "Up %ud %02u:%02u", static_cast<unsigned>(up / 86400),
-        static_cast<unsigned>(up / 3600 % 24), static_cast<unsigned>(up / 60 % 60));
+    std::snprintf(b, sizeof b, "%ud %02u:%02u", static_cast<unsigned>(up / 86400),
+                  static_cast<unsigned>(up / 3600 % 24), static_cast<unsigned>(up / 60 % 60));
+    r(4, "Running for", b);
   }
 }
 
-// FR-A8: the two settings, what C would change them to, and what the last boot did.
-void warm_reset(Screen* s, const View& v) {
-  header(s, v, "Reset");
-  if (v.snap == nullptr) return;
-  const controller::ResetView& r = v.snap->reset;
-  config::UvReset    uv    = r.uv_reset;
-  config::ValveReset valve = r.valve_reset;
-  row(s, 1, "UV %s", config::wire(uv));
-  row(s, 2, "Valve %s", config::wire(valve));
-  config::next_reset(&uv, &valve);
-  row(s, 3, "C: UV %s", config::wire(uv));
-  row(s, 4, "   valve %s", config::wire(valve));
-  row(s, 5, "Was %s/%s", warm::wire(r.uv), warm::wire(r.valve));
-  row(s, 6, "%s", warm::wire(r.reason));
+// --- control and confirm ------------------------------------------------------------------
+
+struct Face {
+  Color       bg;
+  Icon        icon;
+  const char* title;
+  const char* state;
+};
+
+Face face(Item i, const Snapshot& n) {
+  const bool leaving = off_countdown(n);
+  switch (i) {
+    case Item::OffNow: return {Color::Amber, Icon::None, "Off now", "no test"};
+    case Item::System:
+      return leaving       ? Face{Color::Amber, Icon::None, "Water system", "turning OFF"}
+             : n.system.on ? Face{n.system.phase == Phase::On ? Color::Green : Color::Amber,
+                                  Icon::None, "Water system", "is ON"}
+                           : Face{Color::Dark, Icon::None, "Water system", "is OFF"};
+    case Item::Uv: {
+      const Color bg = uv_look(n).bg;
+      return {bg, Icon::Lamp, "UV", leaving ? "ending" : n.system.on ? "is ON" : "is OFF"};
+    }
+    case Item::Valve: {
+      const Color bg = valve_look(n).bg;
+      if (n.valve.pending_close) return {Color::Amber, Icon::Valve, "Valve", "closing"};
+      if (n.valve.state == ValveState::Open) return {bg, Icon::Valve, "Valve", "is OPEN"};
+      if (item_action(i, n) == Action::ValveClose) return {bg, Icon::Valve, "Valve", "waiting"};
+      return {bg, Icon::Valve, "Valve", "is SHUT"};
+    }
+  }
+  return {Color::Dark, Icon::None, "", ""};
 }
 
-// FR-C8: one feature's setting, and what C would change it to.
-void feature_page(Screen* s, const View& v) {
-  header(s, v, "Feature");
-  if (v.snap == nullptr) return;
-  const size_t i = static_cast<size_t>(v.feature);
-  if (i >= config::kFeatureCount) return;
-  const config::FeatureMode now  = v.snap->features[i];
-  const config::FeatureMode next = config::next_mode(now);
-  row(s, 1, "%s %u/%u", config::wire(v.feature), static_cast<unsigned>(i + 1),
-      static_cast<unsigned>(config::kFeatureCount));
-  row(s, 2, "Now %s", config::wire(now));
-  row(s, 3, "C: %s", config::wire(next));
-  // The one setting that can close the valve and cut UV (FR-PW4).
-  if (v.feature == config::Feature::Mains) {
-    row(s, 5, "On: water shuts off");
-    row(s, 6, "if mains is lost");
+void control(Screen* s, const View& v) {
+  const Snapshot& n     = *v.snap;
+  const Items     items = control_items(n);
+  s->layout             = items.n == 1   ? Layout::Control1
+                          : items.n == 2 ? Layout::Control2
+                                         : Layout::Control3;
+  Block* t = add(s, 0, 0, kWidth, 22, Color::Black, Color::White);
+  text(t, Font::Small, Align::Center, 12, "CONTROL (%s)", config::wire(n.control_mode));
+  constexpr int16_t kGap = 6;
+  const int16_t     w    = static_cast<int16_t>((kWidth - 8 - kGap * (items.n - 1)) / items.n);
+  for (uint8_t i = 0; i < items.n; ++i) {
+    const Face k = face(items.item[i], n);
+    Block* b = add(s, static_cast<int16_t>(4 + i * (w + kGap)), 26, w, 82, k.bg, on(k.bg));
+    if (k.bg == Color::Dark) b->fg = Color::White;
+    b->icon    = k.icon;
+    b->icon_cy = 21;
+    b->frame   = items.item[i] == v.selected;
+    if (items.n == 1) {
+      text(b, Font::Medium, Align::Center, 28, "%s", k.title);
+      text(b, Font::Medium, Align::Center, 57, "%s", k.state);
+    } else {
+      text(b, Font::Small, Align::Center, k.icon == Icon::None ? 30 : 49, "%s", k.title);
+      const char* state = k.state;
+      if (items.n > 2 && std::strncmp(state, "is ", 3) == 0) state += 3;  // no room for it
+      text(b, Font::Small, Align::Center, k.icon == Icon::None ? 52 : 68, "%s", state);
+    }
   }
 }
 
-// FR-A9, FR-DI4: one spare's enable and state, and what C would change.
-void spare_page(Screen* s, const View& v) {
-  header(s, v, "Spare");
-  if (v.snap == nullptr) return;
-  const size_t i = static_cast<size_t>(v.spare);
-  if (i >= config::kSpareCount) return;
-  const controller::Snapshot& n     = *v.snap;
-  const bool                  en    = n.spare_enabled[i];
-  const uint8_t               relay = spare::relay_bit(v.spare);
-  const uint8_t               input = spare::input_bit(v.spare);
-  row(s, 1, "%s %u/%u", config::wire(v.spare), static_cast<unsigned>(i + 1),
-      static_cast<unsigned>(config::kSpareCount));
-  row(s, 2, "Now %s", en ? "enabled" : "disabled");
-  row(s, 3, "C: %s", en ? "disable" : "enable");
-  if (!en) return;
-  const bool known = relay != 0 || (n.di_valid & input) != 0;
-  const bool on    = relay != 0 ? (n.spare_relays & relay) != 0 : (n.di_levels & input) != 0;
-  row(s, 5, "State %s", tri(known ? on : -1, "on", "off"));
+// The clear's own screen: what it will clear, by name.
+void confirm_clear(Block* b, const View& v) {
+  const Snapshot& n    = *v.snap;
+  const unsigned  many = n.to_clear;
+  size_t          seen = 0;
+  for (size_t i = 0; i < v.n_recs && seen < 2; ++i) {
+    const alerts::AlertRecord& r = v.recs[i];
+    if (r.log_only || r.acked) continue;
+    const char* t = alerts::info(r.id).title;
+    if (seen == 0) {
+      if (many > 1) {
+        text(b, Font::Medium, Align::Center, 19, "Clear %u alerts?", many);
+        text(b, Font::Small, Align::Center, 46, "%s", t);
+      } else {
+        text(b, Font::Medium, Align::Center, 19, "Clear this?");
+        text(b, Font::Medium, Align::Center, 46, "%s", t);
+      }
+    } else if (many > 2) {
+      text(b, Font::Small, Align::Center, 69, "and %u more", many - 1);
+    } else {
+      text(b, Font::Small, Align::Center, 69, "%s", t);
+    }
+    ++seen;
+  }
+  if (seen == 0) text(b, Font::Medium, Align::Center, 19, "Clear alerts?");
+  // In `auto` an open valve is what the mode asks for, so it reopens. In `manual` a latch ended
+  // the request.
+  const bool reopens = n.system.on && n.system.hold == Hold::None &&
+                       n.valve.mode == interlock::ValveMode::Auto;
+  text(b, Font::Small, Align::Center, 95, "%s",
+       !n.any_latch ? "Marks as seen"
+       : reopens    ? "Valve can open again"
+                    : "Valve stays shut");
 }
 
-void prompt_row(Screen* s, Page p, const View& v) {
-  constexpr size_t r = kRows - 1;
+void confirm(Screen* s, const View& v) {
+  const Snapshot& n = *v.snap;
+  s->layout         = Layout::Confirm;
+  Block* b          = add(s, 0, 0, kWidth, 112, Color::Amber, Color::Black);
+  auto   lines      = [b](const char* title, const char* change, const char* third,
+                   const char* last) {
+    text(b, Font::Medium, Align::Center, 17, "%s", title);
+    text(b, Font::Medium, Align::Center, 45, "%s", change);
+    if (third[0] != '\0') text(b, Font::Medium, Align::Center, 73, "%s", third);
+    text(b, Font::Small, Align::Center, 98, "%s", last);
+  };
+  constexpr const char* kBall = "Close ball valve first";
+  switch (v.armed) {
+    case Action::Clear: confirm_clear(b, v); break;
+    case Action::SystemOn:
+      lines("Turn WATER ON?", "OFF > ON", "", "UV first, then the valve");
+      break;
+    case Action::SystemOff:
+      lines("Turn WATER OFF?", "ON > OFF", kBall,
+            n.valve.relay ? "Then UV off, valve test" : "Then UV off");
+      break;
+    case Action::UvOn: lines("Turn UV ON?", "OFF > ON", "", "The valve doesn't move"); break;
+    case Action::UvOff:
+      lines("Turn UV OFF?", "ON > OFF", kBall,
+            n.valve.relay ? "Main valve closes too" : "Main valve is shut");
+      break;
+    case Action::ValveOpen: lines("Open VALVE?", "SHUT > OPEN", "", "Opens when UV is ready"); break;
+    case Action::ValveClose: lines("Close VALVE?", "OPEN > SHUT", "", "UV stays on"); break;
+    case Action::OffNow: lines("Turn OFF NOW?", "No wait, no test", kBall, "UV and valve together"); break;
+    case Action::None: break;
+  }
+}
+
+// The bottom row: what each button does now.
+void buttons(Screen* s, const View& v) {
+  const char* label[3] = {"Info", "", ""};
+  bool        hot      = false;
   if (v.armed != Action::None) {
-    row(s, r, "%s", prompt(v.armed));
-    s->alert[r] = true;
-    return;
+    label[0] = "Cancel";
+    label[2] = "Yes";
+  } else if (v.snap == nullptr) {
+    // A only.
+  } else if (v.page == Page::Control) {
+    label[0] = "Back";
+    label[1] = control_items(*v.snap).n > 1 ? "Next" : "";
+    label[2] = "Change";
+  } else {
+    label[0] = v.page == Page::Overview ? "Info" : "Next";
+    label[1] = "Control";
+    hot      = v.snap->to_clear > 0;
+    label[2] = hot ? "Clear" : "";
   }
-  const bool held  = v.snap != nullptr && v.snap->shutdown_held;
-  const bool latch = v.snap != nullptr && v.snap->any_latch;
-  row(s, r, "A>pg B:%s%s", held ? "on" : "off", latch                                          ? " C:clear"
-      : p == Page::Reset || p == Page::Feature || p == Page::Spare ? " C:set"
-                                                                   : "");
+  for (int i = 0; i < 3; ++i) {
+    const bool amber = i == 2 && hot;
+    Block* b = add(s, static_cast<int16_t>(i * 80), kBarY, 80, kBarH,
+                   amber ? Color::Amber : Color::Bar, amber ? Color::Black : Color::White);
+    if (label[i][0] != '\0') text(b, Font::Small, Align::Center, 11, "%s", label[i]);
+  }
 }
 
 }  // namespace
 
-const char* title(Page p) {
-  switch (p) {
-    case Page::Summary: return "summary";
-    case Page::Pump:    return "pump";
-    case Page::Alerts:  return "alerts";
-    case Page::Network: return "network";
-    case Page::Reset:   return "reset";
-    case Page::Feature: return "feature";
-    case Page::Spare:   return "spare";
-    case Page::Count:   break;
+uint32_t rgb(Color c) {
+  switch (c) {
+    case Color::White: return 0xFFFFFF;
+    case Color::Green: return 0x2FD05A;
+    case Color::Amber: return 0xFFB800;
+    case Color::Red:   return 0xE01B24;
+    case Color::Gray:  return 0x777777;
+    case Color::Dark:  return 0x2B2B2B;
+    case Color::Dim:   return 0x9A9A9A;
+    case Color::Blue:  return 0x2F7BFF;
+    case Color::Teal:  return 0x17D4C0;
+    case Color::Bar:   return 0x111111;
+    case Color::Black: break;
   }
-  return "";
+  return 0x000000;
 }
 
-void render(Page p, const View& v, Screen* out) {
-  std::memset(out, 0, sizeof *out);
-  switch (p) {
-    case Page::Pump:    pump(out, v);       break;
-    case Page::Alerts:  alert_list(out, v); break;
-    case Page::Network: network(out, v);    break;
-    case Page::Reset:   warm_reset(out, v); break;
-    case Page::Feature: feature_page(out, v); break;
-    case Page::Spare:   spare_page(out, v); break;
-    default:            summary(out, v);    break;
+bool same(const Block& a, const Block& b) {
+  if (a.x != b.x || a.y != b.y || a.w != b.w || a.h != b.h || a.bg != b.bg || a.fg != b.fg ||
+      a.icon != b.icon || a.icon_cy != b.icon_cy || a.frame != b.frame || a.n != b.n) {
+    return false;
   }
-  prompt_row(out, p, v);
+  for (uint8_t i = 0; i < a.n; ++i) {
+    const Line &p = a.line[i], &q = b.line[i];
+    if (p.font != q.font || p.align != q.align || p.cy != q.cy || std::strcmp(p.s, q.s) != 0) {
+      return false;
+    }
+  }
+  return true;
+}
+
+Color banner_color(const View& v) { return banner(v).bg; }
+
+void render(const View& v, Screen* out) {
+  *out = Screen{};
+  if (v.snap != nullptr && v.armed != Action::None) {
+    confirm(out, v);
+  } else if (v.snap != nullptr && v.page == Page::Control) {
+    control(out, v);
+  } else {
+    switch (v.page) {
+      case Page::Alerts:  alert_page(out, v);  break;
+      case Page::Sensors: sensor_page(out, v); break;
+      case Page::Device:  device_page(out, v); break;
+      default:            overview(out, v);    break;
+    }
+  }
+  buttons(out, v);
 }
 
 }  // namespace aqualink::ui

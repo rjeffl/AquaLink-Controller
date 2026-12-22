@@ -697,7 +697,7 @@ the production enclosure, so USB does that job. The ID isn't reused.
   - **The hooks for FW-28** are `interlock::Source::Panel` on the system, UV and valve commands. They set
     and release the hold, and are tested. No screen calls them yet: B still does the immediate off.
 
-#### [ ] FW-28 Panel screens
+#### [x] FW-28 Panel screens
 
 - **Depends on:** FW-27. **Gates BN-09**
 - **Covers:** FR-UI1 to FR-UI4
@@ -708,6 +708,9 @@ the production enclosure, so USB does that job. The ID isn't reused.
   [`User-guide.md`](./User-guide.md).
 - **Done when:** every screen is right on the bench, Jeff can read the overview through the smoked door, C clears
   a latched fault from any page, and the guide matches.
+- **Result (2026-12-22, [`docs/bench/FW-28.md`](./bench/FW-28.md)):** pass. `firmware/scripts/panel_preview.sh`
+  draws every screen on the host with the firmware's own code. PRD v0.29 has what building it settled.
+  The status LED is dim in room light: judge it in the closet at DP-02.
 
 ### Bench
 
@@ -1235,6 +1238,8 @@ are part of the full build and finish before BN-09.
   `volume ÷ interval`, apply the deadband, track freshness, and produce the per-interval ΔP
   mean and the qualifying-sample flag. Pull a day of real payloads from HA recorder history
   (`ha-prod`) as fixtures.
+- **Panel reminder (Jeff, 2026-12-22):** end "Open the ball valve" (FR-UI4) when the Droplet shows flow after
+  the valve opens, since that means the ball valve is open. Keep the 5 minutes as the fallback.
 - **Done when:** native tests pass on the fixtures, including FR-FL3's 4.91 → 0.00 L/min
   case and negative idle deltas.
 

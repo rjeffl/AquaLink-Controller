@@ -121,8 +121,8 @@ class AlertRegistry : public AlertSink {
 
   // Info alerts: acked; removed if no longer active. Safety alerts: RequiresPanel, no change.
   AckResult ack(AlertId id, AckSource src, Now now);
-  // Acks every listed info alert. Returns how many changed.
-  size_t ackAllInfo(AckSource src, Now now);
+  // Acks every listed info alert, or only those that notify. Returns how many changed.
+  size_t ackAllInfo(AckSource src, Now now, bool log_only_too = true);
 
   void restoreSafety(AlertId id, int64_t raised_unix_s, Now now) override;
 
@@ -140,7 +140,7 @@ class AlertRegistry : public AlertSink {
   // "OK", or the first listed record's line: "<title>: <reason>", or for a safety record
   // "<title> latched: <reason>. Clear at the panel". Returns the length written.
   size_t rollupReason(char* out, size_t cap) const;
-  // FR-UI2: a fault forces the display to the alert page.
+  // FR-UI2: a fault brings the panel back to the overview.
   bool forceAlertPage() const { return rollup() == Rollup::Fault; }
 
   // Bumps on every event that should notify: a new record, or a severity rise. Folded
@@ -151,6 +151,9 @@ class AlertRegistry : public AlertSink {
   uint32_t changeSeq() const { return change_seq_; }
 
   size_t listedCount() const;
+  // Without the log-only ones: all of them, and those a panel clear would act on (FR-UI3).
+  size_t shownCount() const;
+  size_t toClearCount() const;
   bool   listed(AlertId id) const;
   // Listed records ordered per contract §3.1: most severe first, then newest first.
   // Copies up to `max`; returns the total listed.

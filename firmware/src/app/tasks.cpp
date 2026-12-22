@@ -19,6 +19,7 @@
 #include <cstring>
 #include <ctime>
 
+#include "app/panel_canvas.h"
 #include "app/warm_boot.h"
 #include "board/board_stamplc.h"
 #include "board/debounce.h"
@@ -45,8 +46,8 @@
 #include "storage/nvs_backend_esp.h"
 #include "storage/nvs_store.h"
 #include "ui/buttons.h"
-#include "ui/confirm.h"
 #include "ui/display.h"
+#include "ui/paint.h"
 
 #ifndef AQUALINK_SIM
 #define AQUALINK_SIM 0
@@ -84,15 +85,11 @@ clock::Clock           g_clock;  // logic task only, after start()
 SemaphoreHandle_t      g_model = nullptr;
 
 // --- queues -------------------------------------------------------------------------------
-enum class PanelAction : uint8_t { Clear, Shutdown, Enable, NextReset, SetFeature, SetSpare };
-
-// SetFeature and SetSpare carry what the page showed, so a console change in between can't alter it.
+// What the ui task's confirmed press asks for. `shown_seq` goes with a clear: the alerts its screen
+// could name.
 struct PanelMsg {
-  PanelAction         action;
-  config::Feature     feature = config::Feature::Count;
-  config::FeatureMode mode    = config::FeatureMode::Off;
-  config::Spare       spare   = config::Spare::Count;
-  bool                enable  = false;
+  ui::Action action;
+  uint32_t   shown_seq;
 };
 
 struct LogLine {
@@ -105,6 +102,8 @@ QueueHandle_t q_out    = nullptr;  // controller::Drive, mailbox
 QueueHandle_t q_state  = nullptr;  // controller::Snapshot, mailbox
 QueueHandle_t q_btn    = nullptr;  // uint8_t button bits
 QueueHandle_t q_panel  = nullptr;  // PanelMsg, written by ui only
+QueueHandle_t q_refused = nullptr;  // const char*, mailbox, logic -> ui: static reason text
+QueueHandle_t q_light  = nullptr;  // uint8_t color bits, mailbox, ui -> io
 QueueHandle_t q_cmd    = nullptr;  // console::Command
 QueueHandle_t q_sim    = nullptr;  // console::Command (Kind::Sim)
 QueueHandle_t q_log    = nullptr;  // LogLine
@@ -322,6 +321,11 @@ void io_task(void*) {
     // Buttons: on expander A, so read here and passed on.
     const uint8_t pressed = board_poll_buttons();
     if (pressed != 0) xQueueSend(q_btn, &pressed, 0);
+    // The status light is on the same expander. On a change only.
+    uint8_t light = 0;
+    if (xQueueReceive(q_light, &light, 0) == pdTRUE) {
+      board_set_status_light((light & 1) != 0, (light & 2) != 0, (light & 4) != 0);
+    }
 
     ++pass;
     watchdog_feed();
@@ -703,51 +707,12 @@ void logic_task(void*) {
     xSemaphoreTake(g_model, portMAX_DELAY);
     PanelMsg pm;
     while (xQueueReceive(q_panel, &pm, 0) == pdTRUE) {
-      switch (pm.action) {
-        case PanelAction::Clear:
-          LOG_W("logic", "panel clear");
-          post_event(storage::make_event(storage::EventKind::Panel, now, "clear"));
-          g_ctl.panelClear(now);
-          break;
-        case PanelAction::Shutdown:
-          LOG_W("logic", "panel shutdown");
-          post_event(storage::make_event(storage::EventKind::Panel, now, "shutdown"));
-          g_ctl.panelShutdown(now);
-          break;
-        case PanelAction::Enable:
-          LOG_W("logic", "panel enable");
-          post_event(storage::make_event(storage::EventKind::Panel, now, "enable"));
-          g_ctl.panelEnable(now);
-          break;
-        case PanelAction::NextReset: {
-          config::UvReset    uv    = g_cfg.uvReset();
-          config::ValveReset valve = g_cfg.valveReset();
-          config::next_reset(&uv, &valve);
-          g_ctl.setUvReset(uv);
-          g_ctl.setValveReset(valve);
-          LOG_I("logic", "panel reset uv=%s valve=%s", config::wire(uv), config::wire(valve));
-          note_setting("uv_reset, valve_reset", true, now);
-          break;
-        }
-        case PanelAction::SetFeature: {
-          char what[48];
-          snprintf(what, sizeof what, "feature %s=%s", config::wire(pm.feature),
-                   config::wire(pm.mode));
-          LOG_I("logic", "panel %s", what);
-          g_ctl.setFeature(pm.feature, pm.mode, now);
-          post_event(storage::make_event(storage::EventKind::Setting, now, "%s", what));
-          break;
-        }
-        case PanelAction::SetSpare: {
-          char what[48];
-          snprintf(what, sizeof what, "spare %s=%s", config::wire(pm.spare),
-                   pm.enable ? "enabled" : "disabled");
-          LOG_I("logic", "panel %s", what);
-          g_ctl.setSpareEnabled(pm.spare, pm.enable);
-          post_event(storage::make_event(storage::EventKind::Setting, now, "%s", what));
-          break;
-        }
-      }
+      const interlock::CmdResult r = ui::perform(pm.action, pm.shown_seq, &g_ctl, now);
+      LOG_W("logic", "panel %s: %s %s", ui::name(pm.action), interlock::wire(r.result), r.reason);
+      post_event(storage::make_event(storage::EventKind::Panel, now, "%s: %s%s%s",
+                                     ui::name(pm.action), interlock::wire(r.result),
+                                     r.reason[0] ? " " : "", r.reason));
+      if (r.result == interlock::Result::Rejected) xQueueOverwrite(q_refused, &r.reason);
     }
     console::Command c;
     while (xQueueReceive(q_cmd, &c, 0) == pdTRUE) run_command(c, now);
@@ -820,6 +785,17 @@ void logic_task(void*) {
 
 // --- ui -----------------------------------------------------------------------------------
 
+// The status light's color bits for the banner's color. Gray, off on purpose, is dark.
+uint8_t light_bits(ui::Color c) {
+  constexpr uint8_t kR = 1, kG = 2;
+  switch (c) {
+    case ui::Color::Green: return kG;
+    case ui::Color::Amber: return kR | kG;
+    case ui::Color::Red:   return kR;
+    default:               return 0;
+  }
+}
+
 // FR-UI1 to FR-UI4. Works with the network down: presses go from io to here to logic, and
 // nothing on the way waits on comms.
 void ui_task(void*) {
@@ -827,13 +803,14 @@ void ui_task(void*) {
   ui::Panel            panel;
   controller::Snapshot snap{};
   bool                 have = false;
-  static comms::HealthAlerts health;  // ~1.4 KB: off the stack
+  static comms::HealthAlerts health;  // ~1.4 KB: off the stack, as are the screens
   ui::NetView          net{};
-  bool                 have_net   = false;
-  ui::Screen           screen{};
-  ui::Screen           shown{};
-  bool                 drawn_once = false;
-  TickType_t           last       = xTaskGetTickCount();
+  bool                 have_net = false;
+  static ui::Screen    screen;
+  static ui::Screen    shown;
+  bool                 first = true;
+  uint8_t              light = 0;
+  TickType_t           last  = xTaskGetTickCount();
 
   for (;;) {
     if (xQueuePeek(q_state, &snap, 0) == pdTRUE) have = true;
@@ -846,52 +823,35 @@ void ui_task(void*) {
       static constexpr ui::Button kOrder[] = {ui::Button::A, ui::Button::B, ui::Button::C};
       for (int i = 0; i < 3; ++i) {
         if (!(bits & (1u << i))) continue;
-        const ui::Action a = panel.press(kOrder[i], ms, have && snap.shutdown_held,
-                                         have && snap.any_latch);
-        PanelMsg pm{};
-        bool     send = true;
-        switch (a) {
-          case ui::Action::ClearLatches: pm.action = PanelAction::Clear;    break;
-          case ui::Action::Shutdown:     pm.action = PanelAction::Shutdown; break;
-          case ui::Action::Enable:       pm.action = PanelAction::Enable;   break;
-          case ui::Action::NextReset:    pm.action = PanelAction::NextReset; break;
-          case ui::Action::NextFeature:
-            pm.action  = PanelAction::SetFeature;
-            pm.feature = panel.feature();
-            pm.mode    = config::next_mode(snap.features[static_cast<size_t>(pm.feature)]);
-            send       = have;
-            break;
-          case ui::Action::NextSpare:
-            pm.action = PanelAction::SetSpare;
-            pm.spare  = panel.spare();
-            pm.enable = !snap.spare_enabled[static_cast<size_t>(pm.spare)];
-            send      = have;
-            break;
-          case ui::Action::None:         send = false;               break;
+        const PanelMsg pm{panel.press(kOrder[i], ms, have ? &snap : nullptr), panel.shownSeq()};
+        if (pm.action != ui::Action::None && xQueueSend(q_panel, &pm, 0) != pdTRUE) {
+          LOG_E("ui", "panel action dropped");
         }
-        if (send && xQueueSend(q_panel, &pm, 0) != pdTRUE) LOG_E("ui", "panel action dropped");
       }
     }
+    const char* why = nullptr;
+    if (xQueueReceive(q_refused, &why, 0) == pdTRUE) panel.refused(why, ms);
 
-    const ui::PanelInputs pin = have ? ui::PanelInputs{snap.rollup, snap.notify_seq, snap.buzzer}
-                                     : ui::PanelInputs{alerts::Rollup::Ok, 0, false};
-    const ui::Beep        beep = panel.poll(ms, pin);
+    const ui::Beep beep = panel.poll(ms, have ? &snap : nullptr);
     if (beep == ui::Beep::Alarm) board_beep(2000, 300);
     if (beep == ui::Beep::Chirp) board_beep(1000, 80);
 
-    const size_t   n_recs = std::min(health.count, comms::kHealthMaxAlerts);
-    const ui::View view{have ? &snap : nullptr, health.recs, n_recs, health.count,
-                        have_net ? &net : nullptr, panel.armed(), AQUALINK_SIM != 0,
-                        panel.feature(), panel.spare()};
-    ui::render(panel.page(), view, &screen);
-    for (size_t r = 0; r < ui::kRows; ++r) {
-      if (!drawn_once || std::strcmp(screen.line[r], shown.line[r]) != 0 ||
-          screen.alert[r] != shown.alert[r]) {
-        board_show_line(r, screen.line[r], screen.alert[r]);
-      }
-    }
-    shown      = screen;
-    drawn_once = true;
+    ui::View view;
+    view.snap        = have ? &snap : nullptr;
+    view.recs        = health.recs;
+    view.n_recs      = std::min(health.count, comms::kHealthMaxAlerts);
+    view.alert_count = health.count;
+    view.net         = have_net ? &net : nullptr;
+    view.page        = panel.page();
+    view.selected    = panel.selected();
+    view.armed       = panel.armed();
+    view.remind      = panel.remind();
+    view.note        = panel.note();
+    view.sim         = AQUALINK_SIM != 0;
+    ui::render(view, &screen);
+    ui::paint(screen, &shown, &first, &panel_canvas());
+    const uint8_t want = light_bits(ui::banner_color(view));
+    if (want != light && xQueueOverwrite(q_light, &want) == pdTRUE) light = want;
 
     watchdog_feed();
     vTaskDelayUntil(&last, pdMS_TO_TICKS(100));
@@ -1635,7 +1595,7 @@ void link_service(uint32_t ms) {
   }
 }
 
-// The network page's view (FR-UI1).
+// The device page's view (FR-UI1).
 void publish_net_view() {
   ui::NetView v{};
   v.configured = config::net_configured(g_link.net);
@@ -1850,6 +1810,8 @@ void start(controller::BootReason reason, int64_t rtc_unix, const char* fw,
   q_state = xQueueCreate(1, sizeof(controller::Snapshot));
   q_btn   = xQueueCreate(8, sizeof(uint8_t));
   q_panel = xQueueCreate(4, sizeof(PanelMsg));
+  q_refused = xQueueCreate(1, sizeof(const char*));
+  q_light   = xQueueCreate(1, sizeof(uint8_t));
   q_cmd   = xQueueCreate(8, sizeof(console::Command));
   q_sim   = xQueueCreate(8, sizeof(console::Command));
   q_mqtt   = xQueueCreate(8, sizeof(MqttRequest));
@@ -1919,7 +1881,7 @@ void start(controller::BootReason reason, int64_t rtc_unix, const char* fw,
 
   spawn(io_task, "io", 4096, 5, 1);
   spawn(logic_task, "logic", 6144, 4, 1);
-  spawn(ui_task, "ui", 4096, 3, 0);
+  spawn(ui_task, "ui", 6144, 3, 0);  // drawing: M5GFX takes line buffers from it
   // comms writes USB serial, so it runs on core 1 with the USB interrupt (setup() called
   // Serial.begin() there). In the core's HWCDC, write() flushes the hardware FIFO without a
   // lock; from the other core that flush can land while the interrupt is filling the FIFO,

@@ -121,19 +121,6 @@ const char* wire(ValveReset v) {
   }
 }
 
-void next_reset(UvReset* uv, ValveReset* valve) {
-  if (*uv == UvReset::Off) {
-    *uv    = UvReset::Hold;
-    *valve = ValveReset::Reopen;
-  } else if (*valve == ValveReset::Reopen) {
-    *valve = ValveReset::Hold;
-  } else if (*valve == ValveReset::Hold) {
-    *valve = ValveReset::Close;
-  } else {
-    *uv = UvReset::Off;
-  }
-}
-
 const char* wire(Feature f) {
   switch (f) {
     case Feature::Pressure:    return "pressure";
@@ -203,12 +190,6 @@ bool parse_spare(const char* name, Spare* out) {
     }
   }
   return false;
-}
-
-FeatureMode next_mode(FeatureMode m) {
-  return m == FeatureMode::Off       ? FeatureMode::Observe
-         : m == FeatureMode::Observe ? FeatureMode::On
-                                     : FeatureMode::Off;
 }
 
 SetError check(Key key, double value) {

@@ -468,6 +468,12 @@ bool Controller::benchDataReset(Now now) {
 }
 
 void Controller::panelClear(Now now) { ilk_.panelClear(now); }
+bool Controller::panelClearShown(uint32_t shown_seq, Now now) {
+  if (alerts_.notifySeq() != shown_seq) return false;
+  ilk_.panelClear(now);
+  alerts_.ackAllInfo(alerts::AckSource::Panel, now, false);
+  return true;
+}
 void Controller::panelShutdown(Now now) {
   ilk_.panelShutdown(now);
   savePanelChange();
@@ -506,6 +512,8 @@ Snapshot Controller::snapshot(Now now) const {
   s.rollup        = alerts_.rollup();
   alerts_.rollupReason(s.rollup_reason, sizeof s.rollup_reason);
   s.notify_seq    = alerts_.notifySeq();
+  s.alerts_shown  = static_cast<uint8_t>(alerts_.shownCount());
+  s.to_clear      = static_cast<uint8_t>(alerts_.toClearCount());
   s.any_latch     = ilk_.anyLatch();
   s.shutdown_held = ilk_.shutdownHeld();
   s.system        = ilk_.systemView(now);

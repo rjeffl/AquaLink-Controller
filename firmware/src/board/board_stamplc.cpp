@@ -464,6 +464,11 @@ void board_set_backlight(bool on) {
   M5StamPLC.setBacklight(on);
 }
 
+void board_set_status_light(bool r, bool g, bool b) {
+  if (!i2c_mine(__func__)) return;
+  M5StamPLC.setStatusLight(r ? 255 : 0, g ? 255 : 0, b ? 255 : 0);
+}
+
 bool board_sd_begin() {
   SpiLock lock;
   if (!g_sd_up) g_sd_up = SD.begin(kSdCs, SPI, 4000000);

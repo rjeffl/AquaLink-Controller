@@ -1,26 +1,29 @@
 // SPDX-License-Identifier: MIT
 //
-// The panel's behaviour: pages, the forced alert page, the buzzer, and the confirm guard
-// for the protected actions (FR-UI1 to FR-UI4, FR-UV6 clear path). Task FW-08.
+// The panel's behaviour: pages, the control screen, the confirm guard for the protected
+// actions, the return to the overview, and the buzzer (FR-UI1 to FR-UI4, FR-UV6 clear path).
+// Tasks FW-08 and FW-28.
 //
 // ARDUINO-FREE: builds under env:native (FR-DX4). The ui task feeds it presses and the
-// latest snapshot, sends the actions it returns to logic, and draws what display.h renders.
+// latest snapshot, sends the actions it returns to logic, and draws what ui/display renders.
 //
 // Buttons:
-//   A  next page, or cancel an armed action
-//   B  panel shutdown, or enable while a shutdown holds (FR-UI4). Press twice.
-//   C  clear latched safety faults (FR-UI3). Press twice. The only clear there is.
+//               overview, info pages      control                 confirm
+//   A           next page                 back to the overview    cancel
+//   B           open control              next item, if several   cancel
+//   C           clear, if there's         change the item         yes
+//               something to clear
 //
-//      With no latch, on the warm-reset page: the next FR-A8 setting. On a feature page: that
-//      feature's next setting (FR-C8). On a spare's page: enable or disable it (FR-A9, FR-DI4).
-//      Press twice.
-//
-// Pages (FR-UI1): summary, pump and tank, alerts, network, warm reset, then one for each
-// feature and one for each spare relay and input. "Home" is the alert page while
-// the roll-up is `fault` and the summary otherwise.
-//   - A fault that starts, or a new alert while one holds, jumps to the alert page (FR-UI2).
-//   - With no press for kIdleReturnMs the panel goes home, so a person who pages away from
-//     a fault and walks off leaves the fault on screen.
+// - **An action takes two presses:** one opens the confirm screen, which names it, and C there
+//   performs it. Anything else, or kConfirmWindowMs without a press, cancels.
+// - **An action says what to do, never "the other one".** A command from HA between the two
+//   presses can't turn an off into an on.
+// - **A new fault, or a new alert during one, brings back the overview** (FR-UI2) and drops the
+//   control or confirm screen. So does a new safety latch. C then means clear.
+// - **What a clear covers is what its screen named.** A new alert drops an open clear screen, and
+//   logic refuses a clear whose shownSeq() is out of date.
+// - **Control opens under a latch too,** if someone asks for it: UV must be possible to turn off
+//   then. Turning things on is the interlock's to refuse.
 //
 // Buzzer (FR-UI2): off unless the `buzzer` setting is on. A new alert while the roll-up is
 // `fault` sounds the alarm now and every kAlarmRepeatMs until a button is pressed or the
@@ -29,55 +32,98 @@
 
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 
-#include "config/config.h"
-#include "logic/alerts.h"
-#include "ui/confirm.h"
+#include "logic/controller.h"
 
 namespace aqualink::ui {
 
-enum class Page : uint8_t { Summary, Pump, Alerts, Network, Reset, Feature, Spare, Count };
-inline constexpr uint8_t kPageCount = static_cast<uint8_t>(Page::Count);
+enum class Button : uint8_t { A, B, C };
+
+// The first kInfoPages are the ones A steps through.
+enum class Page : uint8_t { Overview, Alerts, Sensors, Device, Control };
+inline constexpr uint8_t kInfoPages = 4;
+
+enum class Action : uint8_t {
+  None, Clear, SystemOn, SystemOff, UvOn, UvOff, ValveOpen, ValveClose,
+  OffNow,  // everything off at once, with no wait and no interlock test
+};
+const char* name(Action a);  // for the log and the event ring: "system off"
+
+// What the control screen offers (FR-UI4), in order:
+// - OffNow, first, while a UV-off counts down or is being tested.
+// - `auto`: the water system. Also the valve, if UV is on and the valve was closed on its own,
+//   because the system control could reopen it only by turning UV off first.
+// - `manual`: UV and the valve.
+enum class Item : uint8_t { OffNow, System, Uv, Valve };
+inline constexpr size_t kMaxItems = 3;
+struct Items {
+  uint8_t n = 0;
+  Item    item[kMaxItems] = {};
+};
+Items  control_items(const controller::Snapshot& s);
+Action item_action(Item i, const controller::Snapshot& s);  // what C asks for
+bool   off_countdown(const controller::Snapshot& s);
 
 enum class Beep : uint8_t { None, Chirp, Alarm };
 
-inline constexpr uint32_t kIdleReturnMs  = 60000;
-inline constexpr uint32_t kAlarmRepeatMs = 10000;
-
-// What poll() needs from the logic snapshot and config.
-struct PanelInputs {
-  alerts::Rollup rollup;
-  uint32_t       notify_seq;
-  bool           buzzer_enabled;
-};
+inline constexpr uint32_t kConfirmWindowMs = 5000;
+inline constexpr uint32_t kIdleReturnMs    = 60000;
+inline constexpr uint32_t kAlarmRepeatMs   = 10000;
+inline constexpr uint32_t kRemindMs        = 300000;  // "Open the ball valve"
+inline constexpr uint32_t kNoteMs          = 6000;
 
 class Panel {
  public:
-  // One button press. Returns the action to send to logic now, or None.
-  Action press(Button b, uint32_t now_ms, bool shutdown_held, bool any_latch);
+  // One button press. Returns the action to send to logic now, or None. `s`: nullptr before
+  // logic's first tick, when only A does anything.
+  Action press(Button b, uint32_t now_ms, const controller::Snapshot* s);
 
   // Each ui pass, after the presses. Returns the beep to start now, if any.
-  Beep poll(uint32_t now_ms, const PanelInputs& in);
+  Beep poll(uint32_t now_ms, const controller::Snapshot* s);
 
-  Page   page() const { return page_; }
-  Action armed() const { return guard_.armed(); }
-  config::Feature feature() const { return feature_; }  // what the feature page shows
-  config::Spare   spare() const { return spare_; }      // and the spare page
-  bool   alarming() const { return alarming_; }
+  // Logic refused an action. The overview says why for kNoteMs, or until a press.
+  void refused(const char* reason, uint32_t now_ms);
+
+  Page        page() const { return page_; }
+  Item        selected() const { return selected_; }
+  Action      armed() const { return armed_; }  // not None: the confirm screen is up
+  bool        remind() const { return remind_; }
+  const char* note() const { return note_; }     // nullptr for none
+  uint32_t    shownSeq() const { return seen_seq_; }  // the alerts on screen: goes with a Clear
+  bool        alarming() const { return alarming_; }
 
  private:
-  Page home() const { return fault_ ? Page::Alerts : Page::Summary; }
+  void toOverview() {
+    page_  = Page::Overview;
+    armed_ = Action::None;
+  }
+  void expire(uint32_t now_ms);
 
-  ConfirmGuard guard_;
-  Page         page_          = Page::Summary;
-  config::Feature feature_    = config::Feature::Pressure;
-  config::Spare   spare_      = config::Spare::Relay2;
-  bool         fault_         = false;
-  uint32_t     seen_seq_      = 0;
-  uint32_t     last_press_ms_ = 0;
-  bool         alarming_      = false;
-  uint32_t     last_alarm_ms_ = 0;
+  Page        page_          = Page::Overview;
+  Item        selected_      = Item::System;
+  Action      armed_         = Action::None;
+  uint32_t    armed_at_      = 0;
+  bool        fault_         = false;
+  bool        latch_         = false;
+  uint32_t    seen_seq_      = 0;
+  uint32_t    last_press_ms_ = 0;
+  bool        alarming_      = false;
+  uint32_t    last_alarm_ms_ = 0;
+  bool        off_seen_      = false;  // UV or the system was turned off, and hasn't reopened since
+  bool        remind_        = false;
+  uint32_t    remind_since_  = 0;
+  const char* note_          = nullptr;
+  uint32_t    note_at_       = 0;
 };
+
+// What logic does with a confirmed press: the only caller of the controller's clear and of its
+// Source::Panel commands. `shown_seq` is Panel::shownSeq() from the press.
+interlock::CmdResult perform(Action a, uint32_t shown_seq, controller::Controller* ctl,
+                             clock::Now now);
+
+// Plain words for a refusal's reason code (contract §4.7). Static storage.
+const char* refusal_text(const char* reason);
 
 }  // namespace aqualink::ui

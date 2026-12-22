@@ -92,9 +92,7 @@ enum class UvReset : uint8_t { Off, Hold };                // default Hold
 enum class ValveReset : uint8_t { Close, Reopen, Hold };   // default Reopen
 const char* wire(UvReset v);     // "off" | "hold"
 const char* wire(ValveReset v);  // "close" | "reopen" | "hold"
-// The panel steps through the combinations that differ: hold/reopen (option B), hold/hold
-// (C), hold/close, off/close (A). With UV off the valve setting makes no difference.
-void next_reset(UvReset* uv, ValveReset* valve);
+// With UV off the valve setting makes no difference.
 
 // Feature activation (FR-C8; contract §4.0a). Operating settings. logic/features has what each setting allows. Values are stored: append, never reorder.
 enum class Feature : uint8_t { Pressure, Pump, Mains, Droplet, Temperature, Count };
@@ -104,7 +102,6 @@ const char* wire(Feature f);      // "pressure" | "pump" | "mains" | "droplet" |
 const char* wire(FeatureMode m);  // "off" | "observe" | "on"
 bool parse_feature(const char* name, Feature* out);
 bool parse_feature_mode(const char* name, FeatureMode* out);
-FeatureMode next_mode(FeatureMode m);  // the panel's step: off, observe, on, off
 
 // Spare relays K2-K4 and spare inputs DI 6-8 (FR-A9, FR-DI4; contract §3.12). Each has an
 // enable, an operating setting, default off. K1 and the AC relay have no value here.

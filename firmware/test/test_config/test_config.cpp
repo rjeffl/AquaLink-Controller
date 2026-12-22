@@ -140,7 +140,7 @@ void test_revision_tracks_persisted_changes_only() {
   TEST_ASSERT_EQUAL_STRING("auto", wire(c.controlMode()));
 }
 
-// FR-A8: the defaults are option B, and the panel's steps reach every choice that differs.
+// FR-A8: the defaults are option B.
 void test_reset_settings() {
   Config c;
   TEST_ASSERT_TRUE(c.uvReset() == UvReset::Hold);
@@ -150,14 +150,6 @@ void test_reset_settings() {
   TEST_ASSERT_EQUAL_UINT32(rev, c.revision());
   c.setValveReset(ValveReset::Hold);
   TEST_ASSERT_EQUAL_UINT32(rev + 1, c.revision());
-
-  UvReset    uv    = UvReset::Hold;
-  ValveReset valve = ValveReset::Reopen;
-  const char* const  want[] = {"hold hold", "hold close", "off close", "hold reopen"};
-  for (const char* w : want) {
-    next_reset(&uv, &valve);
-    TEST_ASSERT_EQUAL_STRING(w, (std::string(wire(uv)) + " " + wire(valve)).c_str());
-  }
 }
 
 void test_device_id_validation() {
