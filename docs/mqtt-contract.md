@@ -7,7 +7,7 @@ FW-07 and later comms tasks, HA-01 and later HA tasks
 **Status:** Accepted, revision 14 (2026-12-22). Later changes are numbered revisions with a
 note here.
 
-> **Revision 14.** From PRD v0.27 (FW-27). All are in firmware; the bench run is still to do.
+> **Revision 14.** From PRD v0.27 (FW-27). All are in firmware, and passed on the bench on 2026-12-22.
 > - **Water-system control** (FR-A10): `cmd/system` (§4.2b) and `state/system` (§3.13), with a switch.
 > - **Panel hold:** what's turned off at the panel is `rejected` with `panel_hold` when HA or the console
 >   turns it on. It was `deferred` with `panel_shutdown`.
