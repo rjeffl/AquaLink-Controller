@@ -268,7 +268,7 @@ void overview(Screen* s, const View& v) {
 
 void list_title(Screen* s, const View& v, const char* what) {
   s->layout = Layout::List;
-  Block* b  = add(s, 0, 0, kWidth, 20, Color::Black, Color::Dim);
+  Block* b  = add(s, 0, 0, kWidth, 20, Color::Black, Color::White);
   text(b, Font::Small, Align::Center, 10, "%s%s", what, v.sim ? " (SIM)" : "");
 }
 
@@ -282,7 +282,24 @@ Block* row(Screen* s, uint8_t i, Color bg, Color fg, const char* left, const cha
   return b;
 }
 
-// The worst first. It gets its reason too. Alarms are white on red and warnings amber; what's
+constexpr size_t  kReasonChars = 25;  // what fits across in Font::Plain
+constexpr uint8_t kReasonRows  = 3;
+
+// Copies one row's worth of words from `s` and returns the rest.
+const char* wrap(const char* s, char (&out)[kLineCap]) {
+  size_t n = std::strlen(s);
+  if (n > kReasonChars) {
+    n = kReasonChars;
+    while (n > 0 && s[n] != ' ') --n;
+    if (n == 0) n = kReasonChars;  // one long word
+  }
+  std::snprintf(out, sizeof out, "%.*s", static_cast<int>(n), s);
+  s += n;
+  while (*s == ' ') ++s;
+  return s;
+}
+
+// The worst first. It gets its reason too, on up to three rows. Alarms are white on red and warnings amber; what's
 // been acknowledged, or is only logged, is gray.
 void alert_page(Screen* s, const View& v) {
   list_title(s, v, "ALERTS");
@@ -309,7 +326,12 @@ void alert_page(Screen* s, const View& v) {
                        : "");
     ++shown;
     if (i == 0 && a.reason[0] != '\0') {
-      row(s, r++, Color::Black, Color::White, a.reason, "", Font::Plain);
+      char        part[kLineCap];
+      const char* rest = a.reason;
+      for (uint8_t l = 0; l < kReasonRows && *rest != '\0'; ++l) {
+        rest = wrap(rest, part);
+        row(s, r++, Color::Black, Color::White, part, "", Font::Plain);
+      }
     }
   }
   if (shown < v.alert_count) {
@@ -414,7 +436,7 @@ void control(Screen* s, const View& v) {
   s->layout             = items.n == 1   ? Layout::Control1
                           : items.n == 2 ? Layout::Control2
                                          : Layout::Control3;
-  Block* t = add(s, 0, 0, kWidth, 22, Color::Black, Color::Dim);
+  Block* t = add(s, 0, 0, kWidth, 22, Color::Black, Color::White);
   text(t, Font::Small, Align::Center, 12, "CONTROL (%s)", config::wire(n.control_mode));
   constexpr int16_t kGap = 6;
   const int16_t     w    = static_cast<int16_t>((kWidth - 8 - kGap * (items.n - 1)) / items.n);

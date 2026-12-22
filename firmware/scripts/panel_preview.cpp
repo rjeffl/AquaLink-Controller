@@ -303,6 +303,13 @@ int main(int argc, char** argv) {
   // Info pages, and the widest banners.
   vm.page = Page::Alerts;
   shoot(vm);
+  const alerts::AlertRecord long_one[] = {
+      rec(AlertId::ValveCloseUnconfirmed, Severity::Warning,
+          "May be part open: 47 s of power. Backup: manual gate valve")};
+  View vw   = vl;
+  vw.recs   = long_one;
+  vw.page   = Page::Alerts;
+  shoot(vw);
   View vs = of(on);
   vs.page = Page::Sensors;
   shoot(vs);

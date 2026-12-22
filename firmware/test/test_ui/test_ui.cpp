@@ -736,8 +736,12 @@ void test_alert_page() {
   Screen sc                = shot(v);
   SHOWS(sc, "UV fault");
   TEST_ASSERT_EQUAL(Color::Red, sc.block[1].bg);
-  SHOWS(sc, "Not ready 300 s after warm-up b");
+  SHOWS(sc, "Not ready 300 s after");
+  SHOWS(sc, "warm-up began, long text");
   SHOWS(sc, "seen");
+  SHOWS(sc, "and 2 more");
+  std::snprintf(recs[0].reason, sizeof recs[0].reason, "Not ready 300 s");
+  sc = shot(v);
   SHOWS(sc, "Pump short cycle");  // exactly as many as fit
   v.n_recs = v.alert_count = 5;
   sc                       = shot(v);
@@ -843,6 +847,23 @@ void test_paint_clears_rows_that_went_away() {
   v.n_recs = v.alert_count = 1;
   ui::paint(shot(v), &shown, &first, &c);
   TEST_ASSERT_EQUAL(2, c.clears);
+}
+
+void test_a_long_reason_wraps() {
+  const Snapshot            s      = with_warning(water_on(), 1);
+  const alerts::AlertRecord recs[] = {
+      rec(AlertId::ValveCloseUnconfirmed, Severity::Warning,
+          "May be part open: 47 s of power. Backup: manual gate valve"),
+      rec(AlertId::LampAge, Severity::Warning, "")};
+  View v = of(s);
+  v.page = Page::Alerts;
+  v.recs = recs;
+  v.n_recs = v.alert_count = 2;
+  const Screen sc          = shot(v);
+  TEST_ASSERT_EQUAL_STRING("May be part open: 47 s of", sc.block[2].line[0].s);
+  TEST_ASSERT_EQUAL_STRING("power. Backup: manual", sc.block[3].line[0].s);
+  TEST_ASSERT_EQUAL_STRING("gate valve", sc.block[4].line[0].s);
+  TEST_ASSERT_EQUAL_STRING(alerts::info(AlertId::LampAge).title, sc.block[5].line[0].s);
 }
 
 // --- on the whole model ---------------------------------------------------------------------
@@ -1096,6 +1117,7 @@ int main(int, char**) {
   RUN_TEST(test_confirm_screens);
   RUN_TEST(test_clear_screen_names_what_it_clears);
   RUN_TEST(test_alert_page);
+  RUN_TEST(test_a_long_reason_wraps);
   RUN_TEST(test_sensor_and_device_pages);
   RUN_TEST(test_simulation_is_marked);
   RUN_TEST(test_paint_draws_only_what_changed);
