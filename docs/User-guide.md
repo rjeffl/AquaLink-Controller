@@ -68,7 +68,7 @@ The white frame marks the item that **Change** acts on.
 
 ### Buzzer
 
-It's off by default (`buzzer`). When on, a fault beeps every 10 seconds until you press any button, and
+It's on (the `buzzer` setting; the firmware's default is off). A fault beeps every 10 seconds until you press any button, and
 a new warning chirps once.
 
 ### Info pages

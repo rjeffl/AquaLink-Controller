@@ -11,7 +11,8 @@ session starts from what's actually on the bench.
 **As of 2026-12-22, after FW-28:**
 
 - **Image (2026-12-22):** `env:stamplc` from `fw-28-panel-screens` (`27b9cd2`), running from
-  `ota_0`. `ota_1` has `05ca9f3`, the same firmware with gray page titles. `pressure` is at `observe`; every other feature is `off`.
+  `ota_0`. `ota_1` has `05ca9f3`, the same firmware with gray page titles. `pressure` is at `observe`; every other feature is `off`. `buzzer` is on, and
+  stays on for the install (Jeff, 2026-12-22).
   Reset options: hold UV, and **close** the valve (changed at the panel, 2026-12-20; the default is
   reopen). Spare `relay4` is enabled. P1 and P2 hold the spare MIPAN's calibration, against an
   unverified gauge. USB is unplugged; WiFi at 192.168.2.162, TCP console on port 2323 (password set

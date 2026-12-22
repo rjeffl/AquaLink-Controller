@@ -1578,7 +1578,7 @@ nothing depends on color alone. The status light, a small LED by the reset switc
 Button A steps through three more pages: alerts, sensors, and device. The panel has no settings pages.
 
 **FR-UI2.** A new fault, or a new alert during one, brings back the overview, which names it. So does 60 s
-without a press. Buzzer configurable, default off. A press silences it until the next alert.
+without a press. Buzzer configurable, default off; on for this unit (Jeff, 2026-12-22). A press silences it until the next alert.
 
 **FR-UI3. Physical fault clear.** Button C clears latched safety faults and acknowledges other
 alerts. It's offered only when there's something to clear, names it, and needs a second press. It's
