@@ -29,12 +29,12 @@ namespace {
 
 Inbound v(const char* topic, const char* payload) {
   static ConfigSet set;
-  return validate(topic, reinterpret_cast<const uint8_t*>(payload), std::strlen(payload), &set);
+  return validate(topic, reinterpret_cast<const uint8_t*>(payload), std::strlen(payload), false, &set);
 }
 
 Inbound cfg(const std::string& values, ConfigSet* set) {
   const std::string p = "{\"schema\":1,\"values\":{" + values + "}}";
-  return validate("cmd/config", reinterpret_cast<const uint8_t*>(p.data()), p.size(), set);
+  return validate("cmd/config", reinterpret_cast<const uint8_t*>(p.data()), p.size(), false, set);
 }
 
 using Modes = config::FeatureMode[config::kFeatureCount];
@@ -436,9 +436,15 @@ void test_discovery() {
   TEST_ASSERT_EQUAL_STRING("aqualink_aqualink", doc["dev"]["ids"][0]);
   TEST_ASSERT_EQUAL_STRING("aqualink/aqualink/status", doc["avty_t"]);
   JsonObjectConst cmps = doc["cmps"];
-  TEST_ASSERT_EQUAL(52 + 43, cmps.size());  // contract §6.2: fixed rows, config numbers
+  TEST_ASSERT_EQUAL(71 + 44, cmps.size());  // contract §6.2: fixed rows, config numbers
 
   const char* keys[] = {"health", "health_reason", "alert_count", "control_mode", "uv_enable",
+                        "system", "system_phase", "interlock_test", "interlock_fault",
+                        "uv_off_reason", "set_control_mode", "set_uv_reset", "set_valve_reset",
+                        "set_feature_pressure", "set_feature_pump", "set_feature_mains",
+                        "set_feature_droplet", "set_feature_temperature", "set_spare_relay2",
+                        "set_spare_relay3", "set_spare_relay4", "set_spare_input6",
+                        "set_spare_input7", "set_spare_input8", "cfg_interlock_test_s",
                         "uv_power", "uv_state", "uv_ready", "uv_fault", "uv_sense_fault",
                         "lamp_hours", "lamp_days", "lamp_replaced_at", "lamp_starts",
                         "lamp_replaced", "valve_enable", "valve_mode", "valve_open",
@@ -458,8 +464,8 @@ void test_discovery() {
                                      c["uniq_id"].as<const char*>(), k);
   }
   // FR-M3: every latched-fault entity is read-only.
-  // So is every local setting (FR-C8).
-  for (const char* k : {"uv_fault", "uv_sense_fault", "valve_circuit_fault",
+  // So is each sensor that reports a setting.
+  for (const char* k : {"interlock_fault", "interlock_test", "system_phase", "uv_off_reason", "uv_fault", "uv_sense_fault", "valve_circuit_fault",
                         "valve_branch_fault", "health", "control_mode", "feature_pressure",
                         "feature_pump", "feature_mains", "feature_droplet",
                         "feature_temperature", "input6", "input7", "input8", "p1", "p2", "dp",
@@ -476,15 +482,21 @@ void test_discovery() {
     if (!c["pl_on"].isNull()) payloads.push_back(c["pl_on"].as<std::string>());
     if (!c["pl_off"].isNull()) payloads.push_back(c["pl_off"].as<std::string>());
     if (!c["pl_prs"].isNull()) payloads.push_back(c["pl_prs"].as<std::string>());
-    if (!c["cmd_tpl"].isNull()) {  // a config number, at both ends of its range
+    std::vector<std::string> values;  // a select's options, a number's two ends
+    for (JsonVariantConst o : c["ops"].as<JsonArrayConst>()) values.push_back(o.as<std::string>());
+    for (const char* end : {"min", "max"}) {
+      if (!c[end].isNull()) values.push_back(c[end].as<std::string>());
+    }
+    for (const auto& value : values) {
+      if (c["cmd_tpl"].isNull()) {
+        payloads.push_back(value);
+        continue;
+      }
       const std::string tpl = c["cmd_tpl"].as<std::string>();
       const size_t      at  = tpl.find("{{ value }}");
       TEST_ASSERT_TRUE(at != std::string::npos);
-      for (const char* end : {"min", "max"}) {
-        payloads.push_back(std::string(tpl).replace(at, 11, c[end].as<std::string>()));
-      }
+      payloads.push_back(std::string(tpl).replace(at, 11, value));
     }
-    for (JsonVariantConst o : c["ops"].as<JsonArrayConst>()) payloads.push_back(o.as<std::string>());
     TEST_ASSERT_FALSE_MESSAGE(payloads.empty(), kv.key().c_str());
     for (const auto& p : payloads) {
       TEST_ASSERT_NOT_EQUAL_MESSAGE(Action::None, v(rel.c_str(), p.c_str()).action, p.c_str());
@@ -669,6 +681,102 @@ void test_spare_relay_commands() {
   }
 }
 
+// §4.2b, §4.6a: `cmd/system` and `cmd/setting`.
+void test_system_and_setting_commands() {
+  using config::Setting;
+  TEST_ASSERT_EQUAL(Action::System, v("cmd/system", "on").action);
+  TEST_ASSERT_EQUAL(static_cast<int>(interlock::SystemCmd::On), v("cmd/system", "on").arg);
+  TEST_ASSERT_EQUAL(static_cast<int>(interlock::SystemCmd::Off), v("cmd/system", "off").arg);
+  for (const char* p : {"", "ON", "auto", "on ", "off_now", "enable", "clear", "{}"}) {
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("malformed", v("cmd/system", p).code, p);
+  }
+  auto set = [](const char* name, const char* value) {
+    return v("cmd/setting", (std::string("{\"setting\":\"") + name + "\",\"value\":\"" + value +
+                             "\"}").c_str());
+  };
+  struct { const char* n; const char* val; Setting s; int value; } const ok[] = {
+      {"control_mode", "manual", Setting::ControlMode, static_cast<int>(config::ControlMode::Manual)},
+      {"control_mode", "auto", Setting::ControlMode, static_cast<int>(config::ControlMode::Auto)},
+      {"uv_reset", "off", Setting::UvReset, static_cast<int>(config::UvReset::Off)},
+      {"uv_reset", "hold", Setting::UvReset, static_cast<int>(config::UvReset::Hold)},
+      {"valve_reset", "close", Setting::ValveReset, static_cast<int>(config::ValveReset::Close)},
+      {"valve_reset", "reopen", Setting::ValveReset, static_cast<int>(config::ValveReset::Reopen)},
+      {"valve_reset", "hold", Setting::ValveReset, static_cast<int>(config::ValveReset::Hold)},
+      {"feature.pump", "observe", Setting::Feature, static_cast<int>(config::FeatureMode::Observe)},
+      {"spare.input7", "enable", Setting::Spare, 1},
+      {"spare.input7", "disable", Setting::Spare, 0},
+      {"alert.lamp_age", "log_only", Setting::Alert, static_cast<int>(config::AlertNotify::LogOnly)},
+      {"alert.lamp_age", "default", Setting::Alert, static_cast<int>(config::AlertNotify::Default)},
+      {"alert.uv_fault", "log_only", Setting::Alert, static_cast<int>(config::AlertNotify::LogOnly)}};
+  for (const auto& o : ok) {
+    const auto r = set(o.n, o.val);
+    TEST_ASSERT_EQUAL_MESSAGE(Action::Setting, r.action, o.n);
+    TEST_ASSERT_TRUE_MESSAGE(r.setting.setting == o.s, o.n);
+    TEST_ASSERT_EQUAL_MESSAGE(o.value, r.setting.value, o.n);
+  }
+  TEST_ASSERT_TRUE(set("feature.pump", "on").setting.feature == config::Feature::Pump);
+  TEST_ASSERT_TRUE(set("spare.input7", "enable").setting.spare == config::Spare::Input7);
+  TEST_ASSERT_TRUE(set("alert.lamp_age", "notify").setting.alert == alerts::AlertId::LampAge);
+  for (auto [n, val] : {std::pair<const char*, const char*>{"control_mode", "off"},
+                        {"control_mode", "MANUAL"}, {"uv_reset", "reopen"}, {"valve_reset", "off"},
+                        {"feature.valve", "on"}, {"feature.", "on"}, {"feature.pump", "enable"},
+                        {"spare.relay1", "enable"}, {"spare.relay2", "on"}, {"alert.nope", "notify"},
+                        {"panel_hold", "off"}, {"latch", "clear"}, {"device_id", "x"},
+                        {"valve_dwell_s", "10"}, {"", ""}}) {
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("unknown_value", set(n, val).code, n);
+  }
+  for (const char* p : {"", "auto", "[]", "{}", "{\"setting\":\"uv_reset\"}",
+                        "{\"setting\":\"spare.relay2\",\"value\":true}",
+                        "{\"setting\":3,\"value\":\"on\"}"}) {
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("malformed", v("cmd/setting", p).code, p);
+  }
+}
+
+// §4.7: before every other check, a retained one is refused. The other topics don't mind.
+void test_retained_system_and_setting_are_refused() {
+  static ConfigSet set;
+  auto r = [&](const char* t, const std::string& p) {
+    return validate(t, reinterpret_cast<const uint8_t*>(p.data()), p.size(), true, &set);
+  };
+  const std::string setting = "{\"setting\":\"control_mode\",\"value\":\"auto\"}";
+  for (const std::string& p : {std::string("on"), std::string("off"), std::string(""), setting,
+                               std::string(2000, 'x')}) {
+    for (const char* t : {"cmd/system", "cmd/setting"}) {
+      TEST_ASSERT_EQUAL(Action::None, r(t, p).action);
+      TEST_ASSERT_EQUAL_STRING("retained", r(t, p).code);
+    }
+  }
+  TEST_ASSERT_EQUAL(Action::Away, r("cmd/away", "{\"state\":\"away\"}").action);
+}
+
+void test_system_payload() {
+  auto s = base_snapshot();
+  char b[kStateMaxBytes], c[kStateMaxBytes];
+  s.system.phase   = interlock::Phase::Off;
+  s.system.phase_s = -1;
+  build_system(s, b, sizeof b, false);
+  TEST_ASSERT_NOT_NULL(std::strstr(
+      b, "\"on\":false,\"phase\":\"off\",\"phase_s\":null,\"panel_hold\":null,\"planned\":false,"
+         "\"interlock_test\":null}"));
+  s.system = {true, interlock::Phase::Testing, 7, interlock::Hold::Valve, true,
+              {interlock::TestResult::Passed, 1765000000, 1449}, false};
+  build_system(s, b, sizeof b, false);
+  TEST_ASSERT_NOT_NULL(std::strstr(
+      b, "\"on\":true,\"phase\":\"testing\",\"phase_s\":7,\"panel_hold\":\"valve\",\"planned\":true,"
+         "\"interlock_test\":{\"result\":\"passed\",\"ts\":\"2025-12-06T05:46:40Z\",\"drop_s\":1.4}}"));
+  // A countdown alone doesn't publish; the phase does.
+  build_system(s, b, sizeof b, true);
+  s.system.phase_s = 3;
+  build_system(s, c, sizeof c, true);
+  TEST_ASSERT_EQUAL_STRING(b, c);
+  s.system.phase = interlock::Phase::Off;
+  build_system(s, c, sizeof c, true);
+  TEST_ASSERT_NOT_EQUAL(0, std::strcmp(b, c));
+  s.system.test = {interlock::TestResult::Failed, 0, 0};
+  build_system(s, b, sizeof b, false);
+  TEST_ASSERT_NOT_NULL(std::strstr(b, "{\"result\":\"failed\",\"ts\":null,\"drop_s\":null}"));
+}
+
 void test_discovery_worst_case_fits() {
   static char buf[kDiscoveryMaxBytes];
   Modes       modes;
@@ -772,6 +880,9 @@ int main(int, char**) {
   RUN_TEST(test_event_payload);
   RUN_TEST(test_discovery);
   RUN_TEST(test_discovery_follows_the_features);
+  RUN_TEST(test_system_and_setting_commands);
+  RUN_TEST(test_retained_system_and_setting_are_refused);
+  RUN_TEST(test_system_payload);
   RUN_TEST(test_discovery_worst_case_fits);
   RUN_TEST(test_discovery_follows_the_spares);
   RUN_TEST(test_spare_payload);

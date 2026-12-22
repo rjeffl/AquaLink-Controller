@@ -227,7 +227,9 @@ void io_task(void*) {
 
   debounce::Debouncer di;
   sim::Plant          plant;
-  controller::Drive   want;  // q_out has start()'s before the first pass
+  controller::Drive   asked;  // q_out has start()'s before the first pass
+  interlock::HoldGuard guard;
+  bool                guard_logged = false;
   controller::Drive   written;
   uint32_t            pass         = 0;
   uint32_t            write_errors = 0;
@@ -235,7 +237,12 @@ void io_task(void*) {
   TickType_t          last         = xTaskGetTickCount();
 
   for (;;) {
-    xQueuePeek(q_out, &want, 0);
+    xQueuePeek(q_out, &asked, 0);
+    // FR-UV9: however long logic takes, Relay 1 stays on past UV for 10 s at most.
+    controller::Drive want = asked;
+    want.safety            = guard.limit(asked.safety, millis());
+    if (guard.tripped() && !guard_logged) LOG_E("io", "valve relay cut: UV off at the test limit");
+    guard_logged = guard.tripped();
 
     // Inputs.
     uint8_t raw = 0;
@@ -251,6 +258,7 @@ void io_task(void*) {
           case console::SimKnob::Nc:    plant.nc_open = !v;      break;
           case console::SimKnob::Pump:  plant.pump = v;          break;
           case console::SimKnob::Mains: plant.mains = v;         break;
+          case console::SimKnob::Contact: plant.contact_stuck = !v; break;
         }
       }
       raw = plant.inputs(want.safety, millis() / 1000);
@@ -289,6 +297,8 @@ void io_task(void*) {
               static_cast<unsigned>(write_errors));
       }
     }
+    // What the relays have, not what's asked: a close that can't be written leaves it running.
+    warm_boot::test_backstop(written.safety.valve_relay && !written.safety.uv_power);
 
     // Modbus: never waits; see comms/modbus.h.
     uint32_t from_baud = 0;
@@ -348,6 +358,10 @@ const char* name(interlock::ValveCmd c) {
                                                : "valve auto";
 }
 
+const char* name(interlock::SystemCmd c) {
+  return c == interlock::SystemCmd::On ? "system on" : "system off";
+}
+
 // FR-A8: the settings the next warm reset will use.
 void reply_reset() {
   char msg[80];
@@ -393,6 +407,14 @@ void run_command(const console::Command& c, clock::Now now) {
   char msg[160];
   bool ok = false;
   switch (c.kind) {
+    case console::Kind::System: {
+      const auto r = g_ctl.systemCommand(static_cast<interlock::SystemCmd>(c.arg), now);
+      snprintf(msg, sizeof msg, "system %s %s", interlock::wire(r.result), r.reason);
+      note_command("console", name(static_cast<interlock::SystemCmd>(c.arg)),
+                   interlock::wire(r.result), r.reason, now);
+      reply(msg);
+      break;
+    }
     case console::Kind::Uv: {
       const auto r = g_ctl.uvCommand(static_cast<interlock::UvCmd>(c.arg), now);
       snprintf(msg, sizeof msg, "uv %s %s", interlock::wire(r.result), r.reason);
@@ -549,12 +571,14 @@ void run_command(const console::Command& c, clock::Now now) {
       }
       break;
     case console::Kind::Reboot: {
-      // The logic task restarts once the valve's minimum open time has passed (FR-V10).
+      // The logic task restarts once the valve's minimum open time has passed (FR-V10), or the
+      // interlock test has ended.
       const uint32_t wait = g_ctl.requestRestart(now);
       if (wait == 0) {
         reply("rebooting");
       } else {
-        snprintf(msg, sizeof msg, "reboot deferred valve_min_open: in %u s",
+        snprintf(msg, sizeof msg, "reboot deferred %s: in %u s",
+                 g_ctl.interlock().testing() ? "interlock_test" : "valve_min_open",
                  static_cast<unsigned>(wait));
         reply(msg);
       }
@@ -586,6 +610,18 @@ void run_mqtt(const MqttRequest& rq, const comms::ConfigSet* set, clock::Now now
   const char* result = "accepted";
   const char* reason = "";
   switch (rq.in.action) {
+    case comms::Action::System: {
+      const auto cr = g_ctl.systemCommand(static_cast<interlock::SystemCmd>(rq.in.arg), now);
+      result        = interlock::wire(cr.result);
+      reason        = cr.reason;
+      break;
+    }
+    case comms::Action::Setting: {
+      const auto cr = g_ctl.settingCommand(rq.in.setting, now);
+      result        = interlock::wire(cr.result);
+      reason        = cr.reason;
+      break;
+    }
     case comms::Action::Uv: {
       const auto cr = g_ctl.uvCommand(static_cast<interlock::UvCmd>(rq.in.arg), now);
       result        = interlock::wire(cr.result);
@@ -735,7 +771,7 @@ void logic_task(void*) {
     g_ctl.pressureTick(millis(), now);
     const controller::Snapshot snap = g_ctl.snapshot(now);
     const bool     restart   = g_ctl.restartDue(now);
-    const uint32_t open_hold = g_ctl.interlock().openHoldLeft(now);
+    const uint32_t open_hold = g_ctl.interlock().restartHoldLeft(now);
     g_journal.observe(snap);
     static comms::HealthAlerts health;
     health.count = g_alerts.snapshot(health.recs, comms::kHealthMaxAlerts);
@@ -778,7 +814,7 @@ void logic_task(void*) {
       LOG_W("logic", "comms stalled for %u s", static_cast<unsigned>((ms - g_comms_beat) / 1000));
     }
     watchdog_feed();
-    vTaskDelayUntil(&last, pdMS_TO_TICKS(500));
+    vTaskDelayUntil(&last, pdMS_TO_TICKS(interlock::kTickMs));
   }
 }
 
@@ -872,6 +908,15 @@ void print_status() {
   }
   char m[log::kMaxLine - 4];
   snprintf(m, sizeof m, "health=%s %s", alerts::wire(s.rollup), s.rollup_reason);
+  reply(m);
+  const interlock::TestRecord& it = s.system.test;
+  snprintf(m, sizeof m, "system on=%d phase=%s phase_s=%ld panel_hold=%s planned=%d test=%s drop_ms=%u latch=%d",
+           s.system.on, interlock::wire(s.system.phase), static_cast<long>(s.system.phase_s),
+           s.system.hold == interlock::Hold::None ? "none" : interlock::wire(s.system.hold),
+           s.system.planned,
+           it.result == interlock::TestResult::None ? "none" : interlock::wire(it.result),
+           static_cast<unsigned>(it.drop_ms),
+           s.system.interlock_latched);
   reply(m);
   snprintf(m, sizeof m, "uv mode=%s state=%s power=%d ready=%d pending_s=%ld latch=%d/%d",
            interlock::wire(s.uv.mode), interlock::wire(s.uv.state), s.uv.power, s.uv.ready,
@@ -1039,7 +1084,8 @@ void handle_line(const char* line, bool net) {
       reply("unknown command; try help");
       return;
     case console::Kind::Help:
-      reply("status | reboot | quit | uv on|off|auto | valve open|closed|auto");
+      reply("status | reboot | quit | system on|off");
+      reply("uv on|off|auto | valve open|closed|auto");
       reply("lamp replaced | ack <id> | ack all | control manual|auto confirm");
       reply("reset show | reset uv off|hold confirm | reset valve close|reopen|hold confirm");
       reply("feature show | feature <name> off|observe|on confirm");
@@ -1059,7 +1105,7 @@ void handle_line(const char* line, bool net) {
       reply("events show [<n>|all] | log show [<n>|all] | storage status");
       if (AQUALINK_SIM) {
         reply("sim lamp good|bad | sim fuse ok|blown | sim wire ok|cut | sim nc ok|open");
-        reply("sim pump on|off | sim mains on|off");
+        reply("sim pump on|off | sim mains on|off | sim contact ok|stuck");
       }
       reply("Latched faults clear only at the panel: C, then C again within 5 s");
       return;
@@ -1198,7 +1244,7 @@ struct Link {
   bool                 config_due    = false;  // state/config (§3.8)
   uint32_t             next_config_ms = 0;
   comms::AwayTracker   away;
-  comms::TopicGate     gate_uv, gate_valve, gate_pump, gate_spare, gate_anomaly, gate_health;
+  comms::TopicGate     gate_system, gate_uv, gate_valve, gate_pump, gate_spare, gate_anomaly, gate_health;
   pressure::PublishGate gate_pressure;
   // Reassembly of a message the client hands over in pieces.
   uint8_t              in_buf[comms::kConfigMaxBytes];
@@ -1227,7 +1273,7 @@ void publish_event(const char* rel, const uint8_t* p, size_t len, const char* re
   if (n > 0) g_link.mqtt.publish(t, 1, false, reinterpret_cast<const uint8_t*>(buf), n);
 }
 
-void handle_message(const char* full_topic, const uint8_t* p, size_t len) {
+void handle_message(const char* full_topic, const uint8_t* p, size_t len, bool retained) {
   const size_t base_len = std::strlen(g_link.base);
   if (std::strcmp(full_topic, "homeassistant/status") == 0) {
     const bool online = len == 6 && std::memcmp(p, "online", 6) == 0;
@@ -1243,7 +1289,7 @@ void handle_message(const char* full_topic, const uint8_t* p, size_t len) {
   if (std::strncmp(rel, "cmd/", 4) != 0) return;
 
   static ConfigRequest cr;  // ~700 bytes: off the stack
-  const comms::Inbound in = comms::validate(rel, p, len, &cr.set);
+  const comms::Inbound in = comms::validate(rel, p, len, retained, &cr.set);
   if (in.action == comms::Action::None) {
     char why[64];
     snprintf(why, sizeof why, "%s%s%s", in.code, in.key[0] ? ": " : "", in.key);
@@ -1272,10 +1318,10 @@ void handle_message(const char* full_topic, const uint8_t* p, size_t len) {
   if (!sent) publish_event(rel, p, len, "rejected", "busy");
 }
 
-void on_message(const espMqttClientTypes::MessageProperties&, const char* t, const uint8_t* p,
+void on_message(const espMqttClientTypes::MessageProperties& props, const char* t, const uint8_t* p,
                 size_t len, size_t index, size_t total) {
   if (total == len && index == 0) {
-    handle_message(t, p, len);
+    handle_message(t, p, len, props.retain);
     return;
   }
   // In pieces: gather up to the largest command; past that it's too large anyway.
@@ -1292,7 +1338,7 @@ void on_message(const espMqttClientTypes::MessageProperties&, const char* t, con
       const char* rel = g_link.in_topic + std::strlen(g_link.base);
       publish_event(rel, p, 0, "rejected", "too_large");
     } else {
-      handle_message(g_link.in_topic, g_link.in_buf, total);
+      handle_message(g_link.in_topic, g_link.in_buf, total, props.retain);
     }
   }
 }
@@ -1398,7 +1444,9 @@ void publish_states(uint32_t ms) {
   };
   const bool pressure_on = s.features[static_cast<size_t>(config::Feature::Pressure)] !=
                            config::FeatureMode::Off;
-  const Item items[] = {{&l.gate_uv, "state/uv", comms::build_uv},
+  // state/system first: HA then has `planned` before the UV or valve change it explains.
+  const Item items[] = {{&l.gate_system, "state/system", comms::build_system},
+                        {&l.gate_uv, "state/uv", comms::build_uv},
                         {&l.gate_valve, "state/valve", comms::build_valve},
                         {&l.gate_pump, "state/pump", comms::build_pump},
                         {&l.gate_spare, "state/spare", comms::build_spare},

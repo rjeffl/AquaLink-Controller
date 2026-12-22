@@ -59,6 +59,9 @@ void on_backstop(void*) {
   abort();
 }
 
+// The record in RTC memory already shows UV off and Relay 1 on, for which decide() holds neither.
+void on_test_backstop(void*) { abort(); }
+
 }  // namespace
 
 const warm::Boot& relays_first(esp_reset_reason_t reason) {
@@ -126,6 +129,25 @@ void save(const warm::Record& r) {
 #endif
   // A simulation build asks for relays it never drives.
   if (!AQUALINK_SIM) warm::save(g_mem, r);
+}
+
+void test_backstop(bool alone) {
+  static esp_timer_handle_t timer   = nullptr;
+  static bool               running = false;
+  if (alone == running) return;
+  if (timer == nullptr) {
+    esp_timer_create_args_t args{};
+    args.callback = on_test_backstop;
+    args.name     = "iltest";
+    if (esp_timer_create(&args, &timer) != ESP_OK) {
+      timer = nullptr;
+      LOG_E(kTag, "no interlock test backstop");  // tried again on the next pass
+      return;
+    }
+  }
+  if (alone && esp_timer_start_once(timer, uint64_t{kTestBackstopMs} * 1000) != ESP_OK) return;
+  if (!alone) esp_timer_stop(timer);
+  running = alone;
 }
 
 void stop_backstop() {

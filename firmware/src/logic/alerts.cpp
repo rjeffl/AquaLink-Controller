@@ -49,6 +49,8 @@ constexpr AlertInfo kInfo[kAlertCount] = {
     {"away_decay", "Away decay", C::Info, S::Warning, true},
     // Contract revision 10, 1A
     {"valve_close_unconfirmed", "Valve close unsure", C::Info, S::Warning, false},
+    // Contract revision 14, 1A
+    {"interlock_fault", "Interlock fault", C::Safety, S::Alarm, false},
 };
 
 static_assert(sizeof(kInfo) / sizeof(kInfo[0]) == kAlertCount, "one AlertInfo per AlertId");

@@ -134,7 +134,12 @@ class ConfigStore {
 // Latch record (FR-UV7)
 // ---------------------------------------------------------------------------------------
 
-inline constexpr size_t kLatchCount = 4;  // the safety alerts of contract §5.4
+inline constexpr size_t kLatchCount = 5;  // the safety alerts of contract §5.4
+
+// The safety alerts in the latch record's order. Append only: the record stores a bit for each.
+inline constexpr alerts::AlertId kLatchAlerts[kLatchCount] = {
+    alerts::AlertId::UvFault, alerts::AlertId::UvSenseFault, alerts::AlertId::ValveCircuitFault,
+    alerts::AlertId::ValveBranchFault, alerts::AlertId::InterlockFault};
 
 // Index of a safety alert in the latch record. False for an info alert.
 bool latch_index(alerts::AlertId id, size_t* out);

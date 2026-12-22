@@ -1,22 +1,22 @@
 # AquaLink user guide
 
 How to run the water system from the panel and from Home Assistant (HA). It describes the firmware as
-of FW-12 (2026-12-21) in `manual` control mode, with the default times. The times are settings.
+of FW-27 (2026-12-22) in `manual` control mode, with the default times. The times are settings.
 
 ## The one rule
 
 **Water flows only when UV is on and the Viqua reports ready.** Nothing on the panel or in HA can
 open the valve otherwise. If UV isn't ready, the valve waits or stays closed.
 
-**The controls are under review** ([brief](./UI-controls-review.md)), so expect this guide to change.
+**The panel screens are being replaced** (FW-28), so expect this guide to change.
 
 ## Quick reference
 
 | I want to | At the panel | In HA (MC AquaLink dashboard) |
 |---|---|---|
-| Turn everything off | **B**, then **B** again | Turn **UV power** off. This can wait up to 15 min |
-| Turn on after a panel shutdown | **B**, then **B** again | Not possible. The panel shutdown wins |
-| Turn on after a power cut | **B B** (off), then **B B** (on) | **UV power** on, then **Request water** on |
+| Turn everything off | **B**, then **B** again | Turn **Water system** off. This can wait up to 15 min |
+| Turn on after a panel shutdown | **B**, then **B** again | Not possible. What's turned off at the panel is turned on there |
+| Turn on after a power cut | **B B** (off), then **B B** (on) | **Water system** on |
 | Close only the valve | Not available | **Request water** off |
 | Reopen only the valve | Not available. B B, then B B, restarts UV too | **Request water** on |
 | Clear a UV or valve fault | **C**, then **C** again | Not possible, by design |
@@ -78,24 +78,28 @@ At the panel, with `B:on` on the bottom row: press **B**, then **B** again.
    fault latches.
 3. **The valve opens** by itself once UV is ready: `UV ready`, `Valve open`.
 
-**After a power cut**, UV and the valve stay off until someone turns them on. The panel shows `B:off`,
-because it wasn't shut down from the panel. Press B B to shut down, then B B to turn on.
+**After a power cut**, UV and the valve stay off until someone turns them on. If the system was on, the
+panel shows `B:off`, because it wasn't shut down from the panel. Press B B to shut down, then B B to turn on.
 
 ## Turning the system off
 
 - **Panel, B B:** the valve closes and UV turns off at once. HA can't turn it back
-  on. A power cut or restart ends that hold, so for plumbing work also shut the system off by hand.
-- **HA, UV power off:** waits until UV has been on for 15 minutes and the valve open for 60 seconds. The panel
-  counts down with `UV off in …`.
+  on, even after a power cut or restart.
+- **HA, Water system or UV power off:** waits until UV has been on for 15 minutes and the valve open for 60
+  seconds. The panel counts down with `UV off in …`. **Close the manual ball valve first if you can:** UV
+  goes off, and the valve stays open for up to 10 seconds to test that the Viqua cuts its power. It
+  normally takes about a second. **Interlock test** shows the result.
 - **HA, Request water off:** closes the valve and leaves UV on. It waits until the valve has been
   open for 60 seconds. The panel counts down with `Valve close in …`.
 
 ## Faults and alerts
 
-**Safety faults** (UV fault, UV sense fault, valve circuit fault, valve branch fault) close the valve
+**Safety faults** (UV fault, UV sense fault, valve circuit fault, valve branch fault, interlock fault) close the valve
 and latch.
 
 1. Find and fix the cause first. If it's still there, the fault latches again.
+   An **interlock fault** means the Viqua didn't cut the valve's power when UV went off: keep the manual ball
+   valve closed until that's repaired.
 2. At the panel, press **C**, then **C** again.
 3. **The valve stays closed after the clear.** Turn water back on from HA with **Request water**, or
    at the panel with B B, then B B.
@@ -121,7 +125,8 @@ at other pages.
 | `deferred`, `valve_dwell` | The valve will open when it's been closed for 30 seconds |
 | `deferred`, `valve_min_open` | Waiting until the valve has been open for 60 seconds |
 | `deferred`, `uv_min_on_time` | UV will turn off when it's been on for 15 minutes |
-| `deferred`, `panel_shutdown` | Shut down at the panel. Turn it on there |
+| `deferred`, `interlock_test` | The valve will close when the interlock test ends, within 10 seconds |
+| `rejected`, `panel_hold` | Turned off at the panel. Turn it on there |
 | `rejected`, `interlock: uv_not_ready` | UV is off. Turn on UV power first, then request water |
-| `rejected`, `interlock: uv_fault` | Clear the fault at the panel first |
+| `rejected`, `interlock: uv_fault` (or another fault) | Clear the fault at the panel first |
 | `rejected`, `control_mode` | `auto` isn't available in `manual` mode |

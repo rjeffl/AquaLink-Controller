@@ -551,6 +551,35 @@ void test_latch_rejects_info_alerts() {
   TEST_ASSERT_EQUAL(0, nvs.writes);
 }
 
+// FW-27 added a slot. The record from before it keeps its latches, each with its time.
+void test_latch_record_from_before_interlock_fault_loads() {
+  for (unsigned mask = 0; mask < 16; ++mask) {
+    std::vector<uint8_t> b = {'A', 'Q', 'L', 'T', 1, static_cast<uint8_t>(mask)};
+    for (int i = 0; i < 4; ++i) {
+      const uint64_t ts = 1765000000u + static_cast<unsigned>(i);
+      for (int k = 0; k < 8; ++k) b.push_back(static_cast<uint8_t>(ts >> (8 * k)));
+    }
+    const uint32_t crc = storage::crc32(b.data(), b.size());
+    for (int k = 0; k < 4; ++k) b.push_back(static_cast<uint8_t>(crc >> (8 * k)));
+    FakeNvs nvs;
+    nvs.data["latch"] = b;
+    storage::LatchStore l(nvs);
+    TEST_ASSERT_TRUE(l.load() == LatchLoad::Loaded);
+    for (size_t i = 0; i < 4; ++i) {
+      const bool set = (mask >> i & 1) != 0;
+      TEST_ASSERT_EQUAL(set, l.isSet(storage::kLatchAlerts[i]));
+      TEST_ASSERT_EQUAL_INT64(set ? 1765000000 + static_cast<int64_t>(i) : 0,
+                              l.raisedUnix(storage::kLatchAlerts[i]));
+    }
+    TEST_ASSERT_FALSE(l.isSet(alerts::AlertId::InterlockFault));
+    TEST_ASSERT_TRUE(l.set(alerts::AlertId::InterlockFault, 9));
+    storage::LatchStore again(nvs);
+    TEST_ASSERT_TRUE(again.load() == LatchLoad::Loaded);
+    TEST_ASSERT_TRUE(again.isSet(alerts::AlertId::InterlockFault));
+    TEST_ASSERT_EQUAL((mask & 1) != 0, again.isSet(alerts::AlertId::UvFault));
+  }
+}
+
 void test_corrupt_latch_record_fails_closed() {
   FakeNvs nvs;
   {
@@ -562,8 +591,8 @@ void test_corrupt_latch_record_fails_closed() {
   storage::LatchStore l(nvs);
   TEST_ASSERT_TRUE(l.load() == LatchLoad::Corrupt);
   for (size_t i = 0; i < storage::kLatchCount; ++i) {
-    TEST_ASSERT_TRUE(l.isSet(static_cast<alerts::AlertId>(i)));
-    TEST_ASSERT_EQUAL_INT64(0, l.raisedUnix(static_cast<alerts::AlertId>(i)));
+    TEST_ASSERT_TRUE(l.isSet(storage::kLatchAlerts[i]));
+    TEST_ASSERT_EQUAL_INT64(0, l.raisedUnix(storage::kLatchAlerts[i]));
   }
   nvs.data["latch"].resize(3);  // truncated
   TEST_ASSERT_TRUE(l.load() == LatchLoad::Corrupt);
@@ -609,6 +638,7 @@ int main(int, char**) {
   RUN_TEST(test_latch_round_trip_across_reboot);
   RUN_TEST(test_latch_keeps_first_raised_time_and_clear_persists);
   RUN_TEST(test_latch_rejects_info_alerts);
+  RUN_TEST(test_latch_record_from_before_interlock_fault_loads);
   RUN_TEST(test_corrupt_latch_record_fails_closed);
   RUN_TEST(test_latch_write_failure_still_latches_in_ram);
   RUN_TEST(test_crc32_reference_value);

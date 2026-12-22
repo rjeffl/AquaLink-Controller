@@ -9,10 +9,12 @@
 // - **Tunables**: the contract §4.6 keys. Settable over `cmd/config` within the frozen v1
 //   ranges, all-or-nothing per message (FR-A5). No range lets a key disable a latch, a
 //   debounce, the interlock or the panel-only clear.
-// - **Local settings**: `control_mode`, `device_id`, calibration, credentials, the feature
-//   settings (FR-C8), the spare I/O enables (FR-A9, FR-DI4) and the per-alert log-only
-//   settings. Set only from the panel or the
-//   service console (FR-C1, FR-DX6); no key in the tunable table reaches them.
+// - **Operating settings** (D40): `control_mode`, the FR-A8 reset settings, the feature settings
+//   (FR-C8), the spare I/O enables (FR-A9, FR-DI4) and the per-alert log-only settings. Set one at
+//   a time with `cmd/setting` (contract §4.6a), or from the console.
+// - **Local settings**: `device_id`, calibration and credentials. Set only from the service console
+//   (FR-C1, FR-DX6).
+// No key in the tunable table reaches the last two.
 
 #pragma once
 
@@ -39,6 +41,7 @@ enum class Key : uint8_t {
   UnmeteredDebounceS, UnmeteredAlertS, HydrantExpireS, DecayRatePsiMin, Buzzer,
   ValveMinOpenS,
   PStableBandPsi, PAutozeroMaxPsi, LpHoldS, AiFrozenS,
+  InterlockTestS,
   Count
 };
 
@@ -83,8 +86,8 @@ struct Change {
 enum class ControlMode : uint8_t { Manual, Auto };  // contract §4.0; default Manual
 const char* wire(ControlMode m);                    // "manual" | "auto"
 
-// What each relay does through a warm reset (FR-A8, FW-23). Local settings, confirm-guarded,
-// never over MQTT. A change moves no relay: the next reset uses it.
+// What each relay does through a warm reset (FR-A8, FW-23). Operating settings.
+// A change moves no relay: the next reset uses it.
 enum class UvReset : uint8_t { Off, Hold };                // default Hold
 enum class ValveReset : uint8_t { Close, Reopen, Hold };   // default Reopen
 const char* wire(UvReset v);     // "off" | "hold"
@@ -93,8 +96,7 @@ const char* wire(ValveReset v);  // "close" | "reopen" | "hold"
 // (C), hold/close, off/close (A). With UV off the valve setting makes no difference.
 void next_reset(UvReset* uv, ValveReset* valve);
 
-// Feature activation (FR-C8; contract §4.0a). Local settings, confirm-guarded, never over
-// MQTT. logic/features has what each setting allows. Values are stored: append, never reorder.
+// Feature activation (FR-C8; contract §4.0a). Operating settings. logic/features has what each setting allows. Values are stored: append, never reorder.
 enum class Feature : uint8_t { Pressure, Pump, Mains, Droplet, Temperature, Count };
 inline constexpr size_t kFeatureCount = static_cast<size_t>(Feature::Count);
 enum class FeatureMode : uint8_t { Off, Observe, On };  // default, and if unreadable: Off
@@ -104,13 +106,23 @@ bool parse_feature(const char* name, Feature* out);
 bool parse_feature_mode(const char* name, FeatureMode* out);
 FeatureMode next_mode(FeatureMode m);  // the panel's step: off, observe, on, off
 
-// Spare relays K2-K4 and spare inputs DI 6-8 (FR-A9, FR-DI4; contract §3.12). Each has a local
-// enable, default off, confirm-guarded, never over MQTT. K1 and the AC relay have no value here.
+// Spare relays K2-K4 and spare inputs DI 6-8 (FR-A9, FR-DI4; contract §3.12). Each has an
+// enable, an operating setting, default off. K1 and the AC relay have no value here.
 // Values are stored as bits: append, never reorder.
 enum class Spare : uint8_t { Relay2, Relay3, Relay4, Input6, Input7, Input8, Count };
 inline constexpr size_t kSpareCount = static_cast<size_t>(Spare::Count);
 const char* wire(Spare s);  // "relay2" ... "input8"
 bool parse_spare(const char* name, Spare* out);
+
+// One `cmd/setting` message (contract §4.6a), checked: `value` is one of the setting's own enum.
+enum class Setting : uint8_t { ControlMode, UvReset, ValveReset, Feature, Spare, Alert };
+struct SettingChange {
+  Setting         setting = Setting::ControlMode;
+  uint8_t         value   = 0;  // ControlMode, UvReset, ValveReset, FeatureMode, AlertNotify; Spare: 1 on
+  Feature         feature = Feature::Count;
+  Spare           spare   = Spare::Count;
+  alerts::AlertId alert   = alerts::AlertId::Count;
+};
 
 // Whether an info alert notifies (FR-C8; contract §5.1). Default: what the catalog says.
 // A safety alert has no such setting.
@@ -184,7 +196,7 @@ class Config {
   SetError apply(const Change* changes, size_t n, size_t* bad = nullptr);
   SetError set(Key key, double value);
 
-  // --- local settings (panel or console only) ---
+  // --- operating and local settings ---
   ControlMode controlMode() const { return control_mode_; }
   void        setControlMode(ControlMode m);
   UvReset     uvReset() const { return uv_reset_; }

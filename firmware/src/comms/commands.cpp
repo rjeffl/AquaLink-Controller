@@ -8,6 +8,7 @@
 
 #include <cmath>
 #include <cstring>
+#include <initializer_list>
 
 #include "logic/interlock.h"
 
@@ -60,6 +61,14 @@ Inbound valve(const uint8_t* p, size_t len) {
   return reject("malformed");
 }
 
+// §4.2b.
+Inbound system(const uint8_t* p, size_t len) {
+  using interlock::SystemCmd;
+  if (bare_is(p, len, "on"))  return with(Action::System, static_cast<uint8_t>(SystemCmd::On));
+  if (bare_is(p, len, "off")) return with(Action::System, static_cast<uint8_t>(SystemCmd::Off));
+  return reject("malformed");
+}
+
 // §4.2a. The topic names the relay, and only these three exist: no payload reaches K1 or the
 // AC relay (FR-A9).
 bool spare_topic(const char* rel_topic, config::Spare* out) {
@@ -94,6 +103,73 @@ Inbound away(const uint8_t* p, size_t len) {
   if (std::strcmp(v, "home") == 0) return with(Action::Away, 0);
   if (std::strcmp(v, "away") == 0) return with(Action::Away, 1);
   return reject("unknown_value");
+}
+
+// `v` as one of the listed enum values, by wire name.
+template <typename E>
+bool one_of(const char* v, std::initializer_list<E> all, uint8_t* out) {
+  for (E e : all) {
+    if (std::strcmp(v, config::wire(e)) != 0) continue;
+    *out = static_cast<uint8_t>(e);
+    return true;
+  }
+  return false;
+}
+
+// "feature.pump" with prefix "feature." -> "pump"; nullptr without the prefix.
+const char* after(const char* name, const char* prefix) {
+  const size_t n = std::strlen(prefix);
+  return std::strncmp(name, prefix, n) == 0 ? name + n : nullptr;
+}
+
+// §4.6a. A safety alert parses, and logic refuses it with `requires_panel`.
+bool parse_setting(const char* name, const char* v, config::SettingChange* c) {
+  using config::Setting;
+  if (std::strcmp(name, "control_mode") == 0) {
+    c->setting = Setting::ControlMode;
+    return one_of(v, {config::ControlMode::Manual, config::ControlMode::Auto}, &c->value);
+  }
+  if (std::strcmp(name, "uv_reset") == 0) {
+    c->setting = Setting::UvReset;
+    return one_of(v, {config::UvReset::Off, config::UvReset::Hold}, &c->value);
+  }
+  if (std::strcmp(name, "valve_reset") == 0) {
+    c->setting = Setting::ValveReset;
+    return one_of(v, {config::ValveReset::Close, config::ValveReset::Reopen,
+                      config::ValveReset::Hold}, &c->value);
+  }
+  if (const char* f = after(name, "feature.")) {
+    c->setting = Setting::Feature;
+    config::FeatureMode m;
+    if (!config::parse_feature(f, &c->feature) || !config::parse_feature_mode(v, &m)) return false;
+    c->value = static_cast<uint8_t>(m);
+    return true;
+  }
+  if (const char* s = after(name, "spare.")) {
+    c->setting    = Setting::Spare;
+    const bool on = std::strcmp(v, "enable") == 0;
+    c->value      = on ? 1 : 0;
+    return config::parse_spare(s, &c->spare) && (on || std::strcmp(v, "disable") == 0);
+  }
+  if (const char* a = after(name, "alert.")) {
+    c->setting = Setting::Alert;
+    return alerts::parse_id(a, &c->alert) &&
+           one_of(v, {config::AlertNotify::Default, config::AlertNotify::LogOnly,
+                      config::AlertNotify::Notify}, &c->value);
+  }
+  return false;
+}
+
+Inbound setting(const uint8_t* p, size_t len) {
+  JsonDocument doc;
+  if (!parse_object(p, len, doc)) return reject("malformed");
+  JsonVariantConst name = doc["setting"], value = doc["value"];
+  if (!name.is<const char*>() || !value.is<const char*>()) return reject("malformed");
+  Inbound r = with(Action::Setting);
+  if (!parse_setting(name.as<const char*>(), value.as<const char*>(), &r.setting)) {
+    return reject("unknown_value");
+  }
+  return r;
 }
 
 Inbound service(const uint8_t* p, size_t len) {
@@ -156,11 +232,17 @@ Inbound config_values(const uint8_t* p, size_t len, ConfigSet* set) {
 
 }  // namespace
 
-Inbound validate(const char* rel_topic, const uint8_t* payload, size_t len, ConfigSet* set) {
+Inbound validate(const char* rel_topic, const uint8_t* payload, size_t len, bool retained,
+                 ConfigSet* set) {
   if (rel_topic == nullptr) return reject("unknown_value");
+  const bool is_system  = std::strcmp(rel_topic, "cmd/system") == 0;
+  const bool is_setting = std::strcmp(rel_topic, "cmd/setting") == 0;
+  if (retained && (is_system || is_setting)) return reject("retained");
   const bool config = std::strcmp(rel_topic, "cmd/config") == 0;
   if (len > (config ? kConfigMaxBytes : kCmdMaxBytes)) return reject("too_large");
   if (payload == nullptr && len != 0) return reject("malformed");
+  if (is_system) return system(payload, len);
+  if (is_setting) return setting(payload, len);
   if (std::strcmp(rel_topic, "cmd/uv") == 0) return uv(payload, len);
   if (std::strcmp(rel_topic, "cmd/valve") == 0) return valve(payload, len);
   if (std::strcmp(rel_topic, "cmd/away") == 0) return away(payload, len);

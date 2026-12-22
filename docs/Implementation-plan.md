@@ -689,6 +689,13 @@ the production enclosure, so USB does that job. The ID isn't reused.
   FR-UV8 latches), and 12 V kept on DI 1 with DI 2 at not ready (`interlock_fault` latches). Test
   `cmd/uv` from HA, which is still untested, and ask Jeff which HA control didn't seem to work.
 - **Done when:** the tests and bench steps pass, and the review finds no path that holds Relay 1 past the limit.
+- **State (2026-12-22):** built, with the host tests passing and the review done. The bench steps are
+  written up in [`docs/bench/FW-27.md`](./bench/FW-27.md) and **not run yet**.
+  - **Discovery** is 37.2 KB with everything on and 44.4 KB with the longest device ID. The buffer grew from
+    40 to 48 KB, which costs 8 KB of heap. The bench unit had 127 KB in one block before that. The next
+    task to add entities (FW-13 or FW-14) should shorten or split the message, not grow it again.
+  - **The hooks for FW-28** are `interlock::Source::Panel` on the system, UV and valve commands. They set
+    and release the hold, and are tested. No screen calls them yet: B still does the immediate off.
 
 #### [ ] FW-28 Panel screens
 

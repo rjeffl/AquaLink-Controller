@@ -54,6 +54,7 @@ struct Plant {
   uint32_t warm_s        = 120;    // Viqua warm-up
   bool     nc_open       = false;  // NC wire broken: DI 2 reads ready always
   bool     fuse_ok       = true;   // valve branch fuse
+  bool     contact_stuck = false;  // Viqua NO contact: 12 V past an unlit lamp (FR-UV9)
   bool     valve_wire_ok = true;   // wiring from Relay 1 to the valve
   bool     mains_loss    = false;
   int      di2_lag_s     = 0;      // DI 2 reads "ready" this long after the branch returns
@@ -80,7 +81,7 @@ struct Plant {
     }
     const bool lagging = di2_lag_s > 0 && t - fuse_back_at < static_cast<uint32_t>(di2_lag_s);
     in.not_ready       = nc_open || lagging ? false : !ready;
-    in.v12             = o.valve_relay && ready && valve_wire_ok;
+    in.v12             = o.valve_relay && (ready || contact_stuck) && valve_wire_ok;
     return in;
   }
 };
@@ -96,7 +97,7 @@ struct Rig {
 
   explicit Rig(ControlMode m = ControlMode::Manual) { cfg.setControlMode(m); }
 
-  Now  now() const { return Now{t, kT0 + t}; }
+  Now  now() const { return Now{t, kT0 + t, t * 1000}; }
   void boot(PersistedModes m = {}) { ilk.begin(m, now()); }
   void step() { ilk.tick(plant.inputs(ilk.outputs(), t), now()); }
   void run(uint32_t s) {
@@ -132,7 +133,7 @@ struct Rig {
 };
 
 const AlertId kLatches[] = {AlertId::UvFault, AlertId::UvSenseFault, AlertId::ValveCircuitFault,
-                            AlertId::ValveBranchFault};
+                            AlertId::ValveBranchFault, AlertId::InterlockFault};
 
 bool stored(Rig& r, AlertId id) {
   storage::LatchStore fresh(r.nvs);
@@ -647,10 +648,10 @@ void test_panel_shutdown_and_enable_manual() {
   TEST_ASSERT_FALSE(r.uv());
   TEST_ASSERT_FALSE(r.valve());
   TEST_ASSERT_TRUE(r.uvv().off_reason == UvOffReason::PanelShutdown);
-  // Commands are held, not applied, while shut down.
+  // What the panel turned off, a command can't turn on (FR-A10).
   CmdResult c = r.ilk.uvCommand(UvCmd::On, r.now());
-  TEST_ASSERT_TRUE(c.result == Result::Deferred);
-  TEST_ASSERT_EQUAL_STRING("panel_shutdown", c.reason);
+  TEST_ASSERT_TRUE(c.result == Result::Rejected);
+  TEST_ASSERT_EQUAL_STRING("panel_hold", c.reason);
   c = r.ilk.valveCommand(ValveCmd::OpenRequest, r.now());
   TEST_ASSERT_TRUE(c.result == Result::Rejected);
   r.run(2000);
@@ -812,6 +813,14 @@ void latch_one(Rig& r, AlertId id) {
       r.run(10);
       r.plant.valve_wire_ok = true;
       break;
+    case AlertId::InterlockFault:
+      r.openManually();
+      r.run(1000);
+      r.plant.contact_stuck = true;
+      r.ilk.uvCommand(UvCmd::Off, r.now());
+      r.run(15);
+      r.plant.contact_stuck = false;
+      break;
     default:
       r.plant.fuse_ok = false;
       r.run(10);
@@ -831,6 +840,9 @@ void test_no_command_clears_a_latch() {
         for (UvCmd c : {UvCmd::On, UvCmd::Off, UvCmd::Auto}) r.ilk.uvCommand(c, r.now());
         for (ValveCmd c : {ValveCmd::OpenRequest, ValveCmd::Auto, ValveCmd::Closed})
           r.ilk.valveCommand(c, r.now());
+        for (SystemCmd c : {SystemCmd::On, SystemCmd::Off}) {
+          for (Source s : {Source::Remote, Source::Panel}) r.ilk.systemCommand(c, r.now(), s);
+        }
         TEST_ASSERT_TRUE(r.reg.ack(id, alerts::AckSource::Remote, r.now()) ==
                          alerts::AckResult::RequiresPanel);
         r.reg.ackAllInfo(alerts::AckSource::Remote, r.now());
@@ -1007,7 +1019,10 @@ void test_uv_off_waits_for_min_open() {
     TEST_ASSERT_EQUAL_INT32(60, r.uvv().pending_s);
     const uint32_t off = r.until([&] { return !r.uv(); }, 100);
     TEST_ASSERT_EQUAL_UINT32(on + 60, off);
-    TEST_ASSERT_FALSE(r.valve());  // the same tick
+    TEST_ASSERT_TRUE(r.ilk.testing());  // FR-UV9: Relay 1 stays for the test
+    r.run(1);
+    TEST_ASSERT_FALSE(r.valve());
+    TEST_ASSERT_TRUE(r.ilk.lastTest().result == TestResult::Passed);
     TEST_ASSERT_NULL(unsure(r));
     r.run(10);
     TEST_ASSERT_FALSE(r.ilk.anyLatch());

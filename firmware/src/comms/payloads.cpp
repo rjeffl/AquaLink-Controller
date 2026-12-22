@@ -144,6 +144,33 @@ size_t build_pump(const controller::Snapshot& s, char* out, size_t cap, bool com
   return emit(doc, out, cap);
 }
 
+size_t build_system(const controller::Snapshot& s, char* out, size_t cap, bool compare) {
+  const interlock::SystemView& v = s.system;
+  JsonDocument                 doc;
+  if (!compare) stamp(doc, s.mono_s, s.unix_s);
+  doc["on"]    = v.on;
+  doc["phase"] = interlock::wire(v.phase);
+  // A countdown isn't a change (§1.4).
+  if (!compare) set_or_null(doc["phase_s"], v.phase_s >= 0, v.phase_s);
+  enum_or_null(doc["panel_hold"], interlock::wire(v.hold));
+  doc["planned"] = v.planned;
+  if (v.test.result == interlock::TestResult::None) {
+    doc["interlock_test"] = nullptr;
+  } else {
+    JsonObject t = doc["interlock_test"].to<JsonObject>();
+    t["result"]  = interlock::wire(v.test.result);
+    char ts[24];
+    if (iso8601(v.test.unix_s, ts, sizeof ts)) {
+      t["ts"] = ts;
+    } else {
+      t["ts"] = nullptr;
+    }
+    number_or_null(t["drop_s"], v.test.result == interlock::TestResult::Passed,
+                   static_cast<float>(v.test.drop_ms) / 1000.0f, 10);
+  }
+  return emit(doc, out, cap);
+}
+
 size_t build_spare(const controller::Snapshot& s, char* out, size_t cap, bool compare) {
   JsonDocument doc;
   if (!compare) stamp(doc, s.mono_s, s.unix_s);

@@ -22,8 +22,10 @@
 //            Absent or unreadable = off
 // A reader skips IDs it doesn't know, so a dropped setting needs no migration step.
 //
-// "latch" layout: magic "AQLT" | version u8 | mask u8 | 4 × raised unix s i64 | CRC-32 u32
-// over everything before it.
+// "latch" layout: magic "AQLT" | version u8 | mask u8 | n × raised unix s i64 | CRC-32 u32
+// over everything before it. n is 5 in version 2 (FW-27: interlock_fault) and 4 in version 1,
+// which still loads. Firmware from before version 2 reads a version 2 record as corrupt, and
+// so latches everything.
 
 #include "storage/nvs_store.h"
 
@@ -46,8 +48,10 @@ constexpr const char* kTag = "store";
 constexpr uint8_t kMagicCfg[4]   = {'A', 'Q', 'C', 'F'};
 constexpr uint8_t kMagicLatch[4] = {'A', 'Q', 'L', 'T'};
 constexpr size_t  kCfgHeader     = 12;
-constexpr uint8_t kLatchVersion  = 1;
-constexpr size_t  kLatchLen      = 4 + 1 + 1 + 8 * kLatchCount + 4;
+constexpr uint8_t kLatchVersion  = 2;
+constexpr size_t  kLatchCountV1  = 4;
+constexpr size_t  latch_len(size_t n) { return 4 + 1 + 1 + 8 * n + 4; }
+constexpr size_t  kLatchLen      = latch_len(kLatchCount);
 
 constexpr uint8_t kIdControlMode = 100;
 constexpr uint8_t kIdDeviceId    = 101;
@@ -484,10 +488,12 @@ bool ConfigStore::commit(uint32_t mono_ms) {
 // ---------------------------------------------------------------------------------------
 
 bool latch_index(alerts::AlertId id, size_t* out) {
-  size_t i = static_cast<size_t>(id);
-  if (i >= kLatchCount || alerts::info(id).cls != alerts::AlertClass::Safety) return false;
-  *out = i;
-  return true;
+  for (size_t i = 0; i < kLatchCount; ++i) {
+    if (kLatchAlerts[i] != id) continue;
+    *out = i;
+    return true;
+  }
+  return false;
 }
 
 LatchLoad LatchStore::load() {
@@ -500,15 +506,18 @@ LatchLoad LatchStore::load() {
       LOG_I(kTag, "latch none stored");
       return LatchLoad::Empty;
     }
-  } else if (len == kLatchLen && std::memcmp(buf, kMagicLatch, 4) == 0 &&
-             buf[4] == kLatchVersion && get32(buf + kLatchLen - 4) == crc32(buf, kLatchLen - 4) &&
-             (buf[5] >> kLatchCount) == 0) {
-    mask_ = buf[5];
-    for (size_t i = 0; i < kLatchCount; ++i) {
-      raised_[i] = (mask_ >> i) & 1 ? static_cast<int64_t>(get64(buf + 6 + 8 * i)) : 0;
+  } else {
+    const size_t n = len > 4 && buf[4] == 1 ? kLatchCountV1 : kLatchCount;
+    if (len == latch_len(n) && std::memcmp(buf, kMagicLatch, 4) == 0 &&
+        (buf[4] == 1 || buf[4] == kLatchVersion) && get32(buf + len - 4) == crc32(buf, len - 4) &&
+        (buf[5] >> n) == 0) {
+      mask_ = buf[5];
+      for (size_t i = 0; i < n; ++i) {
+        raised_[i] = (mask_ >> i) & 1 ? static_cast<int64_t>(get64(buf + 6 + 8 * i)) : 0;
+      }
+      LOG_I(kTag, "latch loaded mask=0x%02x", mask_);
+      return LatchLoad::Loaded;
     }
-    LOG_I(kTag, "latch loaded mask=0x%02x", mask_);
-    return LatchLoad::Loaded;
   }
   // Present but unreadable: fail closed (FR-UV7).
   mask_ = (1u << kLatchCount) - 1;

@@ -19,9 +19,9 @@
 
 namespace aqualink::comms {
 
-// With every feature and spare on: 29.9 KB for the default device ID, 35.7 KB for the longest. The
+// With every feature and spare on: 37.2 KB for the default device ID, 44.4 KB for the longest. The
 // buffer is static, and the MQTT client needs a block as large as the payload to send it.
-inline constexpr size_t kDiscoveryMaxBytes = 40960;
+inline constexpr size_t kDiscoveryMaxBytes = 49152;
 
 // Writes the payload. `features` is indexed by config::Feature and `spares`, the enables,
 // by config::Spare. Returns its length, or 0 if it didn't fit.

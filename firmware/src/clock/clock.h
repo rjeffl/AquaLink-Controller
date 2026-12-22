@@ -21,6 +21,7 @@ namespace aqualink::clock {
 struct Now {
   uint32_t mono_s;  // seconds since boot, never steps
   int64_t  unix_s;  // 0 = wall clock unknown
+  uint32_t mono_ms = 0;  // since boot, wraps at 2^32: for spans under a minute (FR-UV9)
 };
 
 enum class WallSource : uint8_t { None, Rtc, Ntp, Console };
@@ -57,7 +58,7 @@ class Clock {
   WallSource wallSource() const { return src_; }
   int64_t    unixS() const;  // 0 if unknown
 
-  Now now() const { return Now{monoS(), unixS()}; }
+  Now now() const { return Now{monoS(), unixS(), static_cast<uint32_t>(mono_ms_)}; }
 
  private:
   uint64_t   mono_ms_     = 0;

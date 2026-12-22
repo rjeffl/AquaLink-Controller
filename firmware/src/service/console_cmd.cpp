@@ -57,7 +57,7 @@ Command unknown() {
   return c;
 }
 
-// "good"/"ok"/"on" = 1, "bad"/"blown"/"cut"/"open"/"off" = 0, per knob.
+// "good"/"ok"/"on" = 1, "bad"/"blown"/"cut"/"open"/"stuck"/"off" = 0, per knob.
 bool sim_value(SimKnob k, const char* v, uint8_t* out) {
   const char* yes = nullptr;
   const char* no  = nullptr;
@@ -66,6 +66,7 @@ bool sim_value(SimKnob k, const char* v, uint8_t* out) {
     case SimKnob::Fuse:  yes = "ok";   no = "blown"; break;
     case SimKnob::Wire:  yes = "ok";   no = "cut";   break;
     case SimKnob::Nc:    yes = "ok";   no = "open";  break;
+    case SimKnob::Contact: yes = "ok"; no = "stuck"; break;
     case SimKnob::Pump:
     case SimKnob::Mains: yes = "on";   no = "off";   break;
   }
@@ -119,6 +120,12 @@ Command parse(const char* line) {
   }
   const char* last      = w.w[w.n - 1];
   const bool  confirmed = is(last, "confirm");
+  if (is(a, "system") && w.n == 2) {
+    c.kind = Kind::System;
+    if (is(b, "on"))  { c.arg = static_cast<uint8_t>(interlock::SystemCmd::On);  return c; }
+    if (is(b, "off")) { c.arg = static_cast<uint8_t>(interlock::SystemCmd::Off); return c; }
+    return unknown();
+  }
   if (is(a, "uv") && w.n == 2) {
     c.kind = Kind::Uv;
     if (is(b, "on"))   { c.arg = static_cast<uint8_t>(interlock::UvCmd::On);   return c; }
@@ -364,7 +371,8 @@ Command parse(const char* line) {
       const char* name;
       SimKnob     knob;
     } kKnobs[] = {{"lamp", SimKnob::Lamp}, {"fuse", SimKnob::Fuse}, {"wire", SimKnob::Wire},
-                  {"nc", SimKnob::Nc},     {"pump", SimKnob::Pump}, {"mains", SimKnob::Mains}};
+                  {"nc", SimKnob::Nc},     {"pump", SimKnob::Pump}, {"mains", SimKnob::Mains},
+                  {"contact", SimKnob::Contact}};
     for (const auto& k : kKnobs) {
       if (!is(b, k.name)) continue;
       uint8_t v = 0;

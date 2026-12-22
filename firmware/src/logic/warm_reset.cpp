@@ -7,9 +7,10 @@
 //   0 magic "AQWR" | 4 version u8 | 5 sequence u32 | 9 flags u16 | 11 uv mode u8 |
 //   12 valve mode u8 | 13 uv_reset u8 | 14 valve_reset u8 | 15 latches u8 |
 //   16 crash ages 2 x u32 | 24 uv_on_s u32 | 28 branch_live_s u32 | 32 powered_s u32 |
-//   36 opened_s u32 | 40 open_hold_s u16 | 42 spares u8 | 43 zero | 44 CRC-32 u32 over
+//   36 opened_s u32 | 40 open_hold_s u16 | 42 spares u8 | 43 panel hold u8 | 44 CRC-32 u32 over
 //   bytes 0-43
-// Version 2 (FW-26) added the spare relays.
+// Version 2 (FW-26) added the spare relays. Version 3 (FW-27) added the panel hold, the test flag
+// and the interlock_fault latch.
 // Any change of layout or meaning needs a new version: the next boot then reads `no_record`.
 
 #include "logic/warm_reset.h"
@@ -30,14 +31,14 @@ using interlock::UvMode;
 using interlock::ValveMode;
 
 constexpr uint8_t kMagic[4] = {'A', 'Q', 'W', 'R'};
-constexpr uint8_t kVersion  = 2;
+constexpr uint8_t kVersion  = 3;
 constexpr size_t  kCrcAt    = kSlotLen - 4;
 
 // Flag bits, in this order.
 bool Carry::* const kFlags[] = {
     &Carry::uv_power,   &Carry::valve_relay, &Carry::request_active, &Carry::closed_by_cmd,
     &Carry::seen_ready, &Carry::not_ready,   &Carry::branch_live,    &Carry::powered,
-    &Carry::power_seen, &Carry::close_unsure};
+    &Carry::power_seen, &Carry::close_unsure, &Carry::testing};
 constexpr unsigned kForceOffBit = sizeof kFlags / sizeof kFlags[0];
 
 void put(uint8_t* p, uint32_t v, int n) {
@@ -55,8 +56,9 @@ bool valid(const uint8_t* s) {
          get(s + 9, 2) < (2u << kForceOffBit) && s[11] <= static_cast<uint8_t>(UvMode::Auto) &&
          s[12] <= static_cast<uint8_t>(ValveMode::Auto) &&
          s[13] <= static_cast<uint8_t>(UvReset::Hold) &&
-         s[14] <= static_cast<uint8_t>(ValveReset::Hold) && s[15] <= 0x0F &&
-         (s[42] & ~spare::kRelayBits) == 0;
+         s[14] <= static_cast<uint8_t>(ValveReset::Hold) && s[15] < 1u << storage::kLatchCount &&
+         (s[42] & ~spare::kRelayBits) == 0 &&
+         s[43] <= static_cast<uint8_t>(interlock::Hold::System);
 }
 
 // The newest valid slot, or -1.
@@ -70,8 +72,12 @@ int newest(const uint8_t* mem) {
 void all_off(Carry* c) {
   // The warning survives a second reset before begin() can raise it (FR-V10).
   const bool unsure = c->close_unsure || (c->valve_relay && c->open_hold_s > 0);
-  *c                = Carry{};
-  c->close_unsure   = unsure;
+  const interlock::Hold hold = c->hold;  // FR-A10: no reset releases it
+  const bool testing = c->testing;       // for begin() to record
+  *c                 = Carry{};
+  c->close_unsure    = unsure;
+  c->hold            = hold;
+  c->testing         = testing;
 }
 
 }  // namespace
@@ -120,6 +126,7 @@ bool load(const uint8_t* mem, Record* out) {
   r.carry.opened_s      = get(s + 36, 4);
   r.carry.open_hold_s   = static_cast<uint16_t>(get(s + 40, 2));
   r.spares              = s[42];
+  r.carry.hold          = static_cast<interlock::Hold>(s[43]);
   *out                  = r;
   return true;
 }
@@ -147,6 +154,7 @@ void save(uint8_t* mem, const Record& r) {
   put(s + 36, r.carry.opened_s, 4);
   put(s + 40, r.carry.open_hold_s, 2);
   s[42] = r.spares & spare::kRelayBits;
+  s[43] = static_cast<uint8_t>(r.carry.hold);
   put(s + kCrcAt, storage::crc32(s, kCrcAt), 4);
   std::memcpy(mem + (last == 0 ? kSlotLen : 0), s, kSlotLen);
 }

@@ -57,7 +57,7 @@ void test_every_default_is_in_range_and_unique_ids() {
     TEST_ASSERT_TRUE(key_for_store_id(ki.store_id, &parsed));
     TEST_ASSERT_TRUE(parsed == k);
   }
-  TEST_ASSERT_EQUAL(45, kKeyCount);
+  TEST_ASSERT_EQUAL(46, kKeyCount);
   Key k = Key::Buzzer;
   TEST_ASSERT_FALSE(parse_key("uv_warmup_timeout", &k));
   TEST_ASSERT_FALSE(key_for_store_id(0, &k));

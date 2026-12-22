@@ -16,7 +16,10 @@
 //   the valve can be trusted.
 // - **Pump on/off** is DI 4, the Hawkeye H800 current switch (FR-WP2), until FW-14.
 // - **Modes** persist in an NVS record, "modes", written whenever the interlock's
-//   modesRevision() moves. Commands are rare, so it's written through.
+//   modesRevision() moves. Commands are rare, so it's written through. The panel hold (FR-A10) is
+//   in it, and a record that's there but can't be read counts as a hold on the system.
+// - **The latest interlock test** (FR-UV9) persists in its own record, "iltest", written on the
+//   tick after it ends, so that no flash write comes between the test and the relay.
 // - **Alerts at boot:** `unexpected_reset` for a watchdog, panic or brownout reset (FR-A4),
 //   and `config_reset` when the config store reports one (FR-C2).
 // - **Spare relays and inputs** (FR-A9, FR-DI4) are in logic/spare_io. Nothing about them reaches
@@ -92,7 +95,8 @@ struct Snapshot {
   char                  rollup_reason[96];
   uint32_t              notify_seq;
   bool                  any_latch;
-  bool                  shutdown_held;
+  bool                  shutdown_held;  // any panel hold (FR-A10)
+  interlock::SystemView system;         // contract §3.13
   config::ControlMode   control_mode;
   bool                  buzzer;       // the `buzzer` setting, for the panel (FR-UI2)
   BootReason            boot_reason;
@@ -109,6 +113,7 @@ struct Snapshot {
 class Controller {
  public:
   static constexpr const char* kModesKey = "modes";
+  static constexpr const char* kTestKey  = "iltest";
 
   Controller(config::Config& cfg, storage::Backend& backend, alerts::AlertRegistry& alerts);
 
@@ -129,14 +134,21 @@ class Controller {
   // The same with K2-K4.
   Drive              drive() const { return Drive{outputs(), spareRelays()}; }
 
-  // --- commands (contract §4.1, §4.2, §4.4). None clears a latch. ---
-  interlock::CmdResult uvCommand(interlock::UvCmd cmd, Now now);
-  interlock::CmdResult valveCommand(interlock::ValveCmd cmd, Now now);
+  // --- commands (contract §4.1, §4.2, §4.2b, §4.4). None clears a latch. Source::Panel is for
+  // the ui task only, after its confirm guard: it sets and releases the panel hold (FR-A10). ---
+  interlock::CmdResult uvCommand(interlock::UvCmd cmd, Now now,
+                                 interlock::Source src = interlock::Source::Remote);
+  interlock::CmdResult valveCommand(interlock::ValveCmd cmd, Now now,
+                                    interlock::Source src = interlock::Source::Remote);
+  interlock::CmdResult systemCommand(interlock::SystemCmd cmd, Now now,
+                                     interlock::Source src = interlock::Source::Remote);
+  // An operating setting (§4.6a). Moves no relay, except a spare that's on and gets disabled.
+  interlock::CmdResult settingCommand(const config::SettingChange& c, Now now);
   interlock::CmdResult spareCommand(config::Spare relay, bool on);  // §4.2a
   bool                 lampReplaced(Now now);
   alerts::AckResult    ack(alerts::AlertId id, alerts::AckSource src, Now now);
   size_t               ackAllInfo(alerts::AckSource src, Now now);
-  // Local setting: panel or serial console only (contract §4.0).
+  // Operating settings: `cmd/setting`, the console and the panel (FR-C1, contract §4.6a).
   void                 setControlMode(config::ControlMode m);
   // FR-A8, the same rule. No relay moves: the next reset uses it.
   void                 setUvReset(config::UvReset v) { cfg_.setUvReset(v); }
@@ -157,7 +169,8 @@ class Controller {
   interlock::CmdResult configCommand(const config::Change* changes, size_t n);
 
   // FR-C9: clears what the unit learned or counted on the bench: pressure calibration,
-  // the auto-zero history, and the lamp's hours, starts and date. Settings, modes and latches stay, and no relay moves. A task
+  // the auto-zero history, the latest interlock test, and the lamp's hours, starts and date.
+  // Settings, modes, the panel hold and latches stay, and no relay moves. A task
   // that adds learned or counted data clears it here. False if a write failed.
   bool                 benchDataReset(Now now);
 
@@ -167,10 +180,10 @@ class Controller {
   void panelEnable(Now now);
 
   // A console reboot or an OTA restart (FR-V10): it waits until the valve's minimum open time
-  // has passed. restartDue() is true once it may happen; the caller then restarts. Returns the
+  // has passed, and for an interlock test to end. restartDue() is true once it may happen; the caller then restarts. Returns the
   // seconds to wait. A request can't be cancelled, and asking again changes nothing.
   uint32_t requestRestart(Now now);
-  bool     restartDue(Now now) const { return restart_wanted_ && ilk_.openHoldLeft(now) == 0; }
+  bool     restartDue(Now now) const { return restart_wanted_ && ilk_.restartHoldLeft(now) == 0; }
 
   // FR-A8. True once the interlock has run, or a held boot has been given up: the record of
   // this boot's state replaces the one saved at its start, and the backstop timer stops.
@@ -188,6 +201,9 @@ class Controller {
  private:
   interlock::Inputs mapInputs(const DiFrame& di) const;
   void              persistModes();
+  void              savePanelChange();
+  void              loadTest();
+  bool              persistTest();
   interlock::PersistedModes loadModes();
   void              followReopen();
   uint8_t           spareRelays() const;
@@ -218,6 +234,7 @@ class Controller {
   DiFrame    di_{0, 0};
   uint32_t   saved_modes_rev_ = 0;
   uint32_t   modes_writes_    = 0;
+  uint32_t   saved_test_rev_  = 0;
 };
 
 }  // namespace aqualink::controller

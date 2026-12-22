@@ -14,13 +14,23 @@
 //   live, no mains-loss or panel shutdown holds, the dwell has passed and an open is wanted.
 //   The dwell is the minimum closed time: it runs from any close and from boot, and delays
 //   only opening (FR-V6).
-// - Protective closes are immediate: a latch, UV not ready, branch loss, mains loss, panel
-//   shutdown. Planned ones (a `closed` command, a UV-off command, and a restart, which asks
+// - Protective closes are immediate: a latch, UV not ready (except below), branch loss, mains
+//   loss, panel shutdown. Planned ones (a `closed` command, a UV-off command, and a restart, which asks
 //   openHoldLeft()) wait until the valve has been powered for `valve_min_open_s`, so its
 //   closing capacitor is charged (FR-V10). The span is timed from DI 1. Power lost sooner, for
 //   any reason, raises `valve_close_unconfirmed`.
-// - Four safety latches (contract §5.4): uv_fault (FR-UV6, FR-UV3 timeout), uv_sense_fault
-//   (FR-UV8), valve_circuit_fault (FR-V7, R-LEGACY-3), valve_branch_fault (FR-V8). Each is
+// - **The interlock test (FR-UV9, D38) is the one exception, and it's bounded.** A commanded
+//   UV-off with the valve powered open, UV ready and nothing latched turns UV off and keeps
+//   Relay 1 on, to see the Viqua contact cut the valve's 12 V. The first tick that sees it, or
+//   sees anything protective, opens the relay, and so does the last tick inside the limit, which
+//   is 10 s at most. Nothing here assumes the manual ball valve is closed. HoldGuard repeats
+//   the limit in the `io` task, for a logic task that has stopped, and a timer in app/warm_boot
+//   restarts the unit, which opens the relay, if the `io` task has stopped too.
+// - A panel hold (FR-A10) keeps off what the panel turned off. Only a panel action releases it,
+//   and it blocks UV-on and every opening by itself, whatever the modes say.
+// - Five safety latches (contract §5.4): uv_fault (FR-UV6, FR-UV3 timeout), uv_sense_fault
+//   (FR-UV8), valve_circuit_fault (FR-V7, R-LEGACY-3), valve_branch_fault (FR-V8) and
+//   interlock_fault (FR-UV9). Each is
 //   persisted before it's reported, and only panelClear() clears them (FR-A6, FR-UI3).
 //   No command method can.
 // - Branch loss suppresses FR-V7, FR-UV8 and FR-UV6, since DI 1 and DI 2 are dead then.
@@ -61,11 +71,21 @@ enum class UvState : uint8_t { Off, Warming, Ready, Fault };   // contract §3.2
 enum class UvOffReason : uint8_t { None, Boot, Command, MainsLoss, PanelShutdown };
 enum class ValveMode : uint8_t { Closed, OpenRequest, Auto };  // contract §3.3 `mode`
 enum class ValveState : uint8_t { Closed, Open, Fault };
-// Contract §3.3 `closed_reason`, in its list order: the first that holds is reported.
+// Contract §3.3 `closed_reason`, in its list order: the first that holds is reported, except that
+// a panel hold comes before all of them.
 enum class ClosedReason : uint8_t {
-  None, Boot, Command, NoRequest, UvNotReady, UvFault, ValveFault, BranchLost, MainsLoss,
-  PanelShutdown
+  None, Boot, Command, NoRequest, UvNotReady, UvFault, ValveFault, InterlockFault, BranchLost,
+  MainsLoss, PanelShutdown
 };
+// FR-A10: turned off at the panel, so only the panel turns it on. System covers UV and the valve.
+// Stored: append, never reorder.
+enum class Hold : uint8_t { None, Valve, System };
+// Contract §3.13 `phase`.
+enum class Phase : uint8_t {
+  Off, OffWait, Testing, UvWait, UvWarming, ValveWait, ValveClosed, On, MainsLoss, Fault
+};
+// FR-UV9. Stored: append, never reorder.
+enum class TestResult : uint8_t { None, Passed, Failed, Inconclusive };
 enum class Pending : uint8_t { None, On, Off };
 
 const char* wire(UvMode m);
@@ -74,9 +94,26 @@ const char* wire(UvOffReason r);  // "" for None (publish null)
 const char* wire(ValveMode m);
 const char* wire(ValveState s);
 const char* wire(ClosedReason r);  // "" for None (publish null)
+const char* wire(Hold h);          // "" for None (publish null)
+const char* wire(Phase p);
+const char* wire(TestResult r);    // "" for None (publish null)
 
 enum class UvCmd : uint8_t { On, Off, Auto };
 enum class ValveCmd : uint8_t { OpenRequest, Auto, Closed };
+enum class SystemCmd : uint8_t { On, Off };  // FR-A10, contract §4.2b
+// Who asks. Remote is HA and the console: it can't undo a panel hold (FR-A10).
+enum class Source : uint8_t { Remote, Panel };
+
+// The logic task's period. The interlock test ends on the last tick inside its limit.
+inline constexpr uint32_t kTickMs    = 500;
+inline constexpr uint32_t kTestMaxMs = 10000;  // FR-UV9, D38: the approved maximum
+
+// The latest FR-UV9 test.
+struct TestRecord {
+  TestResult result = TestResult::None;
+  int64_t    unix_s = 0;  // 0: wall clock unknown
+  uint32_t   drop_ms = 0;  // UV off to 12 V gone, as the ticks saw it. Only when Passed
+};
 
 // Contract §3.9. Ignored: valid and already in force.
 enum class Result : uint8_t { Accepted, Deferred, Rejected, Ignored };
@@ -92,6 +129,7 @@ struct CmdResult {
 struct PersistedModes {
   UvMode    uv    = UvMode::Off;
   ValveMode valve = ValveMode::Closed;
+  Hold      hold  = Hold::None;
 };
 
 // What a warm reset carries over (FR-A8): saved each tick in RTC memory by logic/warm_reset.
@@ -114,6 +152,8 @@ struct Carry {
   uint32_t  powered_s      = 0;
   uint32_t  opened_s       = 0;
   uint16_t  open_hold_s    = 0;  // openHoldLeft(): above 0, a close now is early (FR-V10)
+  Hold      hold           = Hold::None;  // flash has it too
+  bool      testing        = false;  // FR-UV9: the reset ended a test
 };
 
 // How to start. The default is a cold boot: both relays off, nothing carried.
@@ -153,6 +193,32 @@ struct ValveView {
   bool         branch_fault_latched;
 };
 
+// Contract §3.13.
+struct SystemView {
+  bool       on;       // the UV mode isn't off
+  Phase      phase;
+  int32_t    phase_s;  // -1 for null
+  Hold       hold;
+  bool       planned;  // the latest UV or valve change was commanded
+  TestRecord test;
+  bool       interlock_latched;  // interlock_fault
+};
+
+// The `io` task's own limit on FR-UV9. Relay 1 on with UV off is only ever a test, so past
+// kTestMaxMs of it the relay goes off, whatever logic last asked for.
+class HoldGuard {
+ public:
+  static constexpr uint32_t kPassMs = 40;  // the io period: act on the last pass inside the limit
+  // What to drive. Call on every pass.
+  Outputs limit(Outputs want, uint32_t ms);
+  bool    tripped() const { return tripped_; }
+
+ private:
+  bool     timing_  = false;
+  bool     tripped_ = false;
+  uint32_t since_   = 0;
+};
+
 class Interlock {
  public:
   Interlock(const config::Config& cfg, storage::LatchStore& latches, alerts::AlertSink& alerts);
@@ -172,17 +238,24 @@ class Interlock {
   // Something wants the valve open, whether or not the interlock allows it.
   bool    openWanted() const { return wantValveOpen(); }
 
+  // The stored result, before begin(): a reset during a test then replaces it.
+  void restoreTest(const TestRecord& t) { test_ = t; }
+
   // One evaluation. Call at the logic rate with fresh debounced inputs.
   void tick(const Inputs& in, Now now);
 
   Outputs outputs() const { return Outputs{uv_power_, valve_relay_}; }
 
-  // --- commands from HA (contract §4.1, §4.2). None can clear a latch. ---
-  CmdResult uvCommand(UvCmd cmd, Now now);
-  CmdResult valveCommand(ValveCmd cmd, Now now);
+  // --- commands (contract §4.1, §4.2, §4.2b). None can clear a latch. Source::Panel is for the
+  // ui task only, after its confirm guard: it sets and releases the panel hold. ---
+  CmdResult uvCommand(UvCmd cmd, Now now, Source src = Source::Remote);
+  CmdResult valveCommand(ValveCmd cmd, Now now, Source src = Source::Remote);
+  CmdResult systemCommand(SystemCmd cmd, Now now, Source src = Source::Remote);
 
   // --- panel (FR-UI3, FR-UI4). The ui task calls these after its confirm guard. ---
+  // Everything off now, with no wait and no test. Sets the hold.
   void panelShutdown(Now now);
+  // The system on, and the hold released.
   void panelEnable(Now now);
   // Clears every safety latch: persists the clear, then clears the alerts. A condition
   // still present latches again on the next tick, as a new record.
@@ -191,20 +264,30 @@ class Interlock {
   // --- state ---
   bool anyLatch() const;
   bool latched(alerts::AlertId id) const;
-  bool shutdownHeld() const { return shutdown_; }
+  // What the panel's button turns back on.
+  bool shutdownHeld() const { return hold_ != Hold::None; }
+  Hold hold() const { return hold_; }
+  bool testing() const { return testing_; }
+  const TestRecord& lastTest() const { return test_; }
+  uint32_t testRevision() const { return test_rev_; }  // moves with each new result
+  void     forgetTest();                               // FR-C9
   // FR-V10: seconds a planned close must still wait. 0 with the valve closed, or powered for
   // long enough. Protective closes never ask.
   uint32_t openHoldLeft(Now now) const;
+  // Seconds a planned restart must wait: openHoldLeft(), or the rest of a test.
+  uint32_t restartHoldLeft(Now now) const;
 
-  UvView    uvView(Now now) const;
-  ValveView valveView(Now now) const;
+  UvView     uvView(Now now) const;
+  ValveView  valveView(Now now) const;
+  SystemView systemView(Now now) const;
 
   PersistedModes persistedModes() const;
   uint32_t       modesRevision() const { return modes_rev_; }
 
  private:
-  // Latch slots, in storage::latch_index order.
-  enum Latch : uint8_t { kUvFault, kUvSense, kCircuit, kBranch, kLatchCount };
+  // Latch slots, in storage::kLatchAlerts order.
+  enum Latch : uint8_t { kUvFault, kUvSense, kCircuit, kBranch, kInterlock, kLatchCount };
+  static_assert(kLatchCount == storage::kLatchCount, "one slot per stored latch");
 
   bool manual() const { return cfg_.controlMode() == ControlMode::Manual; }
   void latch(Latch l, const char* reason, Now now);
@@ -225,7 +308,23 @@ class Interlock {
   // First reason the valve can't open now, ignoring boot/command/no_request and the dwell.
   // skip_on_the_way: don't count UV that's coming (uvOnTheWay) as a blocker.
   ClosedReason interlockBlocker(Now now, bool skip_on_the_way) const;
-  void         closeValve(Now now);
+  // The same for opening, or asking to: a UV-off in force and a panel hold block that too. They
+  // don't close a valve that's open, because the planned UV-off will.
+  ClosedReason openBlocker(Now now, bool skip_on_the_way) const;
+  ClosedReason latchReason() const;  // None without a latch
+  // `planned`: it belongs to a commanded UV-off.
+  void         closeValve(Now now, bool planned = false);
+  void         setHold(Hold h);
+  void         powerUvOff(UvOffReason why, Now now);
+  UvOffReason  commandedOff() const;
+  uint32_t     uvOffWait(Now now) const;  // FR-UV4 and FR-V10
+  const char*  uvOffWaitReason(Now now) const;
+  // FR-UV9.
+  bool         canTest(Now now) const;
+  uint32_t     testLimitMs() const;
+  uint32_t     testLeftS(Now now) const;
+  void         stepTest(Now now);
+  void         endTest(TestResult r, uint32_t drop_ms, Now now);  // opens Relay 1
   // FR-V10: follows DI 1 through the valve's powered span.
   void         trackPower(Now now);
   void         endSpan(Now now);
@@ -274,8 +373,19 @@ class Interlock {
   bool        close_unsure_    = false;  // `valve_close_unconfirmed` is active
 
   // Holds
-  bool shutdown_ = false;
+  Hold hold_       = Hold::None;
   bool mains_loss_ = false;
+
+  // FR-UV9. While testing_, UV is off and Relay 1 is on.
+  bool       testing_       = false;
+  Now        test_since_{0, 0};
+  bool       keep_request_  = false;  // an open request made during the test outlives its close
+  TestRecord test_;
+  uint32_t   test_rev_      = 0;
+
+  // Contract §3.13 `planned`: the relays' latest change, and whether a command is behind the next.
+  bool commanded_ = false;
+  bool planned_   = false;
 
   ControlMode last_control_ = ControlMode::Manual;
   uint32_t    modes_rev_    = 0;

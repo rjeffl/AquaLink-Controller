@@ -99,7 +99,8 @@ struct Device {
     boot(Kind::Cold);
   }
   clock::Now now() const {
-    return clock::Now{static_cast<uint32_t>(ms / 1000), kT0 + static_cast<int64_t>(wall_ms / 1000)};
+    return clock::Now{static_cast<uint32_t>(ms / 1000), kT0 + static_cast<int64_t>(wall_ms / 1000),
+                      static_cast<uint32_t>(ms)};
   }
   void drive(bool uv, bool valve) {
     uv_drops += ac && !uv;
@@ -236,6 +237,8 @@ void test_record_round_trip() {
   a.carry.close_unsure = true;
   a.carry.open_hold_s  = 600;
   a.spares             = 0x0A;
+  a.carry.hold         = interlock::Hold::System;
+  a.carry.testing      = true;
   warm::save(mem, a);
   TEST_ASSERT_TRUE(warm::load(mem, &r));
   TEST_ASSERT_EQUAL(UvReset::Off, r.uv_reset);
@@ -256,6 +259,8 @@ void test_record_round_trip() {
   TEST_ASSERT_EQUAL_UINT32(5001, r.carry.opened_s);
   TEST_ASSERT_EQUAL_UINT16(600, r.carry.open_hold_s);
   TEST_ASSERT_EQUAL_HEX8(0x0A, r.spares);
+  TEST_ASSERT_TRUE(r.carry.hold == interlock::Hold::System);
+  TEST_ASSERT_TRUE(r.carry.testing);
   a.spares = 0xFF;  // K1 and the input pins can't get in
   warm::save(mem, a);
   TEST_ASSERT_TRUE(warm::load(mem, &r));
@@ -297,9 +302,10 @@ void test_any_flipped_bit_or_version_invalidates() {
     warm::Record r;
     TEST_ASSERT_FALSE(warm::load(mem, &r));
   }
-  // Another version with a good checksum, as an OTA could leave: FW-23's was 1. Or a K bit that
-  // isn't a spare's.
-  for (auto [at, v] : {std::pair<size_t, uint8_t>{4, 1}, {4, 3}, {42, 0x01}, {42, 0x10}}) {
+  // Another version with a good checksum, as an OTA could leave: FW-23's was 1 and
+  // FW-26's 2. Or a K bit that isn't a spare's, a latch or a hold that doesn't exist.
+  for (auto [at, v] : {std::pair<size_t, uint8_t>{4, 1}, {4, 2}, {4, 4}, {42, 0x01}, {42, 0x10},
+                       {15, 0x20}, {43, 3}}) {
     uint8_t mem[warm::kMemLen];
     std::memcpy(mem, good, sizeof mem);
     mem[at]            = v;
