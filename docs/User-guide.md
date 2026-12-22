@@ -41,7 +41,7 @@ before the filter.
 | Red | A fault or an alarm, by name |
 | Gray | Off on purpose, or the valve is shut |
 
-The panel's status light follows the banner: green, amber, red, or dark for gray.
+The small light by the reset switch follows the banner: green, amber, red, or dark for gray.
 
 `--` for the pressure means that the reading is missing or that pressure sensing is off.
 
@@ -65,6 +65,11 @@ If the panel can't do what you asked, the banner says `NOT DONE` and why.
 ![Control and confirm screens](./img/panel-control.png)
 
 The white frame marks the item that **Change** acts on.
+
+### Buzzer
+
+It's off by default (`buzzer`). When on, a fault beeps every 10 seconds until you press any button, and
+a new warning chirps once.
 
 ### Info pages
 

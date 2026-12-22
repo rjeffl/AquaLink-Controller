@@ -8,20 +8,20 @@ One file per bench task: `<task-id>.md`, such as `BN-03.md`. Tasks are defined i
 Update this section whenever the bench wiring or the image on it changes, so the next
 session starts from what's actually on the bench.
 
-**As of 2026-12-22, after FW-27:**
+**As of 2026-12-22, after FW-28:**
 
-- **Image (2026-12-22):** `env:stamplc` from `fw-27-interlock-test` (`ab16f16`), running from
-  `ota_0`. `ota_1` has FW-12's `da5a8b7`, which can't read the modes this image saves (see
-  [FW-27](./FW-27.md)). `pressure` is at `observe`; every other feature is `off`.
+- **Image (2026-12-22):** `env:stamplc` from `fw-28-panel-screens` (`27b9cd2`), running from
+  `ota_0`. `ota_1` has `05ca9f3`, the same firmware with gray page titles. `pressure` is at `observe`; every other feature is `off`.
   Reset options: hold UV, and **close** the valve (changed at the panel, 2026-12-20; the default is
   reopen). Spare `relay4` is enabled. P1 and P2 hold the spare MIPAN's calibration, against an
   unverified gauge. USB is unplugged; WiFi at 192.168.2.162, TCP console on port 2323 (password set
   in NVS, same as `secrets.h`). It's on the live HA broker as the real device, with
   HA-01's package and alerts live.
-- **Mode:** `manual`, **water system off and K4 off (not ready)**, valve closed, no latches, no panel hold.
+- **Mode:** `manual`, **water system off and K4 off (not ready)**, valve closed, no latches. **Panel
+  hold on the system:** HA and the console are refused until UV is turned on at the panel.
   Turn UV on before K4: ready with UV off latches `uv_sense_fault`. With UV on and ready, turning K4 off
   latches `uv_fault`. To shut down, turn the water system off, then K4 off within `uv_sense_settle_s` (5 s).
-  Last checked 2026-12-22 22:01 UTC. DI 3 (mains) read on.
+  Last checked 2026-12-22 23:15 UTC. DI 3 (mains) read on.
 - **Power:**
   - Controller: the StamPLC AC module, through its 120 V breaker. 12.22 V on the DC terminal
     (2026-12-11). The box powers down only as a whole, because the AC module can't be unplugged.

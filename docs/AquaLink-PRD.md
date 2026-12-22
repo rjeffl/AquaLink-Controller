@@ -1564,7 +1564,7 @@ HA is the main interface. Screens are drawn in
 
 **FR-UI1. Overview and pages.** The overview has a banner with the overall state or the countdown in
 force, and a tile each for UV, valve, pump and pressure. Every tile has an icon and a word, so
-nothing depends on color alone. The status light follows the banner, if it shows through the door (FW-28):
+nothing depends on color alone. The status light, a small LED by the reset switch, follows the banner:
 
 | Color | Meaning |
 |---|---|
@@ -1578,7 +1578,7 @@ nothing depends on color alone. The status light follows the banner, if it shows
 Button A steps through three more pages: alerts, sensors, and device. The panel has no settings pages.
 
 **FR-UI2.** A new fault, or a new alert during one, brings back the overview, which names it. So does 60 s
-without a press. Buzzer configurable, default off.
+without a press. Buzzer configurable, default off. A press silences it until the next alert.
 
 **FR-UI3. Physical fault clear.** Button C clears latched safety faults and acknowledges other
 alerts. It's offered only when there's something to clear, names it, and needs a second press. It's
@@ -1589,7 +1589,8 @@ clear, and log-only alerts are left alone.
 water system; in `manual`, UV and the valve separately. The selected item is marked. A confirm screen
 shows the present and new state, and cancels after 5 s.
 - **Turning UV or the system off** says "Close ball valve first". Once the valve has opened after an off, the
-  overview says "Open the ball valve" for 5 minutes.
+  overview says "Open the ball valve" for 5 minutes, or until the Droplet shows flow once it feeds the
+  controller (FW-13).
 - **During an off countdown,** B offers "Off now, no test": the valve closes and UV turns off at once.
 - **A new safety latch closes the control screen,** so a press meant for it can't clear the fault. Control can be
   opened again under a latch, because UV must be possible to turn off then.
