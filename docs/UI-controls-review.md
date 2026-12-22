@@ -1,7 +1,9 @@
 # UI controls review
 
 **Date:** 2026-12-21
-**Status:** open, waiting for Jeff's review. Plan task: FW-27
+**Status:** settled 2026-12-22. The decisions are in [`UI-recommendations.md`](./UI-recommendations.md) §6 and PRD
+D37–D40; the work is plan tasks FW-27, FW-28 and HA-10. This brief is kept as the record of the controls
+as they were before.
 **Covers:** the panel and Home Assistant (HA), as they work in the FW-12 firmware and today's
 dashboard
 
