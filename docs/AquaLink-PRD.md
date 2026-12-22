@@ -1,8 +1,8 @@
 # AquaLink — Water System Controller PRD
 
-**Version:** 0.26
-**Date:** 2026-12-20
-**Supersedes:** v0.25 (2026-12-20). Earlier versions are in [`archive/`](./archive/) and git history
+**Version:** 0.27
+**Date:** 2026-12-22
+**Supersedes:** v0.26 (2026-12-20). Earlier versions are in [`archive/`](./archive/) and git history
 **Status:** Draft for review
 **Review record:** [`archive/AquaLink-PRD-v0.2-review.md`](./archive/AquaLink-PRD-v0.2-review.md)
 **Hardware selection:** [`Hardware-selection-v0.4.md`](./Hardware-selection-v0.4.md),
@@ -12,6 +12,19 @@ below are not used in this document)
 **Implementation plan:** [`Implementation-plan.md`](./Implementation-plan.md)
 **MQTT and interface contract:** [`mqtt-contract.md`](./mqtt-contract.md)
 
+> **Changes from v0.26.** The controls review is settled (FW-27, [`UI-recommendations.md`](./UI-recommendations.md)).
+> - **One water-system control** for HA, the panel and the console (FR-A10, D37). Off is saved. Something
+>   turned off at the panel is turned back on only at the panel, even after a power cut.
+> - **Interlock test on every planned UV-off** (FR-UV9, D38), which latches a new fault if the Viqua
+>   contact doesn't cut the valve's power. RISK-18 is new.
+> - **`auto` once installed** (D39). The firmware default stays `manual`.
+> - **More settings from HA** (D40): control mode, after-reset settings, features, spare enables and
+>   log-only. FR-V9, FR-A8, FR-A9, FR-C1 and FR-C8 follow.
+> - **Panel redesigned** (§9): a color overview, separate control and clear buttons, no settings.
+> - **Alerts notify one by one in HA** (FR-D6), and planned changes don't notify (FR-HA11).
+> - **The manual ball valve** below the motorized valve is now in §2. The away sequence closes it, then
+>   turns UV off, then the valve (FR-HA3), the reverse of before.
+>
 > **Changes from v0.25.** FW-09 fills in what FR-P3, FR-P4, FR-P7 and FR-P9 left open: what a
 > calibration point's volts mean, how long a fault takes to end, what "stable" is, when an
 > auto-zero is refused, and how long a low pressure must last. The stable band, the largest
@@ -254,6 +267,8 @@ Well pump ────────┤
                                           │
                                    Motorized valve (MSV00039)
                                           │
+                                   Manual ball valve
+                                          │
                                   13" vertical 3/4" PEX ── [Droplet]
                                           │
                                         House
@@ -279,6 +294,7 @@ low-pressure cutoff that latches out and requires manual reset.
 | P2 | Honeywell MIPAN2XX100PSAAX, post-filter / pre-UV, same |
 | Transducer supply | Dedicated 5 V supply. **Retired in v0.4**: the transducers move to the StamPLC's 5 V (§6.5) |
 | Valve | U.S. Solid MSV00039, 12 V open / 0 V closed, ~5 W |
+| Manual ball valve | Immediately downstream of the motorized valve (Jeff, 2026-12-22). Closed by hand before a long shutdown. Not sensed |
 | Valve supply | Existing 12 V supply. **Retired in v0.4**: the valve moved to a fused branch of the controller 12 V (D21). **v0.20 keeps it** (D31, §6.5): the existing 12 V, 2 A wall supply, on the UPS, still feeds the valve through the Viqua contact |
 | Flow | **Droplet (installed).** Clamp-on ultrasonic on the 13" vertical PEX span. MQTT device `droplet-49B0`. Pipe detection and a 1-gal flow calibration were run around 2026-11-10 |
 | UPS | Liebert PST5, 350 VA, on a generator-backed circuit |
@@ -403,7 +419,8 @@ anything analytical lives in HA and may.**
 **Firmware does what HA can't do adequately:** anything time-critical or safety-related.
 Sequences and convenience automation, such as the guided away shutdown and return
 (FR-HA3, FR-HA4) or a scheduled startup, belong in HA, using the same UV and valve commands
-a person would. Firmware still enforces the interlock and latches on every such command.
+a person would. Firmware still enforces the interlock and latches on every such command. The water-system
+control and its interlock test (FR-A10, FR-UV9) are in firmware, because the test has to act before HA could react.
 
 The Droplet dependency is acceptable because it sits entirely on the analytical side. If
 Droplet, HA, or the network fails, the water system keeps operating safely, and only the
@@ -654,6 +671,28 @@ sense path can't sit undetected behind a "ready" reading.
 > The series interlock still protects the house when DI 2 fails. FR-UV8 exists so that
 > FR-UV6's fault detection can't fail silently.
 
+**FR-UV9. Interlock test (D38).** A planned UV-off proves that the Viqua contact cuts the valve's
+power by itself. It runs whenever a command turns UV off (FR-A10, or UV alone) while the valve is
+powered open, UV is ready and no fault is latched:
+
+1. Wait out FR-UV4's minimum on-time and FR-V10's minimum open time, as for any planned UV-off.
+2. Turn UV power off and **keep Relay 1 energized**. This is the one case where firmware doesn't
+   open Relay 1 as soon as UV isn't ready.
+3. **Pass:** DI 1 loses 12 V and DI 2 reads not-ready, with DI 5 still live. Open Relay 1.
+4. **Fail:** DI 1 still has 12 V at the limit, `interlock_test_s` (default and maximum 10 s). Open Relay 1
+   and latch an **interlock fault**: valve held closed, cleared only at the panel, like FR-UV6.
+5. **Inconclusive:** the branch dies (DI 5), or anything in the next rule ends the test. Open Relay 1.
+
+- **Anything protective ends the test at once** and opens Relay 1: a latch, a mains-loss shutdown, an
+  immediate panel off (FR-UI4) or any reset. If DI 2 stays at "ready", FR-UV8 latches at its settling
+  time, usually before the limit.
+- **It never runs for a fault, a mains loss, a restart or a valve-only close.**
+- The latest result, its time and how long the contact took are saved and published. A failure always alerts.
+
+> R-LEGACY-1 still holds: the Viqua contact stays in series, and the test shows that it works. The accepted
+> exposure is up to 10 s of water past an unlit lamp if that contact is stuck. Closing the manual ball valve
+> first removes it, and every off prompt says so. Firmware can't sense that valve and never assumes it's closed.
+
 ### 5.5 Valve control
 
 **FR-V1.** Control the valve's 12 V feed via Relay 1's **NO** contact, downstream of the Viqua
@@ -707,8 +746,8 @@ firmware may turn UV on or open the valve by itself.
 - **`auto`:** firmware opens the valve whenever the interlock allows, and restores UV after
   a reboot or a mains-loss shutdown. It's kept and built, but off while the mode is `manual`.
 - **Protective actions are the same in both.** The mode governs only the step back on.
-- The mode is changed only at the panel or the service console (FR-DX6), confirm-guarded,
-  never over MQTT. Contract §4.0 has the detail.
+- The mode is changed from HA or the service console, confirm-guarded (FR-C1). Contract §4.0 has the
+  detail. **The installed system runs in `auto`** (D39), set at cutover; `manual` is for service and testing.
 
 **FR-V10. Minimum open time.** The MSV00039 is a 2-wire auto-return valve: it closes on an
 internal capacitor, charged while the valve is powered. U.S. Solid says to power it for
@@ -719,10 +758,10 @@ read 2026-12-19). Once opened, keep the valve powered for a configurable minimum
 - **Planned closes wait.** A close command, a UV-off command (which would drop the valve's
   12 V at the Viqua contact), a console reboot or an OTA restart is deferred until the minimum
   has passed, and the time left is reported.
-- **Protective closes never wait.** A latch, UV not ready, a mains-loss shutdown or a panel
-  shutdown de-energizes Relay 1 at once. Firmware never delays one to charge the capacitor.
+- **Protective closes never wait.** A latch, UV not ready (except during FR-UV9's test), a mains-loss
+  shutdown or an immediate panel off (FR-UI4) de-energizes Relay 1 at once. Firmware never delays one to charge the capacitor.
 - **An early close is reported.** If the valve loses power before the minimum for any reason,
-  raise a warning that it may not have closed fully, naming the manual gate valve as the
+  raise a warning that it may not have closed fully, naming the manual ball valve as the
   backup. The valve has no position feedback, so firmware can't confirm it. This includes an
   unplanned controller reset, so the open time must be recoverable at the next boot.
 
@@ -864,7 +903,7 @@ off, pump breaker off — which makes decay measurement clean and unambiguous. R
 curve and alert on decay exceeding a baseline established during commissioning.
 
 **FR-D6. System health summary.** Publish one roll-up state (`ok`, `attention`, `fault`) with a
-human-readable reason, so HA drives one notification rather than twenty.
+human-readable reason. HA shows the roll-up, and notifies for each alert at that alert's own level (FR-HA11).
 
 **FR-D7.** All alerts are latched with timestamps, individually acknowledgeable, and rate-limited.
 Latched *safety* faults (§5.4, §5.5) require the physical panel button; informational alerts may
@@ -881,14 +920,18 @@ every 10 minutes. It's stale when nothing has arrived for 30 minutes (configurab
 `homeassistant/status` is `offline` (contract §4.3).
 
 **FR-HA3. Away shutdown is guided, not automatic.** For away periods over 24 hours the established
-practice is a full manual shutdown. HA supports this with a guided sequence: close the
-valve, cut UV power, then prompt for the well pump breaker, confirming each step. It does not
-run autonomously on an away signal. **It runs in HA**, as a script that sends the ordinary
-`cmd/valve` and `cmd/uv` commands; firmware has no sequence of its own (§4.2).
+practice is a full manual shutdown. HA supports this with a guided sequence: prompt to close the
+manual ball valve, turn the water system off (FR-A10, with FR-UV9's test), show the test result, then
+prompt for the well pump breaker, confirming each step. It does not run autonomously on an away
+signal. **It runs in HA**, as a script that sends `cmd/system`.
 
 **FR-HA4. Away return is guided.** On return, an HA sequence confirms the breaker is on,
-powers UV, awaits ready, and opens the valve (`open_request` in `manual` control mode,
-`auto` in `auto`), presenting the decay-test result gathered during the away period.
+turns the water system on, waits for the valve to open, then prompts to open the ball valve, presenting the decay-test result gathered during the away period.
+
+**FR-HA11. Notifications.** Every alert has its own level in HA, including those the controller adds later.
+Changes that someone commanded, such as a planned shutdown and its valve close, share one "planned
+change" level that only logs by default. A failed interlock test is never treated as planned. A mute that
+covers safety faults ends by itself.
 
 ### 5.10 Home Assistant analytics
 
@@ -1393,8 +1436,7 @@ to 20 ms. Log the write's result for a console that attaches later.
   they differ from it, that's a mismatch, and every relay goes off.
 - **Chip resets aren't covered.** Power-on, brownout and USB resets drop both relays in
   hardware (§4.4).
-- **Local settings only.** Both are set from the panel or the service console, confirm-guarded,
-  never over MQTT, and are reported in `state/health` with what the last boot did. A change
+- **Set from HA or the service console,** confirm-guarded (FR-C1), and reported in `state/health` with what the last boot did. A change
   takes effect at the next reset and moves no relay.
 
 The display library pulses GPIO 3 during startup, which resets both expanders and would drop a
@@ -1404,8 +1446,8 @@ read below 12.14 V. The AC relay's contact had no load, so it's watched at cutov
 
 **FR-A9. Spare relays (D36).** Relays 2–4 can be switched `on` and `off` from HA, for bench use and
 future needs.
-- **Enabled one at a time:** each has a local setting, default off, changed only from the panel or
-  the service console. A disabled relay stays off and refuses commands.
+- **Enabled one at a time:** each has a setting, default off, changed from HA or the service
+  console (FR-C1). A disabled relay stays off and refuses commands.
 - **Never the safety relays:** no spare-relay command can name Relay 1 or the AC relay, and nothing
   about a spare reaches the interlock.
 - **Through a reset:** as FR-A8 says, with the other relays.
@@ -1413,6 +1455,19 @@ future needs.
 - **Wiring rule:** on the installed panel, no spare relay is wired into the valve branch or across
   the Viqua contact. That would put a firmware-driven contact where the interlock relies on an
   independent one (R-LEGACY-1). On the bench, with no valve connected, K4 stands in for the Viqua.
+
+**FR-A10. Water-system control (D37).** One on/off control for UV and the valve together, from HA, the
+panel or the console, in both control modes.
+- **`on`:** UV on, and the valve opens through the interlock when UV is ready. Refused while a
+  safety fault is latched.
+- **`off`:** a planned UV-off with the interlock test (FR-UV9). The valve closes with it.
+- **Off is saved.** No boot, reset, mains return or mode change turns the system back on.
+- **What's turned off at the panel is turned on only at the panel.** That covers the system, UV and the
+  valve, and is saved through a power loss. HA and the console are refused, and HA shows why. It
+  protects someone working on the plumbing. An off from HA can be undone anywhere.
+- **Progress is published:** what it's waiting for, the seconds left, and whether the latest change was
+  commanded.
+- UV and the valve also keep their own commands (FR-V5), for service.
 
 ### 7.4 Time
 
@@ -1439,11 +1494,14 @@ Payload fields, units, cadence, command validation and the Discovery entity list
 | `state/power` | pub | mains present, ride-through history, enclosure temp, supply voltage |
 | `state/temperature` | pub | tank, UV chamber and pipe-air temperatures, probe faults (§5.11) |
 | `state/anomaly` | pub | unmetered draw, decay rate, low-pressure warning, Droplet freshness |
+| `state/system` | pub | Water-system state, what it's waiting for, panel hold, last interlock test (FR-A10, FR-UV9) |
 | `state/health` | pub, retained | roll-up, active alerts, reasons |
 | `state/config` | pub | Current runtime configuration (FR-C1) |
 | `event/outage` | pub | Summary after each reconnect (FR-A2) |
 | `event/command` | pub | Result of each inbound command: accepted, deferred, rejected (FR-A5) |
 | `diag/raw` | pub | Raw diagnostics, only while enabled (FR-DX2) |
+| `cmd/system` | sub | `on` / `off` (FR-A10) |
+| `cmd/setting` | sub | One operating setting (FR-C1) |
 | `cmd/uv` | sub | `on` / `off` / `auto` |
 | `cmd/valve` | sub | `auto` / `closed` / `open_request`, per control mode (FR-V9) |
 | `cmd/hydrant` | sub | `on` / `off` — expires per FR-D2 |
@@ -1465,7 +1523,8 @@ Payloads are JSON; Discovery uses a single device entry so all entities group un
 dashboard work without templating.
 
 **FR-M2.** Binary sensors for pump running, mains present, UV ready, valve open, unmetered draw,
-and each latched fault. Switches for UV power. Buttons for hydrant toggle and service actions.
+and each latched fault. Switches for the water system, UV power and the
+valve. Selects for operating settings (FR-C1). Buttons for hydrant toggle and service actions.
 Numbers for user-adjustable thresholds.
 
 **FR-M3.** Latched safety faults appear in HA as **read-only** — visible, alertable, not
@@ -1487,27 +1546,52 @@ which matters because the model's constants will be refined over the first year 
 
 ## 9. Local UI
 
-**FR-UI1.** Display pages via the three buttons: summary (pressures, pump, valve, UV);
-pump and tank stats; alerts and latched faults; network and device info.
+The panel is in a closet behind a smoked door and is rarely used, so it's built to be read at a glance.
+HA is the main interface. Screens are drawn in
+[`img/panel-proposal.svg`](./img/panel-proposal.svg).
 
-**FR-UI2.** Any active fault forces the display to the alert page. Buzzer configurable, default
-off.
+**FR-UI1. Overview and pages.** The overview has a banner with the overall state or the countdown in
+force, and a tile each for UV, valve, pump and pressure. Every tile has an icon and a word, so
+nothing depends on color alone:
 
-**FR-UI3. Physical fault clear.** A dedicated, confirm-guarded button action clears latched safety
-faults. This is the only path — required by FR-UV6.
+| Color | Meaning |
+|---|---|
+| Green | Water on with no alerts; pump running |
+| Amber | Warning, or waiting |
+| Red | Safety fault or alarm |
+| Gray | Off on purpose, closed or idle |
+| Blue | UV on and ready |
+| Teal | Valve powered open |
 
-**FR-UI4. Panel shutdown and enable.** The water system can be shut down and re-enabled entirely
-from the panel, with the network down. Confirm-guarded.
+Button A steps through three more pages: alerts, sensors, and device. The panel has no settings pages.
+
+**FR-UI2.** A new fault, or a new alert during one, brings back the overview, which names it. So does 60 s
+without a press. Buzzer configurable, default off.
+
+**FR-UI3. Physical fault clear.** Button C clears latched safety faults and acknowledges other
+alerts. It's offered only when there's something to clear, names it, and needs a second press. It's
+the only way to clear a safety fault (FR-UV6).
+
+**FR-UI4. Panel control.** Button B opens control, which works with the network down. In `auto` it offers the
+water system; in `manual`, UV and the valve separately. The selected item is marked. A confirm screen
+shows the present and new state, and cancels after 5 s.
+- **Turning UV or the system off** says "Close ball valve first". Once the valve has opened after an off, the
+  overview says "Open the ball valve" for 5 minutes.
+- **During an off countdown,** B offers "Off now, no test": the valve closes and UV turns off at once.
+- **A safety latch closes the control screen,** so C then always means clear.
 
 ---
 
 ## 10. Configuration, calibration, commissioning
 
 **FR-C1.** All thresholds, intervals, and calibration constants in NVS with compile-time defaults,
-and viewable on the display. Thresholds and intervals are settable over MQTT (contract §4.6).
-Calibration constants, the device ID, broker credentials, `control_mode`, `uv_reset`,
-`valve_reset` and the feature settings (FR-C8) are set only from the panel or the service console
-(FR-DX6).
+and viewable in HA or the console. Thresholds and intervals are settable over MQTT (contract §4.6).
+- **Operating settings** (D40) are set from HA or the console, one at a time and confirm-guarded:
+  `control_mode`, `uv_reset`, `valve_reset`, the feature settings (FR-C8), spare enables (FR-A9, FR-DI4) and
+  each informational alert's log-only setting. None can bypass the interlock, clear a latch or lift a
+  panel hold.
+- **Console only** (FR-DX6): calibration constants, the device ID, network and broker credentials, passwords,
+  Modbus commissioning and the bench data reset.
 
 **FR-C2.** Config schema versioned, with defined migration or reset-with-warning on mismatch.
 
@@ -1560,8 +1644,7 @@ always active.
 | `observe` | Yes | Listed as log-only, never notified | No |
 | `on` | Yes | Yes, except those still log-only until Phase 3 | `mains` only: the mains-loss shutdown (FR-PW4) |
 
-- **Local settings only:** set from the panel or the service console, confirm-guarded, never over
-  MQTT, and reported in `state/health`. A missing or unreadable setting is `off`.
+- **Set from HA or the service console,** confirm-guarded (FR-C1), and reported in `state/health`. A missing or unreadable setting is `off`.
 - **The interlock doesn't depend on them.** No feature's data reaches it, except the mains-loss
   shutdown with `mains` at `on`.
 - **A rule that uses several features** runs when all of them are at least `observe`, and
@@ -1621,8 +1704,8 @@ fragmentation is then visible in HA's history, during the soak and in service.
 ## 12. Phasing
 
 **The valve goes first (D28).** The motorized valve, with the Viqua contact in series, is the
-only fail-safe between a failed UV lamp or controller and the house; the manual gate valves
-in series don't act on their own. Pressure, pump, and flow are information only. The
+only fail-safe between a failed UV lamp or controller and the house; the manual valves
+in series, including the ball valve just downstream, don't act on their own. Pressure, pump, and flow are information only. The
 existing Z-Wave and Indigo system keeps running and is retired in stages as AquaLink takes
 over each part. Task-level detail is in the [implementation plan](./Implementation-plan.md).
 
@@ -1665,6 +1748,7 @@ still need site work that no bench can do: calibration, pump thresholds and base
 - Pump on/off from the Hawkeye H800 legacy current switch on DI 4
 - Local panel display, shutdown/enable, physical fault clear
 - MQTT and HA Discovery for the valve, UV, pump on/off and health; home/away from HA
+- Control mode set to `auto` once the cutover checks pass (D39)
 - P1 and P2 rewired to the Waveshare and Grove 5 V, the CCT40-203 on the pump feed, the
   mains-sense adapter on DI 3, and the thermistor divider resistors fitted
 - `pressure`, `pump`, `mains` and `droplet` at `observe`; `temperature` at `off`
@@ -1812,6 +1896,10 @@ Waveshare runs on 12 V); the dedicated 5 V transducer supply (D22).
 | D34 | Full firmware build before cutover | **Closed 2026-12-20** — every feature through Phase 2 is built, bench-tested and soaked as one image before installation, then activated in stages with FR-C8. Reason: all wiring through Phase 2 is made on day 1, and the bench allows faults that can't be tried on the live water system. Costs: a later cutover, and more code in the image that first drives the valve (RISK-17). Cutover order (D28) is unchanged |
 | D35 | Console when WiFi is down | **Closed 2026-12-20** — USB serial. The port stays reachable in the production enclosure, so the BLE console (FW-20) is dropped, along with its RAM and radio use |
 | D36 | Spare relays and inputs | **Closed 2026-12-20** — K2–K4 and DI 6–8 are usable from HA, each enabled locally (FR-A9, FR-DI4), and stay in the production build. Reason: K4 as the Viqua contact, K3 on mains sense and K2 on DI 4 let the soak run unattended, and they leave room for later needs |
+| D37 | Everyday control | **Closed 2026-12-22** — one water-system on/off for HA, panel and console (FR-A10). Off is saved, and a panel off is released only at the panel. Reason: in `auto`, a panel shutdown was lost at the next power cut or restart |
+| D38 | Interlock test | **Closed 2026-12-22, approved by Jeff** — a planned UV-off holds Relay 1 for up to 10 s to see the Viqua contact cut the valve's power (FR-UV9). It keeps the test Jeff makes by hand today, which firmware would otherwise prevent |
+| D39 | Control mode once installed | **Closed 2026-12-22** — `auto`, set at cutover. Water returns by itself after a power cut; latches, a saved off and a panel hold still keep it off. The firmware default stays `manual` |
+| D40 | Settings from HA | **Closed 2026-12-22** — operating settings move from local-only to HA and the console (FR-C1), because HA is the main interface and the panel loses its settings pages. HA access stays admin-only |
 
 ---
 
@@ -1833,9 +1921,10 @@ Waveshare runs on 12 V); the dedicated 5 V transducer supply (D22).
 | RISK-12 | Valve inrush on the shared 12 V browns out the controller | **Retired 2026-12-19, by design.** DP-01 measured 0.692 A over 250 ms, 94 % of the AC module with the other loads; the separate valve supply (D31) takes that current off the controller's 12 V |
 | RISK-13 | A short on the Waveshare feed trips the AC module and resets the controller; PWR-485's 2 A fuse is above the module's 1 A | Watertight enclosure; internal wiring strapped down; power connections checked for shorts before first live power; the valve closes on power loss (R-LEGACY-2) |
 | RISK-14 | ~~The temporary single-pin RS485 connectors work loose~~ | **Retired 2026-12-18:** replaced with the proper 3.96 mm connector. FR-P1's freshness detection still flags a lost bus as all channels stale at once |
-| RISK-15 | The valve loses power within about a minute of opening, before its capacitor is charged, and doesn't close fully. A UV fault, power loss or controller reset can all cause it, and the hardware interlock doesn't prevent it | Planned closes wait (FR-V10); an early close raises a warning; the manual gate valves are the backup. Present in the existing system too |
+| RISK-15 | The valve loses power within about a minute of opening, before its capacitor is charged, and doesn't close fully. A UV fault, power loss or controller reset can all cause it, and the hardware interlock doesn't prevent it | Planned closes wait (FR-V10); an early close raises a warning; the manual ball valve is the backup, and is closed first for a planned shutdown. Present in the existing system too |
 | RISK-16 | A held relay stays on with no working firmware behind it, after a hang, a crash loop or a bad saved record | The Viqua contact still closes the valve in hardware; checked record, 10 s validation limit and crash-loop guard (FR-A8), each shown on the bench except the 10 s limit (BN-08, 2026-12-19); either relay can be set back to off |
 | RISK-17 | A fault in a monitoring feature resets the controller that drives the valve and UV, since one image now holds everything from day 1 | Features default to `off` and don't feed the interlock (FR-C8); the interlock faults are rerun on the full build (BN-09); 7-day soak with everything `on` (BN-05); the valve fails closed, and the crash-loop guard turns the relays off (FR-A8) |
+| RISK-18 | During the interlock test, a stuck Viqua contact leaves the valve open past an unlit lamp | 10 s maximum, and usually 5 s through FR-UV8; anything protective ends it; a failure latches; the ball valve is closed first when someone is there. A shutdown from HA has nobody to close it. The contact's real drop-out time is measured at cutover |
 
 ### 15.1 Droplet drift, 2026-11-03 to 11-14
 

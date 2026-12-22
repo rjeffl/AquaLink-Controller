@@ -4,8 +4,19 @@
 **Implements:** [PRD v0.7](./AquaLink-PRD.md) §8.1, §8.2, FR-M1 to FR-M4, FR-D6, FR-D7
 **Consumers:** FW-04 (alert registry), FW-03 (interlock, through the alert interface),
 FW-07 and later comms tasks, HA-01 and later HA tasks
-**Status:** Accepted, revision 13 (2026-12-20). Later changes are numbered revisions with a
+**Status:** Accepted, revision 14 (2026-12-22). Later changes are numbered revisions with a
 note here.
+
+> **Revision 14.** From PRD v0.27 (FW-27). **Not in firmware yet.**
+> - **Water-system control** (FR-A10): `cmd/system` (§4.2b) and `state/system` (§3.13), with a switch.
+> - **Panel hold:** what's turned off at the panel is `rejected` with `panel_hold` when HA or the console
+>   turns it on. It was `deferred` with `panel_shutdown`.
+> - **Interlock test** (FR-UV9): `state/system.interlock_test`, the config key `interlock_test_s`, and the
+>   safety alert `interlock_fault`.
+> - **Operating settings over MQTT** (FR-C1): `cmd/setting` (§4.6a), which replaces the local-only rule in
+>   §3.12, §4.0, §4.0a and §5.1.
+> - **`off_reason` and `closed_reason`:** a valve close that belongs to a planned UV-off reports `command` or
+>   `panel_shutdown`, not `no_request`.
 
 > **Revision 13.** From FW-12 (pressure integration). All are in firmware.
 > - **`state/pressure`** (§3.5) and its entities ship. Its numbers have a stated resolution, and
@@ -240,9 +251,12 @@ Firmware publishes no volume. Gallon totals (`water`, `total_increasing`) are HA
 | `state/anomaly` | pub | no | 1B partial, 2 | §3.7 |
 | `state/config` | pub | no | 1B | §3.8: current runtime configuration |
 | `state/spare` | pub | no | 1A | §3.12: spare relays K2–K4 and inputs DI 6–8 (FW-26) |
+| `state/system` | pub | no | 1A | §3.13: water-system state, panel hold, interlock test (FW-27) |
 | `event/command` | pub | no | 1A | §3.9: result of every inbound command |
 | `event/outage` | pub | no | 1A | §3.11: FR-A2 summary after each reconnect |
 | `diag/raw` | pub | no | 1B | §3.10: FR-DX2, only while enabled |
+| `cmd/system` | sub | no | 1A | §4.2b: water system on or off (FW-27) |
+| `cmd/setting` | sub | no | 1A | §4.6a: one operating setting (FW-27) |
 | `cmd/uv` | sub | no | 1A | §4.1 |
 | `cmd/valve` | sub | no | 1A | §4.2 |
 | `cmd/relay2`, `cmd/relay3`, `cmd/relay4` | sub | no | 1A | §4.2a: spare relays (FW-26) |
@@ -528,8 +542,8 @@ A message the broker doesn't acknowledge isn't lost: the next summary covers tha
 
 ### 3.12 `state/spare` — 1A (FW-26)
 
-The spare relays and inputs (FR-A9, FR-DI4). Each has a local enable setting, default off, under
-§4.0's rule: set from the panel or the service console, never over MQTT.
+The spare relays and inputs (FR-A9, FR-DI4). Each has an enable setting, default off, set
+with `cmd/setting` (§4.6a) or the service console.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -539,6 +553,33 @@ The spare relays and inputs (FR-A9, FR-DI4). Each has a local enable setting, de
 
 Information only: nothing in the interlock or the features reads any of it. Relay 1 and the AC
 relay aren't here; they're in `state/valve` and `state/uv`.
+
+### 3.13 `state/system` — 1A (FW-27)
+
+UV and the valve seen as one water system (FR-A10). Published on every change, and with the other
+`state/*` topics.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `on` | boolean | The system is turned on: the UV mode isn't `off`. It doesn't mean water is flowing |
+| `phase` | see below | What it's doing now |
+| `phase_s` | integer or `null` | Seconds left, for a phase with a timer |
+| `panel_hold` | `system` \| `valve` \| `null` | Turned off at the panel, so only the panel can turn it on. `system` covers UV and the valve. Persisted |
+| `planned` | boolean | The latest UV or valve change was commanded. `false` when firmware made it by itself, such as a latch, a mains loss or recovery after a power cut |
+| `interlock_test` | object or `null` | The latest FR-UV9 test, persisted: `result` (`passed` \| `failed` \| `inconclusive`), `ts`, and `drop_s` (number, 0.1 s, UV off to 12 V gone; `null` unless `passed`). `null` if never run |
+
+| `phase` | Meaning | `phase_s` counts to |
+|---|---|---|
+| `fault` | A safety latch is set. Comes before every other phase | — |
+| `mains_loss` | A mains-loss shutdown holds it off | — |
+| `off` | UV off by command | — |
+| `off_wait` | A planned off is waiting out FR-UV4 or FR-V10 | UV off |
+| `testing` | FR-UV9's test is running | Its limit |
+| `uv_wait` | UV is waiting out its minimum off-time | UV on |
+| `uv_warming` | UV on, Viqua not ready yet | The warm-up timeout |
+| `valve_wait` | UV ready, valve waiting out its dwell | Valve open |
+| `valve_closed` | UV ready, and nothing asks the valve to open | — |
+| `on` | Valve powered open | — |
 
 ---
 
@@ -575,12 +616,11 @@ through the Zen17, and the Viqua contact keeps it safe.
   Whenever firmware turns UV off in `manual`, its mode becomes `off`, so `state/uv` and
   HA's switch show what will happen. The accepted cost: after such a boot the house has no
   water until someone turns UV on and requests the valve, then waits out the warm-up.
-- **Changing the mode is local only:** from the panel or the service console (TCP on the LAN, or
-  USB serial, which stays reachable in the production enclosure, D35), confirm-guarded and
-  persisted. No MQTT command changes it, so HA can't hand control to the firmware. It's
-  reported in `state/health.control_mode`.
-- **`uv_reset` and `valve_reset` (FR-A8)** are local settings under the same rule, reported in
-  `state/health.reset`.
+- **The mode is changed with `cmd/setting` (§4.6a) or the service console** (TCP on the LAN, or USB
+  serial, D35), and persisted. HA asks for confirmation first. It's reported in
+  `state/health.control_mode`. The installed system runs in `auto` (D39).
+- **`uv_reset` and `valve_reset` (FR-A8)** follow the same rule, reported in `state/health.reset`.
+- **A panel hold applies in both modes** (§4.2b).
 - **A change of mode changes nothing physical.** Going to `manual`, a UV mode of `auto`
   becomes `on`; a valve mode of `auto` becomes `open_request` if the valve is open, else
   `closed`. Going to `auto`, the modes stay until HA sends `auto`.
@@ -596,8 +636,7 @@ FR-C8. Five features, each `off`, `observe` or `on`: `pressure`, `pump` (the CT)
 | `observe` | Yes | Raised as `log_only`, whatever the alert's own setting | No |
 | `on` | Yes | Raised, `log_only` per the alert's own setting | `mains` only: the mains-loss shutdown (FR-PW4) |
 
-- **Local only,** under the same rule as `control_mode`: panel or service console,
-  confirm-guarded, persisted. **No MQTT command changes one**, and `cmd/config` has no key for
+- **Set with `cmd/setting` (§4.6a) or the service console,** and persisted. `cmd/config` has no key for
   one. They're reported in `state/health.features`.
 - **A missing or unreadable setting is `off`.** The unreadable one also raises `config_reset`.
 - **A topic shared with something always active** keeps publishing with a feature `off`:
@@ -614,6 +653,8 @@ FR-C8. Five features, each `off`, `observe` or `on`: `pressure`, `pump` (the CT)
 | `auto` | `manual` | `rejected`, `control_mode` |
 | `off` | either | Hold UV off until the next `on`/`auto` or a panel enable. Persisted |
 
+- **`off` runs the interlock test** (FR-UV9) if the valve is powered open. It isn't a separate command.
+- `on`/`auto` under a panel hold of `system` is `rejected` with `panel_hold`.
 - A change inside the FR-UV4 minimum on- or off-time is `deferred` and applied when the
   timer expires. A later command replaces a deferred one.
 - `off` while the valve is inside its FR-V10 minimum open time is `deferred` with
@@ -636,6 +677,7 @@ FR-C8. Five features, each `off`, `observe` or `on`: `pressure`, `pump` (the CT)
 - `closed` inside the FR-V10 minimum open time is `deferred` with `valve_min_open`, and the valve
   closes when it ends. An `open_request` or `auto` before then replaces it. Protective closes
   never wait.
+- `open_request`/`auto` under any panel hold is `rejected` with `panel_hold`.
 - There's no `open` or force-open payload (FR-V5). The valve opens only through the
   interlock, and the hardware series contact still governs (R-LEGACY-1).
 - After boot the valve is closed until validation, whatever the persisted mode (FR-V4), except
@@ -655,6 +697,21 @@ Bare strings `on` and `off`, for the spare relays K2–K4 (FR-A9).
   `uv_reset` and `valve_reset` say; anything that makes FR-A8 turn every relay off, and a power
   loss, leaves every spare off until commanded.
 
+### 4.2b `cmd/system` — 1A (FW-27)
+
+Bare strings `on` and `off` (FR-A10). The same in both control modes.
+
+| Payload | Effect |
+|---|---|
+| `on` | As `cmd/uv on`, plus an open request (`manual`) or valve mode `auto` (`auto`). `deferred` while a timer or warm-up holds it, with §4.1's and §4.2's codes. `rejected` with `panel_hold`, or with `interlock: <reason>` while a safety latch is set |
+| `off` | As `cmd/uv off`: waits out the minimum times, runs the interlock test, and closes the valve. Persisted |
+
+- **An `off` cancels an open request,** and an `on` during `off_wait` cancels the `off`. Once `testing` has
+  started, `on` is `deferred` with `uv_min_off_time`.
+- **Panel hold.** An off or a valve close made at the panel sets `panel_hold`, which only the panel
+  releases. A power loss doesn't. An `off` from HA or the console sets none, and doesn't change one.
+- **The panel's "Off now, no test"** (FR-UI4) has no command here.
+
 ### 4.3 `cmd/away` — 1A, retained
 
 Published by HA (FR-HA1, HA-01).
@@ -669,7 +726,7 @@ Published by HA (FR-HA1, HA-01).
   a `cmd/away` message has arrived since boot, the last one arrived within the
   `away_stale_s` limit (default 1800 s), and the last `homeassistant/status` was `online`.
   The age is measured from receipt on the monotonic clock, not from any payload time.
-- `away` enables only passive behavior (FR-HA2). Firmware never starts a shutdown from it; HA's guided sequence (FR-HA3) sends ordinary `cmd/uv` and `cmd/valve` commands.
+- `away` enables only passive behavior (FR-HA2). Firmware never starts a shutdown from it; HA's guided sequence (FR-HA3) sends `cmd/system`.
 
 ### 4.4 `cmd/service` — 1A partial, 2
 
@@ -702,7 +759,7 @@ the timer. `off` clears it.
 - `schema` must equal the device's schema version, else `rejected` with `schema_mismatch`.
 - `values` holds one or more keys. **All are validated before any is applied**; one bad key
   rejects the whole message (FR-A5). The reason names it: `out_of_range: valve_dwell_s`.
-- A key that isn't in the table below is `unknown_value`. That includes every local setting.
+- A key that isn't in the table below is `unknown_value`. That includes every operating setting (§4.6a).
   Numbers are JSON numbers, and the boolean keys are JSON booleans. Real values are rounded to
   six decimal places.
 - If every value is already in force, the result is `ignored` and nothing is written to flash.
@@ -716,6 +773,7 @@ the timer. `off` clears it.
 | `uv_min_on_s` | s | 900 | 0–3600 | 1B | FR-UV4 |
 | `uv_min_off_s` | s | 300 | 60–3600 | 1B | FR-UV4 |
 | `uv_sense_settle_s` | s | 5 | 2–60 | 1B | FR-UV8 |
+| `interlock_test_s` | s | 10 | 2–10 | 1A | FR-UV9. 10 s is the approved maximum (D38) |
 | `lamp_warn_d` | d | 335 | 30–730 | 1B | FR-UV5 |
 | `lamp_alarm_d` | d | 365 | 30–730, ≥ `lamp_warn_d` | 1B | FR-UV5 |
 | `valve_dwell_s` | s | 30 | 10–600 | 1B | FR-V6 |
@@ -769,10 +827,35 @@ The PRD sets the defaults; the ranges, and the `surge_end_ratio` default, are th
 contract's. **The ranges are frozen as v1** (revision 3). FW-02 enforces them. A bench or
 site result that needs a different range changes it through a numbered contract revision,
 recorded in the `docs/bench/` or `docs/commissioning/` file that found it. Calibration
-constants (FR-C3, FR-C7), the device ID, broker credentials, `control_mode`, `uv_reset`,
-`valve_reset` (§4.0), the feature settings (§4.0a), the per-alert log-only settings (§5.1) and
-the spare I/O enables (§3.12) have no keys here. They're set from the panel or the service
-console, never over MQTT. `uv_chamber_high_f` arrives in firmware with FW-24.
+constants (FR-C3, FR-C7), the device ID and network and broker credentials have no MQTT command at all:
+they're set from the service console. The operating settings have their own command (§4.6a).
+`uv_chamber_high_f` arrives in firmware with FW-24.
+
+### 4.6a `cmd/setting` — 1A (FW-27)
+
+One operating setting per message (FR-C1), kept apart from `cmd/config` so that a batch of thresholds
+can't change how the system behaves.
+
+```json
+{"setting": "control_mode", "value": "auto"}
+```
+
+| `setting` | `value` | Reported in |
+|---|---|---|
+| `control_mode` | `manual` \| `auto` | `state/health.control_mode` |
+| `uv_reset` | `off` \| `hold` | `state/health.reset` |
+| `valve_reset` | `close` \| `reopen` \| `hold` | `state/health.reset` |
+| `feature.<name>` | `off` \| `observe` \| `on` | `state/health.features` |
+| `spare.<name>` | `enable` \| `disable` | `state/spare.enabled` |
+| `alert.<id>` | `log_only` \| `notify` \| `default` | `state/health.alerts[].log_only`, while listed |
+
+- Any other name or value is `unknown_value`. `alert.<id>` for a safety alert is `rejected` with
+  `requires_panel`.
+- `ignored` if already in force. Each accepted change is an event in the ring (FR-A2).
+- **HA confirms before it sends one.** Firmware can't, so nothing here may clear a latch, lift a panel
+  hold or bypass the interlock.
+- **`cmd/setting` and `cmd/system` must not be retained.** A retained one would repeat at every
+  reconnect, so firmware rejects it with `retained`.
 
 ### 4.7 Validation and rejection codes
 
@@ -786,7 +869,9 @@ Every `cmd/*` message is checked in this order, and the first failure rejects it
 | 4 | `cmd/config` schema matches. Before the values, because another schema's keys and ranges may differ | `schema_mismatch` |
 | 5 | Enum values and `cmd/config` keys listed. Unknown JSON fields elsewhere are ignored, not rejected | `unknown_value` |
 | 6 | Numbers in range, and cross-key rules hold | `out_of_range` |
-| 7 | The action isn't forbidden: a safety ack, an `open_request` the interlock refuses, an `auto` in `manual` control mode, or a disabled spare relay | `requires_panel`, `interlock`, `control_mode`, `disabled` |
+| 7 | The action isn't forbidden: a safety ack, turning on what the panel turned off, an open the interlock refuses, an `auto` in `manual` control mode, or a disabled spare relay | `requires_panel`, `panel_hold`, `interlock`, `control_mode`, `disabled` |
+
+Before step 1, a retained `cmd/system` or `cmd/setting` is `rejected` with `retained`.
 
 A command that arrives faster than the controller can take it is `rejected` with `busy`.
 
@@ -818,8 +903,8 @@ and HA notifications.
 | `reason` | string, ≤ 63 bytes | Human-readable cause with the key value, such as `"P1 11.4 psi, below 12.0"` |
 
 **The log-only setting** (FR-C8) is one per info alert: `log_only`, `notify`, or the catalog's
-default (§5.4). It's local, confirm-guarded and persisted, set from the service console and never
-over MQTT. A safety alert has none and is always notified. Turning log-only off for an alert that
+default (§5.4). It's persisted, and set with `cmd/setting` (§4.6a) or the service
+console. A safety alert has none and is always notified. Turning log-only off for an alert that
 is listed, active and unacked notifies then.
 
 ### 5.2 Life cycle
@@ -861,6 +946,7 @@ with `". Clear at the panel"`.
 | `uv_sense_fault` | safety | alarm | 1A | FR-UV8 | DI 2 reads ready with UV off past the settle time |
 | `valve_circuit_fault` | safety | alarm | 1A | FR-V7, R-LEGACY-3 | Relay 1 on, UV ready, no 12 V at the valve past the debounce |
 | `valve_branch_fault` | safety | alarm | 1A | FR-V8 | DI 5 dead |
+| `interlock_fault` | safety | alarm | 1A | FR-UV9 | The interlock test failed: 12 V still at the valve `interlock_test_s` after UV went off (FW-27) |
 | `lamp_age` | info | warning → alarm | 1A | FR-UV5 | Lamp days past `lamp_warn_d`, then `lamp_alarm_d` |
 | `unexpected_reset` | info | warning → alarm | 1A | FR-A4, FR-A8 | Boot reason is `watchdog`, `panic` or `brownout`. An alarm if the crash-loop guard turned the relays off |
 | `valve_close_unconfirmed` | info | warning | 1A | FR-V10 | The valve lost power before `valve_min_open_s`, so it may not have closed fully. Resolves once it has been powered for the full minimum |
@@ -1055,6 +1141,14 @@ components. HA adds them and keeps the existing ones.
 | `health_reason` | sensor | — | `state/health` `reason` | R/O | 1A | |
 | `alert_count` | sensor | — | `state/health` `alert_count` | R/O | 1A | |
 | `control_mode` | sensor | enum | `state/health` `control_mode` | R/O | 1A | §4.0 |
+| `system` | switch | — | `state/system` `on` | `cmd/system` `on` / `off` | 1A | FW-27. `json_attr_t` = `state/system`, so HA has the hold, `planned` and the timer |
+| `system_phase` | sensor | enum | `state/system` `phase` | R/O | 1A | FW-27 |
+| `interlock_test` | sensor | enum | `state/system` `interlock_test.result` | R/O | 1A | FW-27. `json_attr_t` = `interlock_test` |
+| `interlock_fault` | binary_sensor | `problem` | `state/health` `alerts` has `interlock_fault` | R/O | 1A | FW-27, FR-M3 |
+| `uv_off_reason` | sensor | enum | `state/uv` `off_reason` | R/O | 1A | FW-27. diag |
+| `set_control_mode`, `set_uv_reset`, `set_valve_reset` | select | — | As §4.6a | `cmd/setting` | 1A | FW-27. `ent_cat: config` |
+| `set_feature_<name>` | select | — | `state/health` `features.<name>` | `cmd/setting` | 1A | FW-27. `ent_cat: config`, always offered |
+| `set_spare_<name>` | switch | — | `state/spare` `enabled` | `cmd/setting` | 1A | FW-27. `ent_cat: config`, always offered |
 | `uv_enable` | switch | — | `state/uv` `mode` (`on` or `auto` = ON) | `cmd/uv` `on` / `off` | 1A | FR-M2 "switch for UV power". `on` works in both control modes |
 | `uv_power` | binary_sensor | `power` | `state/uv` `power` | R/O | 1A | The relay, as opposed to the mode |
 | `uv_state` | sensor | enum | `state/uv` `state` | R/O | 1A | |
@@ -1133,7 +1227,7 @@ All are closed. Item 7 belongs to IF-02 and changes no topic or payload.
 
 1. ~~**Guided away shutdown and return (FR-HA3, FR-HA4).**~~ Decided 2026-12-06: kept, and
    run by HA as scripts through the ordinary commands, with each step confirmed in HA. No
-   `cmd/service` actions are needed. The panel keeps its own shutdown and enable (FR-UI4).
+   `cmd/service` actions are needed. Revised 2026-12-22: the scripts send `cmd/system` (§4.2b). The panel keeps its own shutdown and enable (FR-UI4).
 2. ~~**Boot and mains-loss recovery in `manual` (§4.0).**~~ Decided 2026-12-06: UV and the valve
    both wait for a command. Revised 2026-12-19: a warm reset follows FR-A8 instead.
 3. ~~**Config ranges** in §4.6.~~ Decided 2026-12-07: frozen as v1, and changed only

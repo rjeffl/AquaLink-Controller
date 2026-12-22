@@ -90,9 +90,9 @@ Full build (before cutover)
                   ├─► FW-13 ──────────┼──────────┼─► FW-16 ─► FW-17 ─┐
                   └─► FW-15 ──────────┼──────────┼───────────────────┤
                                       └─► FW-24 ─┴───────────────────┤
-  Jeff's controls review ─► FW-27 controls ──────────────────────────┤
+  FW-27 system control, interlock test ─► FW-28 panel screens ───────┤
                                                                      ▼
-                          HA-02, HA-03, HA-08 ◄────── BN-09 full-build bench test
+                   HA-02, HA-03, HA-08, HA-10 ◄────── BN-09 full-build bench test
                                    │                                 ▼
                                    │                  HA-09 bench activity driver
                                    │                                 ▼
@@ -107,16 +107,16 @@ Activation (no new firmware planned)
 ```
 
 **Build order:** FW-25, FW-26, FW-09, FW-12, FW-13, FW-14, FW-15, FW-16, FW-24, FW-17. FW-25 goes
-first because every later task registers its feature with it. FW-27 fits anywhere before BN-09, once the
-controls review is settled.
+first because every later task registers its feature with it. FW-27 and then FW-28 fit
+anywhere before BN-09. FW-29, the console app, gates nothing.
 
 **MQTT contract:** FW-25 starts with the next contract revision, for the feature settings, the
 memory fields and FW-26's spare I/O, before any code. Later tasks build to it and revise it only
 if they must.
 
-**FW-15 and FW-26 are the only remaining firmware tasks on the safety path.** FW-15 can close the
-valve and cut UV. FW-26 shares the valve relay's register and changes the warm-reset code. Both
-get the same review as FW-03.
+**FW-15, FW-26 and FW-27 are the only firmware tasks after FW-25 on the safety path.** FW-15 can close the
+valve and cut UV. FW-26 shares the valve relay's register and changes the warm-reset code.
+FW-27 changes when the valve relay opens on a planned UV-off. All get the same review as FW-03.
 
 ### What can run in parallel
 
@@ -667,19 +667,40 @@ the production enclosure, so USB does that job. The ID isn't reused.
   - Discovery is 26.5 KB with every feature and spare on, and 31.7 KB of the 32 KB buffer with the
     longest device ID. The next task that adds entities has to raise `kDiscoveryMaxBytes`.
 
-#### [ ] FW-27 Panel and HA controls
+#### [ ] FW-27 Water-system control and interlock test
 
-- **Depends on:** Jeff's answers in [`UI-controls-review.md`](./UI-controls-review.md). **Gates BN-09**,
-  because it changes the panel code in the image that gets soaked
-- **Covers:** FR-UI1, FR-UI3, FR-UI4, and any PRD or contract change the review brings
-- **Why:** the controls were built from the PRD without agreeing on which ones are wanted. FW-12's
-  bench run (2026-12-21) showed the panel isn't intuitive, and HA doesn't explain a waiting or refused command.
-- **Work:** Don't start until the brief's section 5 is answered. Then put the decisions in the PRD (§9)
-  and the contract, and change the panel, the HA dashboard and [`User-guide.md`](./User-guide.md) to match.
-  Find out which HA control didn't seem to work, and test `cmd/uv` from HA.
-- **Unchanged whatever the review decides:** safety faults clear only at the panel, and nothing opens the
-  valve around the interlock.
-- **Done when:** the agreed controls work on the bench and in HA, and the guide matches them.
+- **Depends on:** FW-26. **Gates BN-09** and FW-28. **Safety path: reviewed before merge, as for FW-03**
+- **Covers:** FR-A10, FR-UV9, FR-C1 (operating settings), FR-V9, D37, D38, D40, contract revision 14
+- **Decided 2026-12-22.** The controls review is settled; [`UI-recommendations.md`](./UI-recommendations.md)
+  has the reasoning, and the PRD and contract have the result.
+- **Work:**
+  1. **Planned UV-off with the interlock test** in `interlock`. Everything protective still opens Relay 1 in
+     the same tick, during the test too. Add the `interlock_fault` latch: a record from before it must
+     load with the four older latches intact.
+  2. **System on and off, and the saved panel hold.** A panel shutdown sets the UV mode to `off` in `auto`
+     too; today a power cut or restart undoes it.
+  3. **`cmd/system`, `cmd/setting`, `state/system`** and their entities. Check the Discovery message against
+     its 40 KB buffer first, and grow or split it if needed.
+  4. The console gets `system on|off`.
+- **Tests, `env:native`:** pass, fail and inconclusive; each protective cause during the test; DI 2 stuck at ready;
+  a reset in every phase; the hold and the saved off through a power cut in both modes; HA and the console
+  refused under a hold; retained commands refused.
+- **On the bench:** a passed test with the switch as the Viqua contact, one stuck contact (the switch left at ready:
+  FR-UV8 latches), and 12 V kept on DI 1 with DI 2 at not ready (`interlock_fault` latches). Test
+  `cmd/uv` from HA, which is still untested, and ask Jeff which HA control didn't seem to work.
+- **Done when:** the tests and bench steps pass, and the review finds no path that holds Relay 1 past the limit.
+
+#### [ ] FW-28 Panel screens
+
+- **Depends on:** FW-27. **Gates BN-09**
+- **Covers:** FR-UI1 to FR-UI4
+- **Work:** Replace the text pages with the overview, control, confirm, alerts, sensors and device screens in
+  [`img/panel-proposal.svg`](./img/panel-proposal.svg). Remove the settings pages. Keep the page and button logic
+  Arduino-free. Draw only what changed, so the screen doesn't flicker or hold the SPI bus. Try the StamPLC's
+  RGB status light in the banner color, and keep it if it shows through the door. Rewrite
+  [`User-guide.md`](./User-guide.md).
+- **Done when:** every screen is right on the bench, Jeff can read the overview through the smoked door, C clears
+  a latched fault from any page, and the guide matches.
 
 ### Bench
 
@@ -805,7 +826,7 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
 
 #### [ ] BN-09 Full-build bench test
 
-- **Depends on:** FW-09, FW-12 to FW-17, FW-24 to FW-27, BN-04, BN-08
+- **Depends on:** FW-09, FW-12 to FW-17, FW-24 to FW-28, BN-04, BN-08
 - **Covers:** FR-A1, FR-A4, FR-C8, FR-C9, FR-UI3, FR-UI4, FR-PW1 to FR-PW5, FR-P6, FR-WP2
 - **Work:** The first run of the complete image, on the bench panel. Update the bench state in
   `docs/bench/README.md` first. Attended:
@@ -826,8 +847,11 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
   7. **Activation:** step each feature through `off`, `observe` and `on`, and check its entities
      and alerts in HA. Unplug the Waveshare in each setting.
   8. **Data reset:** run it with a safety latch set. The latch holds; the bench data is gone.
-  9. **Spare I/O:** each of K2–K4 from HA, enabled and disabled, and a signal on each of DI 6–8.
-  10. **Held relays again:** rewire K4 as the Viqua contact, then run a short BN-08 with K4 on
+  9. **System control in `auto` and `manual`:** on and off from HA and the panel, with the interlock test each time. Cut
+     controller power while off, and while held at the panel: nothing comes back on. Then cut it while on, in
+     `auto`: UV and the valve return by themselves.
+  10. **Spare I/O:** each of K2–K4 from HA, enabled and disabled, and a signal on each of DI 6–8.
+  11. **Held relays again:** rewire K4 as the Viqua contact, then run a short BN-08 with K4 on
      and option C set: one software reset, one of each crash kind (spaced, so the crash-loop
      guard stays out of it), a corrupted record and a power cycle. The first four hold K1, K4
      and UV; the last two turn everything off.
@@ -857,10 +881,10 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
   |---|---|---|
   | Viqua contact | K4 follows UV power: on after a simulated warm-up, off as soon as UV goes off | With every UV change |
   | Valve | `cmd/valve`, closed and then open again, with UV held on | Closed 2 min, every 30 min |
-  | UV cycle | `cmd/uv` off, then on past `uv_min_off_s`, then the valve opens again | Once a day |
+  | System off and on | `cmd/system` off with the interlock test, then on past `uv_min_off_s`; the valve opens by itself | Once a day |
   | Pump cycles | A smart plug switching a load through the CT, with K2 driving DI 4 in step as the H800 would | On 3 min, every 20 min |
   | Generator transfer | K3 breaks the mains adapter's low-voltage feed to DI 3 | Off 25 s, every 6 h. Under `mains_loss_delay_s`, so nothing shuts down |
-  | Mains-loss shutdown | The same, for longer than `mains_loss_delay_s`, then UV and valve commanded back on | Once a day |
+  | Mains-loss shutdown | The same, for longer than `mains_loss_delay_s`, then UV and the valve return by themselves (`auto`) | Once a day |
   | Flow | The live Droplet feed, as it comes | — |
   | Pressure | The spare MIPAN at a steady pressure above `lp_warn_psi` | — |
 
@@ -898,7 +922,7 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
   | 72-hour soak | **Not met.** From 2026-12-09 to 12-20 the valve relay was on for about 5.5 h and UV for 6.3 h, and FW-22 and FW-23 arrived only on 12-19 |
 
 - **Work:** Build the release image from a clean, tagged commit and put it in both OTA slots.
-  Run it for **at least 7 days**, with every feature `on`, UV on, the Viqua switch at ready and
+  Run it for **at least 7 days** in `auto` control mode, as it will be installed, with every feature `on`, UV on, the Viqua switch at ready and
   the valve open most of the time. Nobody has to be at the bench while it runs:
   - HA-09 cycles UV, the valve, the pump load and mains sense, and checks each result.
   - Break the broker link once and WiFi once, for at least 30 minutes each.
@@ -1026,6 +1050,9 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
      must arrive on the phone as a critical alert. Restart once
      from the console with UV ready and the valve open past its minimum: the lamp stays lit and
      the valve closes and reopens (FR-A8).
+     Then turn the system off from the panel, ball valve closed first, and record how long the interlock test
+     took. If the contact needs more than about 5 s, FR-UV8's settling time is too short as well.
+     Last, set `control_mode` to `auto` (D39).
   10. Disable every Indigo script for this subsystem.
 - **Done when:** the valve opens only with the UV ready, every BN-04 fault that can be
   safely repeated in place behaves the same, pump on/off tracks the pump, every `observe` input
@@ -1251,14 +1278,44 @@ are part of the full build and finish before BN-09.
 
 #### [ ] HA-08 Guided away shutdown and return
 
-- **Depends on:** HA-01, FW-16 (away decay result). **Finish before DP-02:** it needs the bench unit
+- **Depends on:** HA-01, FW-16 (away decay result), FW-27. **Finish before DP-02:** it needs the bench unit
 - **Covers:** FR-HA3, FR-HA4
-- **Work:** HA scripts that walk through shutdown (close the valve, UV off, prompt for the
-  pump breaker) and return (breaker confirmed, UV on, wait for ready, open the valve), each
-  step confirmed in HA, using only `cmd/uv` and `cmd/valve`. Return presents the away decay
+- **Work:** HA scripts that walk through shutdown (prompt to close the ball valve, system off, show the
+  interlock test result, prompt for the pump breaker) and return (breaker confirmed, system on, wait
+  for the valve to open, prompt to open the ball valve), each step confirmed in HA, using only
+  `cmd/system`. Return presents the away decay
   result. Works in both control modes.
 - **Done when:** a full away-and-return runs against the bench unit and shows the decay
   result, and a rejected command stops the sequence with its reason.
+
+#### [ ] HA-10 Dashboard and notifications
+
+- **Depends on:** HA-01 for part 1; FW-27 for part 2. **Finish before DP-02**
+- **Covers:** FR-HA11, FR-C1, FR-M2, D37, D40
+- **Work, part 1, any time:**
+  - Take the valve, UV and spare relay switches away from HA's voice assistant.
+  - Status tab: pressures and their validity, rail, low-pressure state, features, spares, memory.
+  - Configuration tab: the 23 controller settings, replacing the out-of-date note about them.
+  - One notification level for each alert, replacing the two shared health levels. An alert HA doesn't
+    know yet notifies at `Normal`, so a new one is never silent.
+  - Mute everything ends by itself after a set time, 4 hours by default. For the soak, pick a longer one.
+- **Work, part 2, after FW-27:**
+  - Overview: water-system on/off with the ball valve reminder, a status line from `state/system`, pressure, and
+    the last interlock test. "Request water" and "UV power" move to a Manual control section in
+    Configuration, shown only in `manual`.
+  - Configuration: the operating settings, each with a confirmation.
+  - Planned changes at their own level, `Low` by default. Uses `planned` in `state/system`.
+- **Done when:** every alert in contract §5.4 has a level, a planned shutdown sends nothing, an unplanned one
+  notifies, and each control works against the bench unit.
+
+#### [ ] FW-29 Console app
+
+- **Depends on:** FW-27. **Gates nothing**
+- **Covers:** FR-DX6
+- **Work:** A Python program for the Mac that opens a page in the browser, reachable only from that Mac. It uses the
+  existing console, over WiFi or USB, so it works with HA or WiFi down. Status, system control, alerts,
+  settings, calibration, logs and firmware update. It never stores the console password in the repo.
+- **Done when:** each function works over WiFi and over USB with WiFi off.
 
 #### [x] BN-07 CT loading on AI4
 
@@ -1445,6 +1502,9 @@ NUT; WellLink correlation in HA; leak sensors on DI 6–8.
 | 1A | BN-03 | Input dropout | Bench |
 | 1A | BN-04 | Valve branch and interlock, Viqua switch | Bench |
 | Build | FW-26 | Spare relays K2–K4 and inputs DI 6–8 | Bench |
+| Build | FW-27 | Water-system control, interlock test | Bench |
+| Build | FW-28 | Panel screens | Bench |
+| — | FW-29 | Console app | Bench |
 | Build | BN-09 | Full-build bench test | Bench |
 | Build | HA-09 | Bench activity driver (gates BN-05) | Bench |
 | Build | BN-05 | Release soak (gates DP-02) | Bench |
@@ -1472,6 +1532,7 @@ NUT; WellLink correlation in HA; leak sensors on DI 6–8.
 | 2 | HA-04 | Flow leak detection | — |
 | 2 | HA-05 | Filter logging, D13 | — |
 | 2 | HA-06 | Drawdown and trending | — |
+| Build | HA-10 | Dashboard and notifications (before DP-02) | Bench |
 | Build | HA-08 | Guided away shutdown and return (before DP-02) | Bench |
 | 2 | DP-05 | Phase 2 activation | Site |
 | 2 | DP-08 | Temperature probes in place | Site |
