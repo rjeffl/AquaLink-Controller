@@ -35,6 +35,8 @@ enum class AlertId : uint8_t {
   GeneratorFail, MainsLossShutdown, EnclosureFreeze, UnmeteredDraw, PressureDecay, AwayDecay,
   // Added by contract revision 10 (1A)
   ValveCloseUnconfirmed,
+  // Added by contract revision 14 (1A)
+  InterlockFault,
   Count
 };
 

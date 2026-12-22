@@ -11,6 +11,7 @@
 // Changes that can't be undone at a glance end in the word `confirm`, as the panel asks for
 // a second press (FR-DX6). Commands:
 //   help | status | reboot | quit
+//   system on|off                                         (contract §4.2b)
 //   uv on|off|auto            valve open|closed|auto      (contract §4.1, §4.2)
 //   lamp replaced             ack <alert_id> | ack all    (contract §4.4)
 //   control manual|auto confirm                           (contract §4.0)
@@ -33,7 +34,7 @@
 //   ota begin <size> <signature hex> confirm | ota status          (FR-C5, network only)
 //   modbus show | modbus commission <current baud> confirm            (FR-DX2, PRD §6.2)
 //   sim lamp good|bad   sim fuse ok|blown   sim wire ok|cut   sim nc ok|open
-//   sim pump on|off     sim mains on|off                  (stamplc_sim build only)
+//   sim pump on|off     sim mains on|off   sim contact ok|stuck                  (stamplc_sim build only)
 
 #pragma once
 
@@ -65,15 +66,18 @@ enum class Kind : uint8_t {
   SpareSet, SpareShow,
   // FW-12
   PressureShow,
+  // FW-27
+  System,
 };
 
 inline constexpr uint32_t kShowDefault = 50;  // entries, for `show` with no count
 
-enum class SimKnob : uint8_t { Lamp, Fuse, Wire, Nc, Pump, Mains };
+enum class SimKnob : uint8_t { Lamp, Fuse, Wire, Nc, Pump, Mains, Contact };
 
 struct Command {
   Kind            kind  = Kind::None;
   uint8_t         arg   = 0;     // Uv: interlock::UvCmd; Valve: interlock::ValveCmd;
+                                 // System: interlock::SystemCmd;
                                  // Control: config::ControlMode; Sim: the knob's new value (1/0);
                                  // ResetUv: config::UvReset; ResetValve: config::ValveReset;
                                  // FeatureSet: config::FeatureMode;

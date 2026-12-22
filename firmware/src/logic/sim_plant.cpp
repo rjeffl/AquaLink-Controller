@@ -22,7 +22,7 @@ uint8_t Plant::inputs(const interlock::Outputs& o, uint32_t mono_s) {
   if (pump) raw |= controller::kDiPump;
   const bool ready = o.uv_power && lamp_ok && mono_s - uv_on_at_ >= warm_s;
   if (!ready && !nc_open) raw |= controller::kDiNotReady;  // NC closed: not ready
-  if (o.valve_relay && ready && valve_wire_ok) raw |= controller::kDiV12;
+  if (o.valve_relay && (ready || contact_stuck) && valve_wire_ok) raw |= controller::kDiV12;
   return raw;
 }
 

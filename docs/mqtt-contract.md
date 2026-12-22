@@ -7,7 +7,7 @@ FW-07 and later comms tasks, HA-01 and later HA tasks
 **Status:** Accepted, revision 14 (2026-12-22). Later changes are numbered revisions with a
 note here.
 
-> **Revision 14.** From PRD v0.27 (FW-27). **Not in firmware yet.**
+> **Revision 14.** From PRD v0.27 (FW-27). All are in firmware, and passed on the bench on 2026-12-22.
 > - **Water-system control** (FR-A10): `cmd/system` (§4.2b) and `state/system` (§3.13), with a switch.
 > - **Panel hold:** what's turned off at the panel is `rejected` with `panel_hold` when HA or the console
 >   turns it on. It was `deferred` with `panel_shutdown`.
@@ -17,6 +17,10 @@ note here.
 >   §3.12, §4.0, §4.0a and §5.1.
 > - **`off_reason` and `closed_reason`:** a valve close that belongs to a planned UV-off reports `command` or
 >   `panel_shutdown`, not `no_request`.
+> - **Settled while building it:** `interlock_fault` joins the values of `closed_reason`, and a panel hold
+>   comes before all of them (§3.3). A valve close during the test is `deferred` with `interlock_test`
+>   (§4.2). With UV off by command in `auto`, `closed_reason` is `command`, not `uv_not_ready`.
+> - **After an unreadable modes record** the system is held as if turned off at the panel.
 
 > **Revision 13.** From FW-12 (pressure integration). All are in firmware.
 > - **`state/pressure`** (§3.5) and its entities ship. Its numbers have a stated resolution, and
@@ -389,9 +393,9 @@ Deadband: `lamp_h` changes alone don't trigger a publish (a `lamp_starts` change
 | `relay` | boolean | 1A | Relay 1 energized |
 | `v12` | boolean or `null` | 1A | Debounced DI 1: 12 V at the valve |
 | `branch` | boolean | 1A | Debounced DI 5: valve branch live after the fuse |
-| `closed_reason` | `boot` \| `command` \| `no_request` \| `uv_not_ready` \| `uv_fault` \| `valve_fault` \| `branch_lost` \| `mains_loss` \| `panel_shutdown` \| `null` | 1A | Why firmware holds the valve closed. `null` while open. With several, the first in this list order. `no_request`: `manual` control mode, and no open request is in force since the last close |
+| `closed_reason` | `boot` \| `command` \| `no_request` \| `uv_not_ready` \| `uv_fault` \| `valve_fault` \| `interlock_fault` \| `branch_lost` \| `mains_loss` \| `panel_shutdown` \| `null` | 1A | Why firmware holds the valve closed. `null` while open. With several, the first in this list order, except that `panel_shutdown` comes first while there's a panel hold. `no_request`: `manual` control mode, and no open request is in force since the last close |
 | `dwell_s` | integer or `null` | 1A | Seconds until FR-V6's minimum closed time allows the next open |
-| `pending` | `closed` \| `null` | 1A | A planned close held by FR-V10's minimum open time |
+| `pending` | `closed` \| `null` | 1A | A planned close held by FR-V10's minimum open time, or by the interlock test |
 | `pending_s` | integer or `null` | 1A | Seconds until `pending` takes effect |
 | `circuit_fault_latched` | boolean | 1A | FR-V7 latch |
 | `branch_fault_latched` | boolean | 1A | FR-V8 latch |
@@ -566,7 +570,7 @@ UV and the valve seen as one water system (FR-A10). Published on every change, a
 | `phase_s` | integer or `null` | Seconds left, for a phase with a timer |
 | `panel_hold` | `system` \| `valve` \| `null` | Turned off at the panel, so only the panel can turn it on. `system` covers UV and the valve. Persisted |
 | `planned` | boolean | The latest UV or valve change was commanded. `false` when firmware made it by itself, such as a latch, a mains loss or recovery after a power cut |
-| `interlock_test` | object or `null` | The latest FR-UV9 test, persisted: `result` (`passed` \| `failed` \| `inconclusive`), `ts`, and `drop_s` (number, 0.1 s, UV off to 12 V gone; `null` unless `passed`). `null` if never run |
+| `interlock_test` | object or `null` | The latest FR-UV9 test, persisted: `result` (`passed` \| `failed` \| `inconclusive`), `ts`, and `drop_s` (number, 0.1 s, UV off to 12 V gone; `null` unless `passed`). Seen by a 0.5 s tick after a 0.2 s debounce, so it reads up to about 0.7 s long. `null` if never run |
 
 | `phase` | Meaning | `phase_s` counts to |
 |---|---|---|
@@ -677,6 +681,7 @@ FR-C8. Five features, each `off`, `observe` or `on`: `pressure`, `pump` (the CT)
 - `closed` inside the FR-V10 minimum open time is `deferred` with `valve_min_open`, and the valve
   closes when it ends. An `open_request` or `auto` before then replaces it. Protective closes
   never wait.
+- `closed` during the interlock test is `deferred` with `interlock_test`: the valve closes when it ends.
 - `open_request`/`auto` under any panel hold is `rejected` with `panel_hold`.
 - There's no `open` or force-open payload (FR-V5). The valve opens only through the
   interlock, and the hardware series contact still governs (R-LEGACY-1).

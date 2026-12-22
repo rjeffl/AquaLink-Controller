@@ -60,6 +60,8 @@ struct AwayView {
 size_t build_uv(const controller::Snapshot& s, char* out, size_t cap, bool compare);
 size_t build_valve(const controller::Snapshot& s, char* out, size_t cap, bool compare);
 size_t build_pump(const controller::Snapshot& s, char* out, size_t cap, bool compare);
+// §3.13 `state/system` (FW-27).
+size_t build_system(const controller::Snapshot& s, char* out, size_t cap, bool compare);
 // §3.12 `state/spare` (FW-26).
 size_t build_spare(const controller::Snapshot& s, char* out, size_t cap, bool compare);
 // §3.5 `state/pressure` and §3.7 `state/anomaly` (FW-12), published only while `pressure`

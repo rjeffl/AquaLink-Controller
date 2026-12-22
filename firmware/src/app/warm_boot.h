@@ -26,6 +26,13 @@ void board_start();
 void save(const warm::Record& r);
 void stop_backstop();
 
+// The io task, on every pass (FR-UV9): `alone` while the relays are written with Relay 1 on and UV
+// off, which only an interlock test does. Past kTestBackstopMs of it the unit restarts, and a
+// restart in a test turns every safety relay off. It acts only if the io task hangs or its writes
+// to the relay fail: logic and HoldGuard come first otherwise.
+inline constexpr uint32_t kTestBackstopMs = 9750;  // and up to 240 ms to the early write (BN-02)
+void test_backstop(bool alone);
+
 #ifdef AQUALINK_BENCH
 // BN-08: spoils both copies of the saved record and stops saving, so the next boot finds none.
 void bench_corrupt_record();

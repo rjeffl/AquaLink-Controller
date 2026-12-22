@@ -71,7 +71,8 @@ struct Unit {
   }
 
   clock::Now now() const {
-    return clock::Now{static_cast<uint32_t>(ms / 1000), kT0 + static_cast<int64_t>(ms / 1000)};
+    return clock::Now{static_cast<uint32_t>(ms / 1000), kT0 + static_cast<int64_t>(ms / 1000),
+                      static_cast<uint32_t>(ms)};
   }
   // Advances 40 ms: one io pass, and a logic tick every 500 ms.
   void step() {
@@ -218,6 +219,9 @@ void test_corrupt_modes_record_boots_closed() {
   auto s = u.ctl.snapshot(u.now());
   TEST_ASSERT_EQUAL(interlock::UvMode::Off, s.uv.mode);
   TEST_ASSERT_EQUAL(interlock::ValveMode::Closed, s.valve.mode);
+  // It may have held a panel hold, so only the panel turns the system on (FR-A10).
+  TEST_ASSERT_TRUE(s.shutdown_held);
+  TEST_ASSERT_EQUAL_STRING("panel_hold", u.ctl.uvCommand(UvCmd::On, u.now()).reason);
 }
 
 void test_lost_inputs_close_the_valve_and_latch_branch() {

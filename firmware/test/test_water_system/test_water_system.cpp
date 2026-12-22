@@ -1,0 +1,919 @@
+// SPDX-License-Identifier: MIT
+//
+// FW-27: the water-system control, the panel hold and the interlock test (FR-A10, FR-UV9;
+// contract §3.13, §4.2b, §4.6a). SAFETY-CRITICAL.
+//
+// The whole model as on the device: io at 25 Hz with the debouncer and HoldGuard, logic at 2 Hz,
+// the simulated plant fed from the relays themselves, and resets that keep NVS, the RTC memory and
+// the relay latches. Every step checks the one limit that matters most: Relay 1 is never on past
+// UV for more than 10 s.
+
+#include <unity.h>
+
+#include <cstring>
+#include <functional>
+#include <map>
+#include <memory>
+#include <random>
+#include <string>
+#include <vector>
+
+#include "board/debounce.h"
+#include "config/config.h"
+#include "logic/alerts.h"
+#include "logic/controller.h"
+#include "logic/interlock.h"
+#include "logic/sim_plant.h"
+#include "logic/warm_reset.h"
+#include "storage/nvs_store.h"
+
+using namespace aqualink;
+using namespace aqualink::interlock;
+using alerts::AlertId;
+using config::ControlMode;
+using config::Key;
+using config::UvReset;
+using config::ValveReset;
+using controller::BootReason;
+using controller::Controller;
+using controller::DiFrame;
+using warm::Kind;
+
+namespace {
+
+constexpr int64_t     kT0       = 1800000000;
+constexpr ControlMode kModes[]  = {ControlMode::Manual, ControlMode::Auto};
+constexpr Kind        kResets[] = {Kind::Cold, Kind::Planned, Kind::Crash};
+constexpr AlertId     kLatches[] = {AlertId::UvFault, AlertId::UvSenseFault,
+                                    AlertId::ValveCircuitFault, AlertId::ValveBranchFault,
+                                    AlertId::InterlockFault};
+
+class FakeNvs : public storage::Backend {
+ public:
+  std::map<std::string, std::vector<uint8_t>> data;
+  bool read(const char* key, uint8_t* buf, size_t cap, size_t* len) override {
+    auto it = data.find(key);
+    *len    = it == data.end() ? 0 : it->second.size();
+    if (*len == 0 || *len > cap) return false;
+    std::memcpy(buf, it->second.data(), *len);
+    return true;
+  }
+  bool write(const char* key, const uint8_t* d, size_t len) override {
+    data[key].assign(d, d + len);
+    return true;
+  }
+  bool erase(const char* key) override { return data.erase(key) > 0; }
+};
+
+struct Firmware {
+  config::Config        cfg;
+  alerts::AlertRegistry reg;
+  Controller            ctl;
+  debounce::Debouncer   di;
+  HoldGuard             guard;
+  explicit Firmware(FakeNvs& n) : ctl(cfg, n, reg) {}
+};
+
+struct Device {
+  FakeNvs     nvs;
+  sim::Plant  plant;
+  uint8_t     mem[warm::kMemLen] = {};
+  bool        ac = false, k1 = false;  // the relays
+  ControlMode mode;
+  ValveReset  valve_set = ValveReset::Reopen;
+  uint32_t    limit_s   = 10;
+  uint32_t    settle_s  = 5;
+  std::unique_ptr<Firmware> fw;
+  uint64_t    ms = 0, wall_ms = 0;  // this boot's clock, the house's
+  bool        mains_lost = false;
+  bool        bus_dead   = false;  // no input reads
+  bool        stalled    = false;  // the logic task doesn't run
+  bool        use_guard  = true;
+  uint32_t    alone_ms   = 0;  // Relay 1 on with UV off, so far
+  uint32_t    longest_ms = 0;  // ... at most since clear_longest()
+
+  explicit Device(ControlMode m) : mode(m) {
+    plant.warm_s = 20;
+    boot(Kind::Cold);
+  }
+  Controller& ctl() { return fw->ctl; }
+  clock::Now  now() const {
+    return clock::Now{static_cast<uint32_t>(ms / 1000), kT0 + static_cast<int64_t>(wall_ms / 1000),
+                      static_cast<uint32_t>(ms)};
+  }
+  void boot(Kind kind) {
+    if (kind == Kind::Cold) {
+      ac = k1 = false;
+      std::memset(mem, 0xA5, sizeof mem);
+    }
+    warm::Record     r;
+    const bool       have = warm::load(mem, &r);
+    const warm::Boot b    = warm::decide(have ? &r : nullptr, kind, warm::Latches{true, ac, k1, 0});
+    ac = ac && b.start.hold_uv;
+    k1 = k1 && b.start.hold_valve;
+    warm::save(mem, b.record);
+    ms = 0;
+    fw = std::make_unique<Firmware>(nvs);
+    fw->cfg.setControlMode(mode);
+    fw->cfg.setValveReset(valve_set);
+    fw->cfg.setFeature(config::Feature::Mains, config::FeatureMode::On);
+    fw->cfg.set(Key::InterlockTestS, limit_s);
+    fw->cfg.set(Key::UvSenseSettleS, settle_s);
+    fw->cfg.set(Key::UvMinOnS, 90);
+    fw->cfg.set(Key::UvMinOffS, 60);
+    fw->ctl.begin(kind == Kind::Cold      ? BootReason::PowerOn
+                  : kind == Kind::Planned ? BootReason::Software
+                                          : BootReason::Panic,
+                  storage::LoadReport{}, now(), b);
+    drive();
+  }
+  void drive() {
+    Outputs o = fw->ctl.outputs();
+    if (use_guard) o = fw->guard.limit(o, static_cast<uint32_t>(ms));
+    ac = o.uv_power;
+    k1 = o.valve_relay;
+  }
+  void step() {
+    ms += 40;
+    wall_ms += 40;
+    alone_ms = k1 && !ac ? alone_ms + 40 : 0;
+    if (alone_ms > longest_ms) longest_ms = alone_ms;
+    TEST_ASSERT_LESS_OR_EQUAL_UINT32_MESSAGE(kTestMaxMs, alone_ms, "Relay 1 on past UV");
+    const uint8_t raw = plant.inputs(Outputs{ac, k1}, static_cast<uint32_t>(wall_ms / 1000));
+    if (bus_dead) {
+      fw->di.readFailed();
+    } else {
+      fw->di.sample(raw);
+    }
+    if (ms % 500 < 40 && !stalled) tick();
+    drive();
+  }
+  void tick() {
+    fw->ctl.requestMainsLoss(mains_lost);
+    fw->ctl.tick(DiFrame{fw->di.levels(), fw->di.valid()}, now());
+    if (fw->ctl.validated()) warm::save(mem, fw->ctl.warmRecord(now()));
+  }
+  void run_ms(uint32_t t) {
+    for (uint32_t i = 0; i < t / 40; ++i) step();
+  }
+  void run_s(uint32_t s) { run_ms(s * 1000); }
+  void until(const std::function<bool()>& f, uint32_t max_s, const char* what) {
+    for (uint32_t i = 0; i < max_s * 25; ++i) {
+      if (f()) return;
+      step();
+    }
+    TEST_FAIL_MESSAGE(what);
+  }
+  controller::Snapshot snap() const { return fw->ctl.snapshot(now()); }
+  SystemView sys() const { return snap().system; }
+  Phase      phase() const { return sys().phase; }
+  TestResult result() const { return sys().test.result; }
+  bool       latched(AlertId id) const { return fw->ctl.interlock().latched(id); }
+  void       until_phase(Phase p, uint32_t max_s = 400) {
+    until([&] { return phase() == p; }, max_s, wire(p));
+  }
+  // The system on, from any source, and settled long enough for an off to act at once.
+  void open() {
+    run_s(1);
+    ctl().systemCommand(SystemCmd::On, now());
+    until_phase(Phase::On);
+    run_s(100);
+    TEST_ASSERT_TRUE(ac && k1);
+    longest_ms = 0;
+  }
+  CmdResult off(Source src = Source::Remote) { return ctl().systemCommand(SystemCmd::Off, now(), src); }
+  void expect_off() {
+    TEST_ASSERT_FALSE(ac);
+    TEST_ASSERT_FALSE(k1);
+  }
+};
+
+void expect(Result want, const char* reason, const CmdResult& r) {
+  TEST_ASSERT_EQUAL_STRING(wire(want), wire(r.result));
+  TEST_ASSERT_EQUAL_STRING(reason, r.reason);
+}
+
+}  // namespace
+
+void setUp() {}
+void tearDown() {}
+
+// --- FR-UV9: pass, fail, inconclusive -------------------------------------------------------
+
+void test_pass() {
+  for (ControlMode m : kModes) {
+    for (bool uv_only : {false, true}) {  // `cmd/uv off` runs it too
+      Device d(m);
+      d.open();
+      const CmdResult r = uv_only ? d.ctl().uvCommand(UvCmd::Off, d.now()) : d.off();
+      expect(Result::Accepted, "", r);
+      d.step();
+      TEST_ASSERT_FALSE(d.ac);
+      TEST_ASSERT_TRUE(d.k1);
+      TEST_ASSERT_TRUE(d.phase() == Phase::Testing);
+      TEST_ASSERT_INT32_WITHIN(1, 10, d.sys().phase_s);
+      TEST_ASSERT_TRUE(d.snap().valve.pending_close);
+      d.until_phase(Phase::Off, 5);
+      d.step();
+      d.expect_off();
+      TEST_ASSERT_TRUE(d.result() == TestResult::Passed);
+      TEST_ASSERT_LESS_OR_EQUAL_UINT32(1000, d.longest_ms);
+      TEST_ASSERT_LESS_OR_EQUAL_UINT32(1000, d.sys().test.drop_ms);
+      TEST_ASSERT_GREATER_THAN_UINT32(0, d.sys().test.drop_ms);
+      TEST_ASSERT_TRUE(d.sys().planned);
+      TEST_ASSERT_FALSE(d.sys().on);
+      TEST_ASSERT_EQUAL_STRING("command", wire(d.snap().valve.closed_reason));
+      TEST_ASSERT_EQUAL_STRING("command", wire(d.snap().uv.off_reason));
+      d.run_s(60);
+      TEST_ASSERT_FALSE(d.snap().any_latch);
+      // Saved.
+      const TestRecord was = d.sys().test;
+      d.boot(Kind::Cold);
+      TEST_ASSERT_TRUE(d.result() == TestResult::Passed);
+      TEST_ASSERT_EQUAL_INT64(was.unix_s, d.sys().test.unix_s);
+      TEST_ASSERT_EQUAL_UINT32(was.drop_ms, d.sys().test.drop_ms);
+    }
+  }
+}
+
+// A contact that opens late still passes, right up to the limit.
+void test_slow_contact() {
+  Device d(ControlMode::Manual);
+  d.open();
+  d.plant.contact_stuck = true;
+  d.off();
+  d.run_ms(7000);
+  d.plant.contact_stuck = false;
+  d.run_ms(1000);
+  TEST_ASSERT_TRUE(d.result() == TestResult::Passed);
+  TEST_ASSERT_UINT32_WITHIN(700, 7300, d.sys().test.drop_ms);
+  TEST_ASSERT_FALSE(d.snap().any_latch);
+}
+
+void test_fail_latches_within_the_limit() {
+  for (ControlMode m : kModes) {
+    for (uint32_t limit = 2; limit <= 10; ++limit) {
+      Device d(m);
+      d.limit_s = limit;
+      d.boot(Kind::Cold);
+      d.open();
+      d.plant.contact_stuck = true;
+      d.off();
+      d.run_s(12);
+      d.expect_off();
+      TEST_ASSERT_LESS_OR_EQUAL_UINT32(limit * 1000, d.longest_ms);
+      TEST_ASSERT_GREATER_OR_EQUAL_UINT32(limit * 1000 - 600, d.longest_ms);
+      TEST_ASSERT_TRUE(d.result() == TestResult::Failed);
+      TEST_ASSERT_TRUE(d.latched(AlertId::InterlockFault));
+      TEST_ASSERT_TRUE(d.phase() == Phase::Fault);
+      TEST_ASSERT_FALSE(d.fw->guard.tripped());  // logic did it by itself
+      // Only the panel clears it, and a power cut doesn't.
+      d.plant.contact_stuck = false;
+      for (Kind k : kResets) {
+        d.boot(k);
+        d.run_s(70);
+        TEST_ASSERT_TRUE(d.latched(AlertId::InterlockFault));
+        expect(Result::Rejected, "interlock: interlock_fault",
+               d.ctl().systemCommand(SystemCmd::On, d.now()));
+        TEST_ASSERT_TRUE(d.ctl().ack(AlertId::InterlockFault, alerts::AckSource::Remote, d.now()) ==
+                         alerts::AckResult::RequiresPanel);
+      }
+      d.ctl().panelClear(d.now());
+      TEST_ASSERT_FALSE(d.snap().any_latch);
+      expect(Result::Deferred, "uv_warming", d.ctl().systemCommand(SystemCmd::On, d.now()));
+      d.until_phase(Phase::On);
+    }
+  }
+}
+
+// DI 2 stuck at ready. 12 V may go or stay.
+void test_di2_stuck_at_ready() {
+  for (bool stuck : {false, true}) {
+    Device d(ControlMode::Auto);
+    d.open();
+    d.plant.nc_open       = true;
+    d.plant.contact_stuck = stuck;
+    d.off();
+    d.run_s(12);
+    d.expect_off();
+    TEST_ASSERT_TRUE(d.latched(AlertId::UvSenseFault));  // FR-UV8, at its 5 s
+    TEST_ASSERT_FALSE(d.latched(AlertId::InterlockFault));
+    TEST_ASSERT_FALSE(d.latched(AlertId::ValveCircuitFault));
+    TEST_ASSERT_TRUE(d.result() == TestResult::Inconclusive);
+    TEST_ASSERT_LESS_OR_EQUAL_UINT32(6000, d.longest_ms);
+
+    // With a settle time past the limit, the limit decides.
+    Device e(ControlMode::Auto);
+    e.settle_s = 30;
+    e.boot(Kind::Cold);
+    e.open();
+    e.run_s(30);
+    e.plant.nc_open       = true;
+    e.plant.contact_stuck = stuck;
+    e.off();
+    e.run_s(12);
+    e.expect_off();
+    TEST_ASSERT_TRUE(e.result() == (stuck ? TestResult::Failed : TestResult::Inconclusive));
+    TEST_ASSERT_EQUAL(stuck, e.latched(AlertId::InterlockFault));
+    e.run_s(30);
+    TEST_ASSERT_TRUE(e.latched(AlertId::UvSenseFault));
+  }
+}
+
+// --- each protective cause, at every logic tick of a test that would otherwise fail ----------
+
+void test_protective_causes_end_the_test() {
+  enum Cause { kBranch, kMains, kPanel, kInputs, kCauses };
+  for (ControlMode m : kModes) {
+    Device ready(m);
+    ready.open();
+    for (int c = 0; c < kCauses; ++c) {
+      for (uint32_t at = 0; at < 9000; at += 480) {
+        Device d(m);
+        d.open();
+        d.plant.contact_stuck = true;
+        d.off();
+        d.run_ms(at + 40);
+        TEST_ASSERT_TRUE(d.k1);
+        const uint32_t before = d.alone_ms;
+        switch (c) {
+          case kBranch: d.plant.fuse_ok = false;       break;
+          case kMains:  d.mains_lost = true;           break;
+          case kPanel:  d.ctl().panelShutdown(d.now()); break;
+          case kInputs: d.bus_dead = true;             break;
+        }
+        // The panel at once; the rest at the first tick past the debounce (a lost bus: 1 s).
+        const uint32_t max = c == kPanel ? 80 : c == kInputs ? 1600 : c == kBranch ? 720 : 560;
+        d.run_ms(max);
+        d.expect_off();
+        TEST_ASSERT_LESS_OR_EQUAL_UINT32(before + max, d.longest_ms);
+        // Near the limit the test may have failed first, which is as good.
+        if (at < 7000) {
+          TEST_ASSERT_TRUE(d.result() == TestResult::Inconclusive);
+          TEST_ASSERT_FALSE(d.latched(AlertId::InterlockFault));
+        }
+        d.run_s(5);
+        d.expect_off();
+      }
+    }
+  }
+}
+
+// --- when it doesn't run ----------------------------------------------------------------------
+
+void test_no_test_without_cause() {
+  // A valve-only close.
+  Device a(ControlMode::Manual);
+  a.open();
+  a.ctl().valveCommand(ValveCmd::Closed, a.now());
+  a.run_s(2);
+  TEST_ASSERT_TRUE(a.ac && !a.k1);
+  TEST_ASSERT_TRUE(a.result() == TestResult::None);
+  // Then UV off with the valve closed.
+  a.off();
+  a.run_s(2);
+  a.expect_off();
+  TEST_ASSERT_TRUE(a.result() == TestResult::None);
+  // A lamp fault, a mains loss, an immediate panel off.
+  for (int c = 0; c < 3; ++c) {
+    for (ControlMode m : kModes) {
+      Device d(m);
+      d.open();
+      d.plant.contact_stuck = true;
+      if (c == 0) d.plant.lamp_ok = false;
+      if (c == 1) d.mains_lost = true;
+      if (c == 2) d.ctl().panelShutdown(d.now());
+      d.run_s(3);
+      TEST_ASSERT_FALSE(d.k1);
+      TEST_ASSERT_TRUE(d.result() == TestResult::None);
+      TEST_ASSERT_LESS_OR_EQUAL_UINT32(40, d.longest_ms);
+    }
+  }
+  // A valve with no 12 V: nothing to see.
+  Device e(ControlMode::Manual);
+  e.open();
+  e.plant.valve_wire_ok = false;
+  e.run_s(1);
+  e.off();
+  e.run_ms(80);
+  e.expect_off();
+  TEST_ASSERT_TRUE(e.result() == TestResult::None);
+}
+
+// A restart asked for in a test waits for its end, and never past the limit.
+void test_restart_waits_for_the_test() {
+  Device d(ControlMode::Auto);
+  d.open();
+  d.plant.contact_stuck = true;
+  d.off();
+  d.run_s(1);
+  TEST_ASSERT_GREATER_THAN_UINT32(0, d.ctl().requestRestart(d.now()));
+  TEST_ASSERT_FALSE(d.ctl().restartDue(d.now()));
+  d.run_s(10);
+  TEST_ASSERT_TRUE(d.ctl().restartDue(d.now()));
+  TEST_ASSERT_TRUE(d.result() == TestResult::Failed);
+  d.ctl().flush(d.now());
+  d.boot(Kind::Planned);
+  TEST_ASSERT_TRUE(d.result() == TestResult::Failed);  // not overwritten by the reset
+}
+
+// --- a logic task that's late or gone ---------------------------------------------------------
+
+void test_stalled_logic() {
+  for (uint32_t stall : {600u, 3000u, 8000u, 9400u, 12000u, 60000u}) {
+    Device d(ControlMode::Manual);
+    d.open();
+    d.plant.contact_stuck = true;
+    d.off();
+    d.run_ms(520);
+    d.stalled = true;
+    d.run_ms(stall);  // step() checks the 10 s
+    d.stalled = false;
+    d.run_s(2 + (stall < 10000 ? (10000 - stall) / 1000 : 0));
+    d.expect_off();
+    TEST_ASSERT_TRUE(d.result() == TestResult::Failed || d.result() == TestResult::Inconclusive);
+  }
+  // HoldGuard's own cut takes the 12 V away. That isn't a pass.
+  Device d(ControlMode::Manual);
+  d.open();
+  d.plant.contact_stuck = true;
+  d.off();
+  d.stalled = true;
+  d.run_s(20);
+  TEST_ASSERT_TRUE(d.fw->guard.tripped());
+  d.stalled = false;
+  d.run_s(1);
+  TEST_ASSERT_TRUE(d.result() == TestResult::Inconclusive);
+}
+
+void test_hold_guard_alone() {
+  HoldGuard      g;
+  const Outputs  both{true, true}, valve{false, true}, none{false, false};
+  uint32_t       t = UINT32_MAX - 3000;  // through the wrap
+  for (int i = 0; i < 1000; ++i, t += 40) TEST_ASSERT_TRUE(g.limit(both, t).valve_relay);
+  uint32_t on = 0;
+  while (g.limit(valve, t).valve_relay) {
+    t += 40;
+    on += 40;
+    TEST_ASSERT_LESS_OR_EQUAL_UINT32(kTestMaxMs, on);
+  }
+  TEST_ASSERT_GREATER_OR_EQUAL_UINT32(9900, on);
+  TEST_ASSERT_TRUE(g.tripped());
+  for (int i = 0; i < 1000; ++i, t += 40) TEST_ASSERT_FALSE(g.limit(valve, t).valve_relay);
+  g.limit(none, t);
+  TEST_ASSERT_FALSE(g.tripped());
+  TEST_ASSERT_TRUE(g.limit(valve, t).valve_relay);
+}
+
+// --- a reset in every phase -------------------------------------------------------------------
+
+void test_reset_in_every_phase() {
+  const Phase phases[] = {Phase::Off, Phase::OffWait, Phase::Testing, Phase::UvWait,
+                          Phase::UvWarming, Phase::ValveWait, Phase::ValveClosed, Phase::On,
+                          Phase::MainsLoss, Phase::Fault};
+  for (ControlMode m : kModes) {
+    for (ValveReset vr : {ValveReset::Close, ValveReset::Reopen, ValveReset::Hold}) {
+      for (Kind k : kResets) {
+        for (Phase p : phases) {
+          Device d(m);
+          d.valve_set = vr;
+          d.boot(Kind::Cold);
+          d.run_s(1);
+          d.ctl().systemCommand(SystemCmd::On, d.now());
+          switch (p) {
+            case Phase::Off:
+              d.ctl().systemCommand(SystemCmd::Off, d.now());
+              break;
+            case Phase::OffWait:
+              d.until_phase(Phase::On);
+              d.run_s(2);
+              d.off();
+              break;
+            case Phase::Testing:
+              d.until_phase(Phase::On);
+              d.run_s(100);
+              d.plant.contact_stuck = true;
+              d.off();
+              d.run_s(3);
+              break;
+            case Phase::ValveWait:
+              d.until_phase(Phase::On);
+              d.run_s(100);
+              d.ctl().valveCommand(ValveCmd::Closed, d.now());
+              d.run_s(2);
+              d.ctl().systemCommand(SystemCmd::On, d.now());
+              break;
+            case Phase::ValveClosed:
+              d.until_phase(Phase::On);
+              d.run_s(100);
+              d.ctl().valveCommand(ValveCmd::Closed, d.now());
+              break;
+            case Phase::MainsLoss:
+              d.mains_lost = true;
+              break;
+            case Phase::Fault:
+              d.plant.nc_open = true;
+              break;
+            default: break;
+          }
+          d.until_phase(p);
+          d.run_ms(520);  // a tick, as the device has right after a command
+          const bool was_on = d.sys().on;
+          d.longest_ms      = 0;
+          d.boot(k);
+          TEST_ASSERT_FALSE_MESSAGE(d.k1 && !d.ac, wire(p));  // before anything runs
+          TEST_ASSERT_FALSE_MESSAGE(d.sys().phase == Phase::Testing, wire(p));
+          d.run_s(1);
+          if (p == Phase::Testing) {
+            d.expect_off();
+            // A power cut takes the record with it: the last saved result stands.
+            TEST_ASSERT_TRUE(d.result() == (k == Kind::Cold ? TestResult::None
+                                                            : TestResult::Inconclusive));
+          }
+          TEST_ASSERT_TRUE(d.latched(AlertId::UvSenseFault) == (p == Phase::Fault));
+          d.run_s(300);
+          char msg[80];
+          std::snprintf(msg, sizeof msg, "%s %s reset=%d valve_reset=%d was_on=%d", wire(p),
+                        config::wire(m), static_cast<int>(k), static_cast<int>(vr), was_on);
+          // Off stays off; and what a power cut ends in `manual` stays ended (contract §4.0).
+          if (!was_on || p == Phase::OffWait || p == Phase::Testing) TEST_ASSERT_FALSE_MESSAGE(d.ac || d.k1, msg);
+          if (m == ControlMode::Manual && k == Kind::Cold) TEST_ASSERT_FALSE_MESSAGE(d.ac || d.k1, msg);
+          if (p == Phase::Fault || p == Phase::MainsLoss) TEST_ASSERT_FALSE(d.k1);
+          TEST_ASSERT_FALSE(d.latched(AlertId::InterlockFault));
+          if (m == ControlMode::Auto && was_on && p != Phase::Fault && p != Phase::MainsLoss) {
+            TEST_ASSERT_TRUE_MESSAGE(d.ac, wire(p));
+          }
+        }
+      }
+    }
+  }
+}
+
+// --- FR-A10: off is saved, and the panel's hold -----------------------------------------------
+
+void test_off_and_hold_survive_everything() {
+  for (ControlMode m : kModes) {
+    for (int how = 0; how < 3; ++how) {  // HA's off, the panel's planned off, its immediate off
+      for (Kind k : kResets) {
+        Device d(m);
+        d.open();
+        if (how == 0) d.off();
+        if (how == 1) d.off(Source::Panel);
+        if (how == 2) d.ctl().panelShutdown(d.now());
+        // A power cut in the same instant: the hold is saved with the press, not a tick later.
+        const Hold want = how == 0 ? Hold::None : Hold::System;
+        if (how != 0) {
+          Device& same = d;
+          same.boot(Kind::Cold);
+          TEST_ASSERT_TRUE(same.sys().hold == want);
+          same.expect_off();
+        }
+        d.run_s(5);
+        for (int i = 0; i < 2; ++i) {
+          d.boot(k);
+          TEST_ASSERT_TRUE(d.sys().hold == want);
+          TEST_ASSERT_FALSE(d.sys().on);
+          d.run_s(200);
+          d.expect_off();
+        }
+        d.mains_lost = true;  // and a mains loss and return
+        d.run_s(5);
+        d.mains_lost = false;
+        d.run_s(200);
+        d.expect_off();
+        TEST_ASSERT_TRUE(d.sys().hold == want);
+        d.ctl().setControlMode(m == ControlMode::Manual ? ControlMode::Auto : ControlMode::Manual);
+        d.run_s(200);
+        d.expect_off();
+        // The panel's button turns it all on again.
+        if (how != 0) d.ctl().panelEnable(d.now());
+        if (how == 0) d.ctl().systemCommand(SystemCmd::On, d.now());
+        d.until_phase(Phase::On);
+        TEST_ASSERT_TRUE(d.sys().hold == Hold::None);
+      }
+    }
+  }
+}
+
+void test_remote_is_refused_under_a_hold() {
+  for (ControlMode m : kModes) {
+    const ValveCmd open = m == ControlMode::Manual ? ValveCmd::OpenRequest : ValveCmd::Auto;
+    Device d(m);
+    d.open();
+    d.off(Source::Panel);
+    d.run_s(5);
+    TEST_ASSERT_EQUAL_STRING("panel_shutdown", wire(d.snap().uv.off_reason));
+    TEST_ASSERT_EQUAL_STRING("panel_shutdown", wire(d.snap().valve.closed_reason));
+    auto refused = [&](bool uv_too) {
+      expect(Result::Rejected, "panel_hold", d.ctl().systemCommand(SystemCmd::On, d.now()));
+      expect(Result::Rejected, "panel_hold", d.ctl().valveCommand(open, d.now()));
+      expect(Result::Rejected, "panel_hold", d.ctl().valveCommand(ValveCmd::OpenRequest, d.now()));
+      if (uv_too) expect(Result::Rejected, "panel_hold", d.ctl().uvCommand(UvCmd::On, d.now()));
+    };
+    refused(true);
+    // An off from HA doesn't loosen it.
+    d.off();
+    d.ctl().uvCommand(UvCmd::Off, d.now());
+    d.ctl().valveCommand(ValveCmd::Closed, d.now());
+    refused(true);
+    d.run_s(200);
+    d.expect_off();
+    // At the panel, UV on leaves the valve held.
+    d.ctl().uvCommand(UvCmd::On, d.now(), Source::Panel);
+    TEST_ASSERT_TRUE(d.sys().hold == Hold::Valve);
+    d.run_s(200);
+    TEST_ASSERT_TRUE(d.ac && !d.k1);
+    TEST_ASSERT_TRUE(d.phase() == Phase::ValveClosed);
+    refused(false);
+    d.run_s(100);
+    TEST_ASSERT_FALSE(d.k1);
+    // HA may turn that UV off and on: the valve is what the panel holds.
+    d.off();
+    d.run_s(100);
+    TEST_ASSERT_TRUE(d.sys().hold == Hold::Valve);
+    d.ctl().uvCommand(UvCmd::On, d.now());
+    d.run_s(200);
+    TEST_ASSERT_TRUE(d.ac && !d.k1);
+    // Through a power cut.
+    d.boot(Kind::Cold);
+    TEST_ASSERT_TRUE(d.sys().hold == Hold::Valve);
+    d.run_s(1);
+    d.ctl().uvCommand(UvCmd::On, d.now());
+    d.run_s(200);
+    TEST_ASSERT_TRUE(d.ac && !d.k1);
+    d.ctl().valveCommand(open, d.now(), Source::Panel);
+    d.until_phase(Phase::On);
+    TEST_ASSERT_TRUE(d.sys().hold == Hold::None);
+    // The panel's valve close alone.
+    d.run_s(100);
+    d.ctl().valveCommand(ValveCmd::Closed, d.now(), Source::Panel);
+    d.run_s(40);
+    TEST_ASSERT_TRUE(d.ac && !d.k1);
+    refused(false);
+  }
+}
+
+// A panel off is a hold even with everything off already.
+void test_panel_off_when_already_off_sets_the_hold() {
+  for (int how = 0; how < 3; ++how) {
+    Device d(ControlMode::Auto);
+    d.run_s(1);
+    d.off();
+    d.run_s(1);
+    if (how == 0) d.off(Source::Panel);
+    if (how == 1) d.ctl().uvCommand(UvCmd::Off, d.now(), Source::Panel);
+    if (how == 2) d.ctl().panelShutdown(d.now());
+    TEST_ASSERT_TRUE(d.sys().hold == Hold::System);
+    d.boot(Kind::Cold);
+    expect(Result::Rejected, "panel_hold", d.ctl().systemCommand(SystemCmd::On, d.now()));
+  }
+}
+
+// The modes record from before the hold still loads.
+void test_modes_record_version_1() {
+  Device d(ControlMode::Auto);
+  std::vector<uint8_t> b = {'A', 'Q', 'M', 'D', 1, static_cast<uint8_t>(UvMode::Auto),
+                            static_cast<uint8_t>(ValveMode::Auto)};
+  const uint32_t crc = storage::crc32(b.data(), b.size());
+  for (int k = 0; k < 4; ++k) b.push_back(static_cast<uint8_t>(crc >> (8 * k)));
+  d.nvs.data[Controller::kModesKey] = b;
+  d.boot(Kind::Cold);
+  TEST_ASSERT_TRUE(d.sys().hold == Hold::None);
+  TEST_ASSERT_TRUE(d.sys().on);
+  d.until_phase(Phase::On);
+}
+
+// --- the command's answers ---------------------------------------------------------------------
+
+void test_system_answers() {
+  for (ControlMode m : kModes) {
+    Device d(m);
+    d.run_s(1);
+    expect(Result::Deferred, "uv_min_off_time", d.ctl().systemCommand(SystemCmd::On, d.now()));
+    expect(Result::Ignored, "", d.ctl().systemCommand(SystemCmd::On, d.now()));
+    TEST_ASSERT_TRUE(d.phase() == Phase::UvWait);
+    d.until_phase(Phase::UvWarming);
+    d.until_phase(Phase::On);
+    d.run_s(5);
+    // Off in the minimum times, taken back, and off again.
+    const CmdResult r = d.off();
+    TEST_ASSERT_TRUE(r.result == Result::Deferred);
+    TEST_ASSERT_TRUE(d.phase() == Phase::OffWait);
+    TEST_ASSERT_GREATER_THAN_INT32(0, d.sys().phase_s);
+    TEST_ASSERT_TRUE(d.ac && d.k1);
+    TEST_ASSERT_TRUE(d.ctl().systemCommand(SystemCmd::On, d.now()).result == Result::Accepted);
+    d.run_s(200);
+    TEST_ASSERT_TRUE(d.ac && d.k1);
+    TEST_ASSERT_TRUE(d.result() == TestResult::None);
+
+    // On during the test: UV comes back after its minimum off-time, and then the valve.
+    d.plant.contact_stuck = true;
+    expect(Result::Accepted, "", d.off());
+    d.run_s(2);
+    expect(Result::Deferred, "uv_min_off_time", d.ctl().systemCommand(SystemCmd::On, d.now()));
+    TEST_ASSERT_TRUE(d.phase() == Phase::Testing);
+    d.plant.contact_stuck = false;
+    d.run_s(2);
+    TEST_ASSERT_TRUE(d.result() == TestResult::Passed);
+    d.expect_off();
+    d.until_phase(Phase::On);
+
+    // A valve close during a test waits for its end.
+    d.run_s(100);
+    d.plant.contact_stuck = true;
+    d.off();
+    d.run_s(1);
+    expect(Result::Deferred, "interlock_test", d.ctl().valveCommand(ValveCmd::Closed, d.now()));
+    d.plant.contact_stuck = false;
+    d.run_s(2);
+    d.expect_off();
+    TEST_ASSERT_TRUE(d.result() == TestResult::Passed);
+  }
+  // An `on` during a test that then fails opens nothing.
+  Device f(ControlMode::Manual);
+  f.open();
+  f.plant.contact_stuck = true;
+  f.off();
+  f.run_s(1);
+  f.ctl().systemCommand(SystemCmd::On, f.now());
+  f.run_s(200);
+  TEST_ASSERT_TRUE(f.latched(AlertId::InterlockFault));
+  TEST_ASSERT_FALSE(f.k1);
+}
+
+void test_planned_flag() {
+  Device d(ControlMode::Auto);
+  d.open();
+  TEST_ASSERT_TRUE(d.sys().planned);
+  d.mains_lost = true;
+  d.run_s(2);
+  d.expect_off();
+  TEST_ASSERT_FALSE(d.sys().planned);
+  d.mains_lost = false;
+  d.until_phase(Phase::On);
+  TEST_ASSERT_FALSE(d.sys().planned);  // recovery, by itself
+  d.boot(Kind::Cold);
+  d.until_phase(Phase::On);
+  TEST_ASSERT_FALSE(d.sys().planned);
+  d.run_s(100);
+  d.off();
+  d.run_s(3);
+  TEST_ASSERT_TRUE(d.sys().planned);
+}
+
+// --- operating settings (§4.6a) -----------------------------------------------------------------
+
+void test_settings() {
+  using config::Setting;
+  using config::SettingChange;
+  Device d(ControlMode::Manual);
+  d.open();
+  auto set = [&](SettingChange c) { return d.ctl().settingCommand(c, d.now()); };
+  SettingChange c;
+  c.setting = Setting::ControlMode;
+  c.value   = static_cast<uint8_t>(ControlMode::Auto);
+  expect(Result::Accepted, "", set(c));
+  expect(Result::Ignored, "", set(c));
+  TEST_ASSERT_TRUE(d.fw->cfg.controlMode() == ControlMode::Auto);
+  c.setting = Setting::UvReset;
+  c.value   = static_cast<uint8_t>(UvReset::Off);
+  expect(Result::Accepted, "", set(c));
+  c.setting = Setting::ValveReset;
+  c.value   = static_cast<uint8_t>(ValveReset::Hold);
+  expect(Result::Accepted, "", set(c));
+  c.setting = Setting::Feature;
+  c.feature = config::Feature::Pump;
+  c.value   = static_cast<uint8_t>(config::FeatureMode::Observe);
+  expect(Result::Accepted, "", set(c));
+  c.setting = Setting::Spare;
+  c.spare   = config::Spare::Relay3;
+  c.value   = 1;
+  expect(Result::Accepted, "", set(c));
+  c.setting = Setting::Alert;
+  c.alert   = AlertId::LampAge;
+  c.value   = static_cast<uint8_t>(config::AlertNotify::LogOnly);
+  expect(Result::Accepted, "", set(c));
+  expect(Result::Ignored, "", set(c));
+  for (AlertId id : kLatches) {
+    c.alert = id;
+    expect(Result::Rejected, "requires_panel", set(c));
+  }
+  d.run_s(5);
+  TEST_ASSERT_TRUE(d.ac && d.k1);  // nothing moved
+}
+
+// FR-C9: the bench's test result goes with the rest; the hold stays.
+void test_data_reset_forgets_the_test() {
+  Device d(ControlMode::Manual);
+  d.open();
+  d.off(Source::Panel);
+  d.run_s(3);
+  TEST_ASSERT_TRUE(d.result() == TestResult::Passed);
+  d.ctl().benchDataReset(d.now());
+  d.run_s(1);
+  TEST_ASSERT_TRUE(d.result() == TestResult::None);
+  d.boot(Kind::Cold);
+  TEST_ASSERT_TRUE(d.result() == TestResult::None);
+  TEST_ASSERT_TRUE(d.sys().hold == Hold::System);
+}
+
+// --- anything at all --------------------------------------------------------------------------
+
+// Random commands, faults, resets and stalls. step() holds the 10 s limit; here: a latch goes only
+// by the panel clear, a hold loosens only by a panel action, and neither lets a relay on.
+void fuzz(bool guard, uint32_t seed_base) {
+  uint32_t tests = 0, fails = 0;
+  for (uint32_t seed = 0; seed < 60; ++seed) {
+    std::mt19937 rng(seed_base + seed);
+    auto pick = [&](uint32_t n) { return static_cast<uint32_t>(rng() % n); };
+    Device d(kModes[pick(2)]);
+    d.use_guard = guard;
+    d.valve_set = static_cast<ValveReset>(pick(3));
+    TestRecord last;
+    for (int i = 0; i < 400; ++i) {
+      const uint8_t latches = d.ctl().interlock().latchMask();
+      const Hold    hold    = d.sys().hold;
+      bool          panel = false, clear = false;
+      const Source  src = pick(4) == 0 ? Source::Panel : Source::Remote;
+      switch (pick(20)) {
+        case 0: case 1: case 2: case 3:
+          d.ctl().systemCommand(static_cast<SystemCmd>(pick(2)), d.now(), src);
+          panel = src == Source::Panel;
+          break;
+        case 4: case 5:
+          d.ctl().uvCommand(static_cast<UvCmd>(pick(3)), d.now(), src);
+          panel = src == Source::Panel;
+          break;
+        case 6: case 7:
+          d.ctl().valveCommand(static_cast<ValveCmd>(pick(3)), d.now(), src);
+          panel = src == Source::Panel;
+          break;
+        case 8:  if (pick(3) == 0) d.ctl().panelShutdown(d.now()); panel = true; break;
+        case 9:  d.ctl().panelEnable(d.now()); panel = true; break;
+        case 10: case 11: d.ctl().panelClear(d.now()); clear = true; break;
+        case 12: d.plant.contact_stuck = pick(2) == 0; break;
+        case 13: if (pick(4) == 0) d.plant.nc_open = !d.plant.nc_open; break;
+        case 14: d.plant.fuse_ok = pick(8) != 0; break;
+        case 15: d.mains_lost = pick(4) == 0; break;
+        case 16: d.plant.lamp_ok = pick(6) != 0; break;
+        case 17: if (guard) d.stalled = pick(3) == 0; break;
+        case 18: d.ctl().setControlMode(kModes[pick(2)]); d.mode = d.fw->cfg.controlMode(); break;
+        case 19: if (pick(3) == 0) d.boot(kResets[pick(3)]); break;
+      }
+      if (!clear) TEST_ASSERT_EQUAL_HEX8(latches, d.ctl().interlock().latchMask() & latches);
+      if (!panel) TEST_ASSERT_TRUE(d.sys().hold >= hold);
+      const Hold h     = d.sys().hold;
+      const bool ac = d.ac, k1 = d.k1;
+      const bool any   = d.snap().any_latch;
+      const uint32_t n = pick(6) == 0 ? 2500 : pick(100) + 1;
+      bool was_ac = ac, was_k1 = k1;
+      for (uint32_t s = 0; s < n; ++s) {
+        d.step();
+        if (h == Hold::System) TEST_ASSERT_FALSE(d.ac && !was_ac);
+        if (h != Hold::None || any) TEST_ASSERT_FALSE(d.k1 && !was_k1);
+        TEST_ASSERT_FALSE(d.k1 && !was_k1 && !d.ac);  // never opened without UV
+        was_ac = d.ac;
+        was_k1 = d.k1;
+      }
+      const TestRecord t = d.sys().test;
+      if (t.unix_s != last.unix_s) {
+        ++tests;
+        fails += t.result == TestResult::Failed;
+      }
+      last = t;
+    }
+  }
+  char msg[64];
+  std::snprintf(msg, sizeof msg, "%u tests ended, %u failed", static_cast<unsigned>(tests),
+                static_cast<unsigned>(fails));
+  TEST_MESSAGE(msg);
+  TEST_ASSERT_GREATER_THAN_UINT32(50, tests);
+  TEST_ASSERT_GREATER_THAN_UINT32(5, fails);
+}
+void test_fuzz_with_stalls() { fuzz(true, 1000); }
+void test_fuzz_logic_alone() { fuzz(false, 5000); }  // no HoldGuard: logic keeps the limit itself
+
+int main(int, char**) {
+  UNITY_BEGIN();
+  RUN_TEST(test_pass);
+  RUN_TEST(test_slow_contact);
+  RUN_TEST(test_fail_latches_within_the_limit);
+  RUN_TEST(test_di2_stuck_at_ready);
+  RUN_TEST(test_protective_causes_end_the_test);
+  RUN_TEST(test_no_test_without_cause);
+  RUN_TEST(test_restart_waits_for_the_test);
+  RUN_TEST(test_stalled_logic);
+  RUN_TEST(test_hold_guard_alone);
+  RUN_TEST(test_reset_in_every_phase);
+  RUN_TEST(test_off_and_hold_survive_everything);
+  RUN_TEST(test_remote_is_refused_under_a_hold);
+  RUN_TEST(test_panel_off_when_already_off_sets_the_hold);
+  RUN_TEST(test_modes_record_version_1);
+  RUN_TEST(test_system_answers);
+  RUN_TEST(test_planned_flag);
+  RUN_TEST(test_settings);
+  RUN_TEST(test_data_reset_forgets_the_test);
+  RUN_TEST(test_fuzz_with_stalls);
+  RUN_TEST(test_fuzz_logic_alone);
+  return UNITY_END();
+}

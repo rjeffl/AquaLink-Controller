@@ -67,6 +67,22 @@ constexpr Spec kSpecs[] = {
      nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, false, nullptr, nullptr},
     {"control_mode", P::Sensor, "Control mode", "state/health", VAL_TPL("control_mode"), "enum",
      nullptr, nullptr, "manual,auto", nullptr, nullptr, nullptr, false, nullptr, nullptr},
+    {"system", P::Switch, "Water system", "state/system", BOOL_TPL("on"), nullptr, nullptr, nullptr,
+     nullptr, "cmd/system", "on", "off", false, "state/system", nullptr},
+    {"system_phase", P::Sensor, "Water system phase", "state/system", VAL_TPL("phase"), "enum",
+     nullptr, nullptr,
+     "off,off_wait,testing,uv_wait,uv_warming,valve_wait,valve_closed,on,mains_loss,fault",
+     nullptr, nullptr, nullptr, false, nullptr, nullptr},
+    {"interlock_test", P::Sensor, "Interlock test", "state/system",
+     "{{ value_json.interlock_test.result if value_json.interlock_test else None }}", "enum",
+     nullptr, nullptr, "passed,failed,inconclusive", nullptr, nullptr, nullptr, false,
+     "state/system", "{{ (value_json.interlock_test or {}) | tojson }}"},
+    {"interlock_fault", P::Binary, "Interlock fault", "state/health",
+     "{{ 'ON' if value_json.alerts | selectattr('id', 'eq', 'interlock_fault') | list else 'OFF' }}",
+     "problem", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, false, nullptr, nullptr},
+    {"uv_off_reason", P::Sensor, "UV off reason", "state/uv", VAL_TPL("off_reason"), "enum",
+     nullptr, nullptr, "boot,command,mains_loss,panel_shutdown", nullptr, nullptr, nullptr, true,
+     nullptr, nullptr},
     {"uv_enable", P::Switch, "UV", "state/uv",
      "{{ 'ON' if value_json.mode in ['on', 'auto'] else 'OFF' }}", nullptr, nullptr, nullptr,
      nullptr, "cmd/uv", "on", "off", false, nullptr, nullptr},
@@ -103,7 +119,8 @@ constexpr Spec kSpecs[] = {
      nullptr, "open,closed,fault", nullptr, nullptr, nullptr, false, nullptr, nullptr},
     {"valve_closed_reason", P::Sensor, "Valve closed reason", "state/valve",
      VAL_TPL("closed_reason"), "enum", nullptr, nullptr,
-     "boot,command,no_request,uv_not_ready,uv_fault,valve_fault,branch_lost,mains_loss,"
+     "boot,command,no_request,uv_not_ready,uv_fault,valve_fault,interlock_fault,"
+     "branch_lost,mains_loss,"
      "panel_shutdown",
      nullptr, nullptr, nullptr, false, nullptr, nullptr},
     {"valve_circuit_fault", P::Binary, "Valve circuit fault", "state/valve",
@@ -238,6 +255,7 @@ const char* number_name(config::Key k) {
     case Key::PAutozeroMaxPsi:      return "Auto-zero maximum offset";
     case Key::LpHoldS:              return "Low pressure hold time";
     case Key::AiFrozenS:            return "Analog frozen limit";
+    case Key::InterlockTestS:       return "Interlock test limit";
     case Key::DiagRaw:
     case Key::Buzzer:
     case Key::Count:                break;
@@ -378,6 +396,49 @@ size_t build_discovery(const char* device_id, const char* fw, const config::Feat
     if (s.attr != nullptr) c["json_attr_t"] = base + s.attr;
     if (s.attr_tpl != nullptr) c["json_attr_tpl"] = s.attr_tpl;
     w.component(s.key, c);
+  }
+
+  // §4.6a: one control per operating setting, whatever the feature or spare is set to. The
+  // alert.<id> settings have none.
+  auto setting = [&](const std::string& key, P p, const std::string& name, const char* topic,
+                     const std::string& tpl) {
+    JsonDocument c;
+    c["p"]       = platform(p);
+    c["uniq_id"] = std::string(device_id) + "_" + key;
+    c["name"]    = name;
+    c["stat_t"]  = base + topic;
+    c["val_tpl"] = tpl;
+    c["cmd_t"]   = base + "cmd/setting";
+    c["ent_cat"] = "config";
+    return c;
+  };
+  auto choice = [&](const std::string& key, const std::string& name, const std::string& field,
+                    const std::string& wire, const char* options) {
+    JsonDocument c = setting(key, P::Select, name, "state/health", "{{ value_json." + field + " }}");
+    c["cmd_tpl"]   = "{\"setting\":\"" + wire + "\",\"value\":\"{{ value }}\"}";
+    add_options(c.as<JsonObject>(), options);
+    w.component(key.c_str(), c);
+  };
+  choice("set_control_mode", "Set control mode", "control_mode", "control_mode", "manual,auto");
+  choice("set_uv_reset", "UV at a reset", "reset.uv_reset", "uv_reset", "off,hold");
+  choice("set_valve_reset", "Valve at a reset", "reset.valve_reset", "valve_reset",
+         "close,reopen,hold");
+  for (size_t i = 0; i < config::kFeatureCount; ++i) {
+    const std::string n = config::wire(static_cast<config::Feature>(i));
+    choice("set_feature_" + n, "Set feature " + n, "features." + n, "feature." + n,
+           "off,observe,on");
+  }
+  for (size_t i = 0; i < config::kSpareCount; ++i) {
+    const std::string n   = config::wire(static_cast<config::Spare>(i));
+    const std::string key = "set_spare_" + n;
+    const std::string pl  = "{\"setting\":\"spare." + n + "\",\"value\":\"";
+    JsonDocument      c   = setting(key, P::Switch, "Enable " + n, "state/spare",
+                                    "{{ 'ON' if '" + n + "' in value_json.enabled else 'OFF' }}");
+    c["pl_on"]    = pl + "enable\"}";
+    c["pl_off"]   = pl + "disable\"}";
+    c["stat_on"]  = "ON";
+    c["stat_off"] = "OFF";
+    w.component(key.c_str(), c);
   }
 
   // FR-M2: a number per tunable, wrapped in the §4.6 envelope.

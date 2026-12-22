@@ -48,6 +48,16 @@ void Journal::observe(const controller::Snapshot& s) {
                        interlock::wire(s.valve.state), interlock::wire(s.valve.mode),
                        s.valve.relay, or_none(interlock::wire(s.valve.closed_reason))));
     }
+    const interlock::TestRecord &t = s.system.test, &was = last_.system.test;
+    if (t.result != interlock::TestResult::None &&
+        (t.result != was.result || t.unix_s != was.unix_s || t.drop_ms != was.drop_ms)) {
+      sink_(make_event(EventKind::Valve, now, "interlock_test=%s drop_ms=%u",
+                       interlock::wire(t.result), static_cast<unsigned>(t.drop_ms)));
+    }
+    if (s.system.hold != last_.system.hold) {
+      sink_(make_event(EventKind::Setting, now, "panel_hold=%s",
+                       or_none(interlock::wire(s.system.hold))));
+    }
     if (s.control_mode != last_.control_mode) {
       sink_(make_event(EventKind::Setting, now, "control_mode=%s", config::wire(s.control_mode)));
     }

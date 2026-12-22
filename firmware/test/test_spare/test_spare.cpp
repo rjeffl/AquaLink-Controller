@@ -140,7 +140,7 @@ void test_every_command_against_k1_and_the_ac_relay() {
       TEST_ASSERT_EQUAL(held, before.valve_relay);
       for (const char* p : {"on", "off"}) {
         comms::ConfigSet set;
-        const auto in = comms::validate(t, reinterpret_cast<const uint8_t*>(p), std::strlen(p), &set);
+        const auto in = comms::validate(t, reinterpret_cast<const uint8_t*>(p), std::strlen(p), false, &set);
         TEST_ASSERT_EQUAL(comms::Action::SpareRelay, in.action);
         TEST_ASSERT_EQUAL(Result::Accepted, u.ctl.spareCommand(in.spare, in.arg != 0).result);
         TEST_ASSERT_EQUAL(Result::Ignored, u.ctl.spareCommand(in.spare, in.arg != 0).result);

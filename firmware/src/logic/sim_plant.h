@@ -26,6 +26,7 @@ struct Plant {
   uint32_t warm_s        = 60;     // Viqua warm-up
   bool     nc_open       = false;  // NC wire broken: DI 2 reads ready always (FR-UV8)
   bool     fuse_ok       = true;   // valve branch fuse (FR-V8)
+  bool     contact_stuck = false;  // Viqua NO contact stuck: 12 V past an unlit lamp (FR-UV9)
   bool     valve_wire_ok = true;   // Relay 1 to the valve (FR-V7)
   bool     mains         = true;   // DI 3
   bool     pump          = false;  // DI 4

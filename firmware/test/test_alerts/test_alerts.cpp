@@ -47,14 +47,16 @@ void tearDown() {}
 void test_catalog_matches_contract() {
   TEST_ASSERT_EQUAL_STRING("uv_fault", info(AlertId::UvFault).wire_id);
   TEST_ASSERT_EQUAL_STRING("away_decay", info(AlertId::AwayDecay).wire_id);
-  TEST_ASSERT_EQUAL(25, kAlertCount);
+  TEST_ASSERT_EQUAL(26, kAlertCount);
   // Stored in the event ring by number: an ID never moves.
   TEST_ASSERT_EQUAL(23, static_cast<int>(AlertId::AwayDecay));
   TEST_ASSERT_EQUAL(24, static_cast<int>(AlertId::ValveCloseUnconfirmed));
-  // The four 1A safety alerts, and nothing else, are safety (contract §5.4).
+  TEST_ASSERT_EQUAL(25, static_cast<int>(AlertId::InterlockFault));
+  // The five 1A safety alerts, and nothing else, are safety (contract §5.4).
   for (size_t i = 0; i < kAlertCount; ++i) {
     AlertId id     = static_cast<AlertId>(i);
-    bool    safety = i <= static_cast<size_t>(AlertId::ValveBranchFault);
+    bool    safety = i <= static_cast<size_t>(AlertId::ValveBranchFault) ||
+                     static_cast<AlertId>(i) == AlertId::InterlockFault;
     TEST_ASSERT_EQUAL_MESSAGE(safety, info(id).cls == AlertClass::Safety, info(id).wire_id);
     if (safety) TEST_ASSERT_TRUE(info(id).default_severity == Severity::Alarm);
     AlertId parsed;
@@ -242,7 +244,8 @@ void test_ack_unlisted_is_not_listed() {
 
 void test_remote_ack_cannot_remove_safety_alert() {
   // FR-A6, FR-D7: no MQTT path clears a safety latch.
-  for (size_t i = 0; i <= static_cast<size_t>(AlertId::ValveBranchFault); ++i) {
+  for (size_t i = 0; i <= static_cast<size_t>(AlertId::ValveBranchFault) ||
+                     static_cast<AlertId>(i) == AlertId::InterlockFault; ++i) {
     AlertRegistry reg;
     AlertId       id = static_cast<AlertId>(i);
     reg.raise(id, Severity::Alarm, "latched", at(1));

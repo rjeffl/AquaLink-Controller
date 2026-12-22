@@ -245,8 +245,23 @@ void test_spare_commands() {
   }
 }
 
+// FW-27. No console word clears a latch, lifts a panel hold or skips the test.
+void test_system_command() {
+  console::Command c = parse("system on");
+  TEST_ASSERT_TRUE(c.kind == Kind::System);
+  TEST_ASSERT_EQUAL(static_cast<int>(interlock::SystemCmd::On), c.arg);
+  c = parse("system off");
+  TEST_ASSERT_TRUE(c.kind == Kind::System);
+  TEST_ASSERT_EQUAL(static_cast<int>(interlock::SystemCmd::Off), c.arg);
+  for (const char* l : {"system", "system auto", "system on now", "system off confirm", "System on",
+                        "system clear", "system hold off", "system off_now"}) {
+    TEST_ASSERT_TRUE_MESSAGE(parse(l).kind == Kind::Unknown, l);
+  }
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
+  RUN_TEST(test_system_command);
   RUN_TEST(test_basic_commands);
   RUN_TEST(test_uv_and_valve);
   RUN_TEST(test_ack_and_lamp);

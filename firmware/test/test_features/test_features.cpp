@@ -32,7 +32,8 @@ namespace {
 constexpr int64_t     kT0      = 1800000000;
 constexpr FeatureMode kModes[] = {FeatureMode::Off, FeatureMode::Observe, FeatureMode::On};
 constexpr AlertId     kSafety[] = {AlertId::UvFault, AlertId::UvSenseFault,
-                                   AlertId::ValveCircuitFault, AlertId::ValveBranchFault};
+                                   AlertId::ValveCircuitFault, AlertId::ValveBranchFault,
+                                   AlertId::InterlockFault};
 
 class FakeNvs : public storage::Backend {
  public:

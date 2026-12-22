@@ -55,6 +55,7 @@ Needs needs(AlertId id) {
     case AlertId::UnexpectedReset:
     case AlertId::ConfigReset:
     case AlertId::ValveCloseUnconfirmed:
+    case AlertId::InterlockFault:
     case AlertId::Count:              break;
   }
   return {0, false};
@@ -138,6 +139,7 @@ bool key_feature(Key key, Feature* out) {
     case Key::DiagRaw:
     case Key::Buzzer:
     case Key::ValveMinOpenS:
+    case Key::InterlockTestS:
     case Key::AiFrozenS:  // pressure, pump and temperature share the module
     case Key::Count:               break;
   }

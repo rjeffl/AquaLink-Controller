@@ -1,8 +1,8 @@
 # AquaLink — Water System Controller PRD
 
-**Version:** 0.27
+**Version:** 0.28
 **Date:** 2026-12-22
-**Supersedes:** v0.26 (2026-12-20). Earlier versions are in [`archive/`](./archive/) and git history
+**Supersedes:** v0.27 (2026-12-22). Earlier versions are in [`archive/`](./archive/) and git history
 **Status:** Draft for review
 **Review record:** [`archive/AquaLink-PRD-v0.2-review.md`](./archive/AquaLink-PRD-v0.2-review.md)
 **Hardware selection:** [`Hardware-selection-v0.4.md`](./Hardware-selection-v0.4.md),
@@ -12,6 +12,10 @@ below are not used in this document)
 **Implementation plan:** [`Implementation-plan.md`](./Implementation-plan.md)
 **MQTT and interface contract:** [`mqtt-contract.md`](./mqtt-contract.md)
 
+> **Changes from v0.27.** From building FW-27. FR-UV9 says what enforces its limit when a task stops,
+> an unreadable record of the modes counts as a panel off (FR-A10), and the bench data reset forgets
+> the interlock test (FR-C9).
+>
 > **Changes from v0.26.** The controls review is settled (FW-27, [`UI-recommendations.md`](./UI-recommendations.md)).
 > - **One water-system control** for HA, the panel and the console (FR-A10, D37). Off is saved. Something
 >   turned off at the panel is turned back on only at the panel, even after a power cut.
@@ -687,6 +691,9 @@ powered open, UV is ready and no fault is latched:
   immediate panel off (FR-UI4) or any reset. If DI 2 stays at "ready", FR-UV8 latches at its settling
   time, usually before the limit.
 - **It never runs for a fault, a mains loss, a restart or a valve-only close.**
+- **The limit holds if a task stops.** The logic task ends the test on its last tick inside the limit. If
+  it's late, the relay task opens Relay 1 at the limit. If that task hangs or can't write the relay, the
+  controller restarts just before the limit, which opens it.
 - The latest result, its time and how long the contact took are saved and published. A failure always alerts.
 
 > R-LEGACY-1 still holds: the Viqua contact stays in series, and the test shows that it works. The accepted
@@ -1465,6 +1472,7 @@ panel or the console, in both control modes.
 - **What's turned off at the panel is turned on only at the panel.** That covers the system, UV and the
   valve, and is saved through a power loss. HA and the console are refused, and HA shows why. It
   protects someone working on the plumbing. An off from HA can be undone anywhere.
+- **If the saved record can't be read,** the system stays off as if turned off at the panel.
 - **Progress is published:** what it's waiting for, the seconds left, and whether the latest change was
   commanded.
 - UV and the valve also keep their own commands (FR-V5), for service.
@@ -1655,7 +1663,8 @@ always active.
 
 **FR-C9. Bench data reset.** One confirm-guarded console command clears what the device learned
 or counted on the bench: pressure and temperature calibration, auto-zero offsets, pump baselines
-and counters, decay baselines, ride-through history, and lamp hours, starts and date. It's run
+and counters, decay baselines, ride-through history, the latest interlock test, and lamp hours, starts and
+date. It's run
 once before installation. It keeps thresholds, credentials, the device ID and the feature
 settings, and it **never clears a latched safety fault** (FR-A6).
 

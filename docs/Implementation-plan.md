@@ -667,7 +667,7 @@ the production enclosure, so USB does that job. The ID isn't reused.
   - Discovery is 26.5 KB with every feature and spare on, and 31.7 KB of the 32 KB buffer with the
     longest device ID. The next task that adds entities has to raise `kDiscoveryMaxBytes`.
 
-#### [ ] FW-27 Water-system control and interlock test
+#### [x] FW-27 Water-system control and interlock test
 
 - **Depends on:** FW-26. **Gates BN-09** and FW-28. **Safety path: reviewed before merge, as for FW-03**
 - **Covers:** FR-A10, FR-UV9, FR-C1 (operating settings), FR-V9, D37, D38, D40, contract revision 14
@@ -687,8 +687,15 @@ the production enclosure, so USB does that job. The ID isn't reused.
   refused under a hold; retained commands refused.
 - **On the bench:** a passed test with the switch as the Viqua contact, one stuck contact (the switch left at ready:
   FR-UV8 latches), and 12 V kept on DI 1 with DI 2 at not ready (`interlock_fault` latches). Test
-  `cmd/uv` from HA, which is still untested, and ask Jeff which HA control didn't seem to work.
+  `cmd/uv` from HA, and ask Jeff which HA control didn't seem to work.
 - **Done when:** the tests and bench steps pass, and the review finds no path that holds Relay 1 past the limit.
+- **Result (2026-12-22):** passed on the bench, in [`docs/bench/FW-27.md`](./bench/FW-27.md). With 12 V held on
+  DI 1, Relay 1 opened 9.52 s after UV. Still open: which HA control didn't seem to work for Jeff.
+  - **Discovery** is 37.2 KB with everything on and 44.4 KB with the longest device ID. The buffer grew from
+    40 to 48 KB, which costs 8 KB of heap. The bench unit had 127 KB in one block before that. The next
+    task to add entities (FW-13 or FW-14) should shorten or split the message, not grow it again.
+  - **The hooks for FW-28** are `interlock::Source::Panel` on the system, UV and valve commands. They set
+    and release the hold, and are tested. No screen calls them yet: B still does the immediate off.
 
 #### [ ] FW-28 Panel screens
 
