@@ -334,6 +334,54 @@ void test_lock_shows_on_every_page() {
   TEST_ASSERT_FALSE(shows(shot(v), "Water stays ON"));
 }
 
+// The Lock screen goes by the valve's relay and the countdown, not by whether UV is wanted.
+void test_lock_says_whether_water_can_flow() {
+  auto expect = [](Snapshot s, const char* third, const char* last) {
+    View v  = of(s);
+    v.armed = Action::Lock;
+    const Screen sc = shot(v);
+    SHOWS(sc, last);
+    for (const char* t : {"Water stays ON", "Water still ON", "Water can come ON", "UV stays ON"}) {
+      TEST_ASSERT_EQUAL_MESSAGE(std::strcmp(t, third) == 0, shows(sc, t), t);
+    }
+  };
+  for (ControlMode m : {ControlMode::Manual, ControlMode::Auto}) {
+    expect(water_on(m), "Water stays ON", "For plumbing: turn it off first");
+    expect(water_off(m), "", "HA can still turn off");
+    // UV OFF IN: off is asked for, and water still flows.
+    expect(counting_down(m), "Water still ON", "Plumbing? Wait until it's off");
+    Snapshot testing         = counting_down(m, 5);  // UV is off and Relay 1 still on
+    testing.uv.power         = false;
+    testing.uv.pending       = interlock::Pending::None;
+    testing.system.phase     = Phase::Testing;
+    testing.valve.pending_close = true;
+    expect(testing, "Water still ON", "Plumbing? Wait until it's off");
+    // Only the valve is closing.
+    Snapshot closing            = water_on(m);
+    closing.valve.pending_close = true;
+    closing.valve.mode          = ValveMode::Closed;
+    expect(closing, "Water still ON", "Plumbing? Wait until it's off");
+    // UV on, valve shut by a command.
+    Snapshot shut     = water_on(m);
+    shut.valve.relay  = false;
+    shut.valve.state  = ValveState::Closed;
+    shut.valve.mode   = ValveMode::Closed;
+    shut.system.phase = Phase::ValveClosed;
+    expect(shut, "UV stays ON", "Main valve is shut");
+    // UV OFF IN with the valve shut: nothing flows, and nothing will.
+    Snapshot uv_only    = counting_down(m);
+    uv_only.valve       = shut.valve;
+    expect(uv_only, "", "HA can still turn off");
+    // Warming up: the valve opens by itself, locked or not.
+    Snapshot warming     = water_on(m);
+    warming.valve.relay  = false;
+    warming.valve.state  = ValveState::Closed;
+    warming.uv.state     = UvState::Warming;
+    warming.system.phase = Phase::UvWarming;
+    expect(warming, "Water can come ON", "For plumbing: turn it off first");
+  }
+}
+
 void test_actions_in_manual() {
   const Snapshot on = water_on(), off = water_off();
   Panel          p;
@@ -1223,6 +1271,7 @@ int main(int, char**) {
   RUN_TEST(test_control_items_by_mode);
   RUN_TEST(test_lock_hint);
   RUN_TEST(test_lock_shows_on_every_page);
+  RUN_TEST(test_lock_says_whether_water_can_flow);
   RUN_TEST(test_ha_turns_on_after_a_panel_off);
   RUN_TEST(test_actions_in_manual);
   RUN_TEST(test_cancel_returns_to_control);

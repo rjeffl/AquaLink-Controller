@@ -538,11 +538,25 @@ void confirm(Screen* s, const View& v) {
     case Action::ValveOpen: lines("Open VALVE?", "SHUT > OPEN", "", "Opens when UV is ready"); break;
     case Action::ValveClose: lines("Close VALVE?", "OPEN > SHUT", "", "UV stays on"); break;
     case Action::OffNow: lines("Turn OFF NOW?", "No wait, no test", kBall, "UV and valve together"); break;
-    // Locking isn't turning off, so say what's still on.
-    case Action::Lock:
-      lines("LOCK the panel?", "HA can't turn on", n.system.on ? "Water stays ON" : "",
-            n.system.on ? "For plumbing: turn it off first" : "HA can still turn off");
+    // Locking isn't turning off, so say what's still on. The valve's relay says whether water can
+    // flow: UV may be on with the valve shut, and off is still to come while it counts down.
+    case Action::Lock: {
+      constexpr const char* kAsk = "LOCK the panel?";
+      constexpr const char* kHa  = "HA can't turn on";
+      const bool leaving = off_countdown(n) || n.valve.pending_close;
+      if (n.valve.relay && leaving) {
+        lines(kAsk, kHa, "Water still ON", "Plumbing? Wait until it's off");
+      } else if (n.valve.relay) {
+        lines(kAsk, kHa, "Water stays ON", "For plumbing: turn it off first");
+      } else if (n.system.on && n.valve.mode != interlock::ValveMode::Closed) {
+        lines(kAsk, kHa, "Water can come ON", "For plumbing: turn it off first");
+      } else if (n.system.on) {
+        lines(kAsk, kHa, "UV stays ON", "Main valve is shut");
+      } else {
+        lines(kAsk, kHa, "", "HA can still turn off");
+      }
       break;
+    }
     case Action::Unlock: lines("UNLOCK?", "HA can turn on", "", "Nothing moves now"); break;
     case Action::None: break;
   }

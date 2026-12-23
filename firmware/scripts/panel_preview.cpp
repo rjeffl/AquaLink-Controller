@@ -299,6 +299,15 @@ int main(int argc, char** argv) {
     c.armed = x;
     shoot(c);
   }
+  // Locking while UV OFF IN counts down, with UV on and the valve shut, and while UV warms up.
+  controller::Snapshot shut = on, warm = on;
+  shut.valve.relay = warm.valve.relay = false;
+  shut.valve.mode                     = interlock::ValveMode::Closed;
+  for (const controller::Snapshot* l : {&s, &shut, &warm}) {
+    View c  = of(*l);
+    c.armed = Action::Lock;
+    shoot(c);
+  }
   View cc  = vf;
   cc.armed = Action::Clear;
   shoot(cc);
