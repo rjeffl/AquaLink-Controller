@@ -93,7 +93,8 @@ bool is_safety(AlertId id) { return alerts::info(id).cls == alerts::AlertClass::
 
 bool always_active(AlertId id) {
   return is_safety(id) || id == AlertId::LampAge || id == AlertId::UnexpectedReset ||
-         id == AlertId::ConfigReset || id == AlertId::ValveCloseUnconfirmed;
+         id == AlertId::ConfigReset || id == AlertId::ValveCloseUnconfirmed ||
+         id == AlertId::SaveFailed;
 }
 
 storage::LoadReport reload(const std::vector<uint8_t>& blob, config::Config& out) {

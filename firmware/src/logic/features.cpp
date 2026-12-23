@@ -56,6 +56,7 @@ Needs needs(AlertId id) {
     case AlertId::ConfigReset:
     case AlertId::ValveCloseUnconfirmed:
     case AlertId::InterlockFault:
+    case AlertId::SaveFailed:
     case AlertId::Count:              break;
   }
   return {0, false};

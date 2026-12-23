@@ -22,7 +22,7 @@ const warm::Boot& relays_first(esp_reset_reason_t reason);
 // isn't, every relay goes off.
 void board_start();
 
-// The logic task, once a tick from when the boot has validated.
+// The logic task, once a tick from when the boot has validated, or a command has changed a mode.
 void save(const warm::Record& r);
 void stop_backstop();
 

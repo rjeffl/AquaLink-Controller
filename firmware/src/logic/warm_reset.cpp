@@ -10,7 +10,8 @@
 //   36 opened_s u32 | 40 open_hold_s u16 | 42 spares u8 | 43 panel lock u8 | 44 CRC-32 u32 over
 //   bytes 0-43
 // Version 2 (FW-26) added the spare relays. Version 3 (FW-27) added the panel hold, the test flag
-// and the interlock_fault latch. Version 4 (FW-30) replaced the hold with the panel lock.
+// and the interlock_fault latch. Version 4 (FW-30) replaced the hold with the panel lock. Version 5
+// (FW-30, after review) added the two flags for an off and a close that flash may not have.
 // Any change of layout or meaning needs a new version: the next boot then reads `no_record`.
 
 #include "logic/warm_reset.h"
@@ -31,14 +32,15 @@ using interlock::UvMode;
 using interlock::ValveMode;
 
 constexpr uint8_t kMagic[4] = {'A', 'Q', 'W', 'R'};
-constexpr uint8_t kVersion  = 4;
+constexpr uint8_t kVersion  = 5;
 constexpr size_t  kCrcAt    = kSlotLen - 4;
 
 // Flag bits, in this order.
 bool Carry::* const kFlags[] = {
     &Carry::uv_power,   &Carry::valve_relay, &Carry::request_active, &Carry::closed_by_cmd,
     &Carry::seen_ready, &Carry::not_ready,   &Carry::branch_live,    &Carry::powered,
-    &Carry::power_seen, &Carry::close_unsure, &Carry::testing};
+    &Carry::power_seen, &Carry::close_unsure, &Carry::testing,
+    &Carry::uv_kept_off, &Carry::valve_kept_shut};
 constexpr unsigned kForceOffBit = sizeof kFlags / sizeof kFlags[0];
 
 void put(uint8_t* p, uint32_t v, int n) {
@@ -74,10 +76,14 @@ void all_off(Carry* c) {
   const bool unsure = c->close_unsure || (c->valve_relay && c->open_hold_s > 0);
   const bool locked  = c->locked;   // FR-A10: no reset removes it
   const bool testing = c->testing;  // for begin() to record
+  const bool off     = c->uv_kept_off;      // FR-A10: nor these
+  const bool shut    = c->valve_kept_shut;
   *c                 = Carry{};
   c->close_unsure    = unsure;
   c->locked          = locked;
   c->testing         = testing;
+  c->uv_kept_off     = off;
+  c->valve_kept_shut = shut;
 }
 
 }  // namespace
@@ -209,6 +215,8 @@ Boot decide(const Record* rec, Kind kind, const Latches& on) {
   if (crashes > kPriorCrashes) {
     b.start.crash_loop = true;
     drop(&b, Reason::CrashLoop);
+    // begin() turns both modes off, until a command.
+    b.record.carry.uv_kept_off = b.record.carry.valve_kept_shut = true;
     return b;
   }
   const Carry& c       = rec->carry;

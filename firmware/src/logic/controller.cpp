@@ -6,8 +6,10 @@
 // CRC-32 u32 over everything before it. Flags: bit 0 the panel lock, bit 1 an open request in
 // force. Version 1 had no byte 7. In version 2 it was the panel hold that the lock replaced
 // (FW-30): what was held becomes off, and unlocked. A missing record boots both modes at their
-// defaults (UV off, valve closed). One that's there but can't be read does the same and raises
-// `config_reset`: a lock in it is lost (FR-A10).
+// defaults (UV off, valve closed) and is written at once. One that's there but can't be read does the
+// same and raises `config_reset`: a lock in it is lost (FR-A10). So does a missing one if any other
+// record exists. Firmware that only wrote it with the first change can leave a unit like that: it's
+// told once, and off and unlocked is what it had.
 //
 // "iltest" layout: magic "AQIT" | version u8 | result u8 | drop_ms u32 | unix_s u64 | CRC-32 u32
 // over everything before it. An unreadable one reads as never run.
@@ -16,6 +18,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <initializer_list>
 
 #include "log/log.h"
 #include "logic/features.h"
@@ -33,6 +36,11 @@ constexpr size_t  kModesLenV1  = kModesLen - 1;
 constexpr uint8_t kLocked = 1, kRequested = 2;
 // Version 2's byte 7.
 constexpr uint8_t kV2HoldValve = 1, kV2HoldSystem = 2;
+
+// Retries of a failed write: 5 s, doubling to 5 min. The alert comes with the third failure, 15 s in.
+constexpr uint32_t kRetryMinS  = 5;
+constexpr uint32_t kRetryMaxS  = 300;
+constexpr uint8_t  kFailsAlert = 3;
 
 constexpr uint8_t kTestMagic[4] = {'A', 'Q', 'I', 'T'};
 constexpr uint8_t kTestVersion  = 1;
@@ -73,6 +81,23 @@ Controller::Controller(config::Config& cfg, storage::Backend& backend,
       analog_(cfg, alerts),
       pressure_(cfg, backend, alerts, analog_) {}
 
+void Controller::Retry::failed(uint32_t mono_s) {
+  uint32_t wait = kRetryMinS;
+  for (uint8_t i = 0; i < fails && wait < kRetryMaxS; ++i) wait *= 2;
+  if (fails < UINT8_MAX) ++fails;
+  at = mono_s + (wait < kRetryMaxS ? wait : kRetryMaxS);
+}
+
+bool Controller::anyOtherRecord() const {
+  for (const char* key : {storage::ConfigStore::kKey, storage::LatchStore::kKey, kTestKey,
+                          lamp::Lamp::kKey, pressure::Pipeline::kKey}) {
+    uint8_t b;
+    size_t  len = 0;
+    if (be_.read(key, &b, 1, &len) || len != 0) return true;
+  }
+  return false;
+}
+
 interlock::PersistedModes Controller::loadModes(bool* unreadable) {
   *unreadable = false;
   interlock::PersistedModes m;
@@ -83,7 +108,8 @@ interlock::PersistedModes Controller::loadModes(bool* unreadable) {
       LOG_E(kTag, "modes record unreadable len=%u: off, unlocked", static_cast<unsigned>(len));
       *unreadable = true;
     }
-    m.missing = len == 0;
+    m.missing    = len == 0;
+    m.unreadable = len != 0;
     return m;
   }
   const bool v1 = len == kModesLenV1 && buf[4] == 1;
@@ -94,7 +120,8 @@ interlock::PersistedModes Controller::loadModes(bool* unreadable) {
       buf[6] > static_cast<uint8_t>(interlock::ValveMode::Auto) ||
       (!v1 && buf[7] > (v2 ? kV2HoldSystem : kLocked | kRequested))) {
     LOG_E(kTag, "modes record corrupt: off, unlocked");
-    *unreadable = true;
+    *unreadable  = true;
+    m.unreadable = true;
     return m;
   }
   m.uv    = static_cast<interlock::UvMode>(buf[5]);
@@ -110,7 +137,14 @@ interlock::PersistedModes Controller::loadModes(bool* unreadable) {
   return m;
 }
 
-void Controller::persistModes() {
+// `at_once`: whatever the retry interval says. A new change is always tried at once.
+void Controller::saveModes(Now now, bool at_once) {
+  if (!modesUnsaved()) return;
+  if (!at_once && ilk_.modesRevision() == tried_modes_rev_ && modes_retry_.wait(now.mono_s)) return;
+  persistModes(now);
+}
+
+bool Controller::persistModes(Now now) {
   const interlock::PersistedModes m = ilk_.persistedModes();
   uint8_t buf[kModesLen];
   std::memcpy(buf, kMagic, 4);
@@ -119,14 +153,24 @@ void Controller::persistModes() {
   buf[6] = static_cast<uint8_t>(m.valve);
   buf[7] = static_cast<uint8_t>((m.locked ? kLocked : 0) | (m.requested ? kRequested : 0));
   put32(buf + kModesLen - 4, storage::crc32(buf, kModesLen - 4));
+  tried_modes_rev_ = ilk_.modesRevision();
   if (be_.write(kModesKey, buf, sizeof buf)) {
-    saved_modes_rev_ = ilk_.modesRevision();
+    saved_modes_rev_ = tried_modes_rev_;
+    modes_dirty_     = false;
+    modes_retry_     = Retry{};
     ++modes_writes_;
+    alerts_.resolve(alerts::AlertId::SaveFailed, now);
     LOG_I(kTag, "modes saved uv=%s valve=%s locked=%d", interlock::wire(m.uv),
           interlock::wire(m.valve), m.locked);
-  } else {
-    LOG_E(kTag, "modes write failed");  // retried on the next tick
+    return true;
   }
+  modes_retry_.failed(now.mono_s);
+  LOG_E(kTag, "modes write failed count=%u", static_cast<unsigned>(modes_retry_.fails));
+  if (modes_retry_.fails == kFailsAlert) {
+    alerts_.raise(alerts::AlertId::SaveFailed, alerts::Severity::Warning,
+                  "On/off and lock not saved. A power cut may undo them", now);
+  }
+  return false;
 }
 
 void Controller::loadTest() {
@@ -158,9 +202,11 @@ bool Controller::persistTest() {
   put32(buf + 14, static_cast<uint32_t>(ts >> 32));
   put32(buf + kTestLen - 4, storage::crc32(buf, kTestLen - 4));
   if (!be_.write(kTestKey, buf, sizeof buf)) {
-    LOG_E(kTag, "interlock test write failed");  // retried on the next tick
+    LOG_E(kTag, "interlock test write failed");
+    test_retry_.failed(now_.mono_s);
     return false;
   }
+  test_retry_     = Retry{};
   saved_test_rev_ = ilk_.testRevision();
   return true;
 }
@@ -170,21 +216,27 @@ void Controller::begin(BootReason reason, const storage::LoadReport& cfg_report,
   boot_reason_ = reason;
   started_     = false;
   di_          = DiFrame{0, 0};
+  now_         = now;
   features::apply(cfg_, alerts_, now);  // before anything raises
 
-  bool                            modes_lost = false;
-  const interlock::PersistedModes stored     = loadModes(&modes_lost);
+  bool                            unreadable = false;
+  const interlock::PersistedModes stored     = loadModes(&unreadable);
+  // Before anything below writes a record.
+  const bool modes_lost =
+      unreadable || (stored.missing && (cfg_report.status != storage::LoadStatus::FirstBoot ||
+                                        anyOtherRecord()));
   loadTest();
   saved_test_rev_ = ilk_.testRevision();
   ilk_.begin(stored, now, boot.start);
   // begin() may change the modes (manual control, contract §4.0): store what's in force.
-  saved_modes_rev_ = ilk_.modesRevision();
+  saved_modes_rev_ = begin_modes_rev_ = ilk_.modesRevision();
+  modes_retry_ = test_retry_ = Retry{};
   const interlock::PersistedModes in_force = ilk_.persistedModes();
-  if (stored.uv != in_force.uv || stored.valve != in_force.valve ||
+  modes_dirty_ =
+      stored.uv != in_force.uv || stored.valve != in_force.valve ||
       stored.locked != in_force.locked ||
-      stored.requested != in_force.requested || modes_lost) {
-    persistModes();
-  }
+      stored.requested != in_force.requested || stored.missing || stored.unreadable;
+  saveModes(now, true);
 
   const interlock::Outputs held = ilk_.outputs();
   spares_.begin(boot.hold_spares);
@@ -224,7 +276,9 @@ void Controller::begin(BootReason reason, const storage::LoadReport& cfg_report,
   }
   if (modes_lost) {
     alerts_.raise(alerts::AlertId::ConfigReset, alerts::Severity::Warning,
-                  "Saved on/off and lock unreadable: check both", now);
+                  unreadable ? "Saved on/off and lock unreadable: check both"
+                             : "Saved on/off and lock missing: check both",
+                  now);
   }
   if (cfg_report.warn) {
     alerts_.raise(alerts::AlertId::ConfigReset, alerts::Severity::Warning, cfg_report.reason,
@@ -248,7 +302,8 @@ interlock::Inputs Controller::mapInputs(const DiFrame& di) const {
 }
 
 void Controller::tick(const DiFrame& di, Now now) {
-  di_ = di;
+  di_  = di;
+  now_ = now;
   features::apply(cfg_, alerts_, now);
   spares_.enforce();
   if (!started_) {
@@ -265,8 +320,8 @@ void Controller::tick(const DiFrame& di, Now now) {
         uv_did_    = warm::UvDid::Off;
         valve_did_ = warm::ValveDid::Closed;
         reset_why_ = warm::Reason::NotValidated;
-        persistModes();
       }
+      saveModes(now);  // an off can come before the inputs do, or without them
       return;  // relays stay off, or as held
     }
     started_ = true;
@@ -274,11 +329,13 @@ void Controller::tick(const DiFrame& di, Now now) {
     LOG_I(kTag, "inputs settled levels=0x%02x", di.levels);
   }
   // Last tick's result, if any: a tick that ends a test writes nothing first.
-  if (ilk_.testRevision() != saved_test_rev_ && !ilk_.testing()) persistTest();
+  if (ilk_.testRevision() != saved_test_rev_ && !ilk_.testing() && !test_retry_.wait(now.mono_s)) {
+    persistTest();
+  }
   ilk_.tick(mapInputs(di), now);
   lamp_.tick(ilk_.outputs().uv_power, now);
   followReopen();
-  if (ilk_.modesRevision() != saved_modes_rev_) persistModes();
+  saveModes(now);
 }
 
 // FW-14 and FW-24 also need analog_. They then have to run it, and stop it, by whether any of
@@ -341,32 +398,33 @@ warm::Record Controller::warmRecord(Now now) const {
   warm::age(r.crash_age_s, now.mono_s);
   r.spares = spareRelays();
   r.carry  = ilk_.carry(now);
+  if (!started_) {  // the relays as outputs() has them
+    const interlock::Outputs o = outputs();
+    r.carry.uv_power    = o.uv_power;
+    r.carry.valve_relay = o.valve_relay;
+  }
   return r;
 }
 
 // A change at the panel is saved at once, not on the next tick (FR-A10).
 interlock::CmdResult Controller::uvCommand(interlock::UvCmd cmd, Now now, interlock::Source src) {
   const interlock::CmdResult r = ilk_.uvCommand(cmd, now, src);
-  if (src == interlock::Source::Panel) savePanelChange();
+  if (src == interlock::Source::Panel) saveModes(now);
   return r;
 }
 
 interlock::CmdResult Controller::valveCommand(interlock::ValveCmd cmd, Now now,
                                               interlock::Source src) {
   const interlock::CmdResult r = ilk_.valveCommand(cmd, now, src);
-  if (src == interlock::Source::Panel) savePanelChange();
+  if (src == interlock::Source::Panel) saveModes(now);
   return r;
 }
 
 interlock::CmdResult Controller::systemCommand(interlock::SystemCmd cmd, Now now,
                                                interlock::Source src) {
   const interlock::CmdResult r = ilk_.systemCommand(cmd, now, src);
-  if (src == interlock::Source::Panel) savePanelChange();
+  if (src == interlock::Source::Panel) saveModes(now);
   return r;
-}
-
-void Controller::savePanelChange() {
-  if (ilk_.modesRevision() != saved_modes_rev_) persistModes();
 }
 
 interlock::CmdResult Controller::settingCommand(const config::SettingChange& c, Now now) {
@@ -497,16 +555,16 @@ bool Controller::panelClearShown(uint32_t shown_seq, Now now) {
 }
 interlock::CmdResult Controller::panelLock(bool on) {
   const interlock::CmdResult r = ilk_.panelLock(on);
-  savePanelChange();
+  saveModes(now_);
   return r;
 }
 void Controller::panelShutdown(Now now) {
   ilk_.panelShutdown(now);
-  savePanelChange();
+  saveModes(now);
 }
 void Controller::panelEnable(Now now) {
   ilk_.panelEnable(now);
-  savePanelChange();
+  saveModes(now);
 }
 
 uint32_t Controller::requestRestart(Now now) {
@@ -517,10 +575,8 @@ uint32_t Controller::requestRestart(Now now) {
 bool Controller::flush(Now now) {
   bool ok = lamp_.flush(now);
   ok      = pressure_.flush(now) && ok;
-  if (ilk_.modesRevision() != saved_modes_rev_) {
-    persistModes();
-    ok = ok && ilk_.modesRevision() == saved_modes_rev_;
-  }
+  saveModes(now, true);
+  ok = ok && !modesUnsaved();
   if (ilk_.testRevision() != saved_test_rev_) ok = persistTest() && ok;
   return ok;
 }

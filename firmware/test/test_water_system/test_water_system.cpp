@@ -51,6 +51,8 @@ constexpr AlertId     kLatches[] = {AlertId::UvFault, AlertId::UvSenseFault,
 class FakeNvs : public storage::Backend {
  public:
   std::map<std::string, std::vector<uint8_t>> data;
+  bool     fail_writes = false;
+  uint32_t tried       = 0;  // writes of "modes", failed ones too
   bool read(const char* key, uint8_t* buf, size_t cap, size_t* len) override {
     auto it = data.find(key);
     *len    = it == data.end() ? 0 : it->second.size();
@@ -59,6 +61,8 @@ class FakeNvs : public storage::Backend {
     return true;
   }
   bool write(const char* key, const uint8_t* d, size_t len) override {
+    tried += std::strcmp(key, Controller::kModesKey) == 0;
+    if (fail_writes) return false;
     data[key].assign(d, d + len);
     return true;
   }
@@ -81,6 +85,7 @@ struct Device {
   bool        ac = false, k1 = false;  // the relays
   ControlMode mode;
   ValveReset  valve_set = ValveReset::Reopen;
+  UvReset     uv_set    = UvReset::Hold;
   uint32_t    limit_s   = 10;
   uint32_t    settle_s  = 5;
   std::unique_ptr<Firmware> fw;
@@ -101,10 +106,11 @@ struct Device {
     return clock::Now{static_cast<uint32_t>(ms / 1000), kT0 + static_cast<int64_t>(wall_ms / 1000),
                       static_cast<uint32_t>(ms)};
   }
-  void boot(Kind kind) {
+  // `keep_mem`: a brownout or a chip reset, which may leave the RTC memory readable.
+  void boot(Kind kind, bool keep_mem = false) {
     if (kind == Kind::Cold) {
       ac = k1 = false;
-      std::memset(mem, 0xA5, sizeof mem);
+      if (!keep_mem) std::memset(mem, 0xA5, sizeof mem);
     }
     warm::Record     r;
     const bool       have = warm::load(mem, &r);
@@ -116,6 +122,7 @@ struct Device {
     fw = std::make_unique<Firmware>(nvs);
     fw->cfg.setControlMode(mode);
     fw->cfg.setValveReset(valve_set);
+    fw->cfg.setUvReset(uv_set);
     fw->cfg.setFeature(config::Feature::Mains, config::FeatureMode::On);
     fw->cfg.set(Key::InterlockTestS, limit_s);
     fw->cfg.set(Key::UvSenseSettleS, settle_s);
@@ -151,7 +158,7 @@ struct Device {
   void tick() {
     fw->ctl.requestMainsLoss(mains_lost);
     fw->ctl.tick(DiFrame{fw->di.levels(), fw->di.valid()}, now());
-    if (fw->ctl.validated()) warm::save(mem, fw->ctl.warmRecord(now()));
+    if (fw->ctl.warmRecordDue()) warm::save(mem, fw->ctl.warmRecord(now()));
   }
   void run_ms(uint32_t t) {
     for (uint32_t i = 0; i < t / 40; ++i) step();
@@ -824,6 +831,250 @@ void test_modes_record_version_1() {
   d.until_phase(Phase::On);
 }
 
+// --- FR-A10 with a flash that can't be written -------------------------------------------------
+
+// An off, a close or the lock outlasts every warm reset through the reset's own record: before the
+// next tick or after it, with UV held or not, and across a second reset before the first tick.
+void test_off_close_and_lock_hold_without_flash() {
+  for (ControlMode m : kModes) {
+    for (UvReset ur : {UvReset::Hold, UvReset::Off}) {
+      for (Kind k : {Kind::Planned, Kind::Crash}) {
+        for (int how = 0; how < 4; ++how) {
+          for (uint32_t wait_s : {1u, 30u}) {
+            for (int resets = 1; resets <= 2; ++resets) {
+              Device d(m);
+              d.uv_set = ur;
+              d.boot(Kind::Cold);
+              d.open();
+              d.nvs.fail_writes = true;
+              if (how == 0) d.off(Source::Panel);
+              if (how == 1) d.ctl().panelShutdown(d.now());
+              if (how == 2) d.ctl().valveCommand(ValveCmd::Closed, d.now(), Source::Panel);
+              if (how == 3) d.off();  // HA's
+              d.ctl().panelLock(true);
+              d.run_s(wait_s);
+              for (int i = 0; i < resets; ++i) d.boot(k);
+              char msg[96];
+              std::snprintf(msg, sizeof msg, "%s uv_reset=%d kind=%d how=%d wait=%u resets=%d",
+                            config::wire(m), static_cast<int>(ur), static_cast<int>(k), how,
+                            static_cast<unsigned>(wait_s), resets);
+              TEST_ASSERT_TRUE_MESSAGE(d.sys().locked, msg);
+              d.run_s(200);
+              TEST_ASSERT_FALSE_MESSAGE(d.k1, msg);
+              if (how != 2) TEST_ASSERT_FALSE_MESSAGE(d.ac, msg);
+              // And once more, now from this boot's own state.
+              d.boot(k);
+              d.run_s(200);
+              TEST_ASSERT_TRUE_MESSAGE(d.sys().locked, msg);
+              TEST_ASSERT_FALSE_MESSAGE(d.k1, msg);
+              if (how != 2) TEST_ASSERT_FALSE_MESSAGE(d.ac, msg);
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+// A power cut takes the reset's record too, so only flash is left. A brownout may keep the record.
+void test_unsaved_off_through_a_power_cut() {
+  for (bool keep : {false, true}) {
+    Device d(ControlMode::Auto);
+    d.open();
+    d.nvs.fail_writes = true;
+    d.off(Source::Panel);
+    d.ctl().panelLock(true);
+    d.run_s(20);
+    TEST_ASSERT_TRUE(d.fw->reg.listed(AlertId::SaveFailed));  // it had warned
+    d.boot(Kind::Cold, keep);
+    TEST_ASSERT_EQUAL(keep, d.sys().locked);
+    TEST_ASSERT_EQUAL(!keep, d.sys().on);
+    d.run_s(200);
+    TEST_ASSERT_EQUAL(!keep, d.ac);
+    TEST_ASSERT_EQUAL(!keep, d.k1);
+  }
+}
+
+// A saved `on` still comes back in `auto`: after a power cut, and after a warm reset with no usable
+// record, whose stand-in reads as off. Twice, so the stand-in itself is read too.
+void test_saved_on_comes_back_without_a_record() {
+  for (UvReset ur : {UvReset::Hold, UvReset::Off}) {
+    for (Kind k : kResets) {
+      for (bool lock : {false, true}) {
+        Device d(ControlMode::Auto);
+        d.uv_set = ur;
+        d.boot(Kind::Cold);
+        d.open();
+        d.ctl().panelLock(lock);
+        std::memset(d.mem, 0x5A, sizeof d.mem);
+        d.boot(k);
+        d.boot(k == Kind::Cold ? Kind::Planned : k);
+        TEST_ASSERT_EQUAL(lock, d.sys().locked);
+        d.until_phase(Phase::On);
+      }
+    }
+  }
+}
+
+// Offs that nobody asked for. A mains loss in `auto` ends by itself, through a reset or not. An off
+// that's only there because flash couldn't be read says nothing, until someone locks it or asks for
+// it. A crash loop's lasts until a command, whatever flash says.
+void test_which_offs_count() {
+  {
+    Device d(ControlMode::Auto);
+    d.open();
+    d.nvs.fail_writes = true;
+    d.mains_lost      = true;
+    d.run_s(5);
+    d.expect_off();
+    d.boot(Kind::Crash);
+    d.boot(Kind::Planned);
+    d.run_s(5);
+    d.mains_lost = false;
+    d.until_phase(Phase::On);
+  }
+  for (bool missing : {false, true}) {
+    for (int act = 0; act < 3; ++act) {  // nothing, a lock, an off that was `ignored`
+      Device d(ControlMode::Auto);
+      d.open();
+      const auto good   = d.nvs.data[Controller::kModesKey];
+      d.nvs.fail_writes = true;
+      if (missing) d.nvs.data.erase(Controller::kModesKey);
+      if (!missing) d.nvs.data[Controller::kModesKey] = {1, 2, 3};
+      d.boot(Kind::Cold);
+      TEST_ASSERT_FALSE(d.sys().on);
+      d.run_s(30);
+      if (act == 1) d.ctl().panelLock(true);
+      if (act == 2) expect(Result::Ignored, "", d.off());
+      d.run_s(1);
+      d.nvs.data[Controller::kModesKey] = good;  // it reads again
+      d.boot(Kind::Planned);
+      d.boot(Kind::Planned);
+      TEST_ASSERT_EQUAL(act == 0, d.sys().on);
+      TEST_ASSERT_EQUAL(act == 1, d.sys().locked);
+      d.run_s(200);
+      TEST_ASSERT_EQUAL(act == 0, d.ac);
+    }
+  }
+  Device d(ControlMode::Auto);
+  d.open();
+  d.nvs.fail_writes = true;
+  for (int i = 0; i < 3; ++i) d.boot(Kind::Crash);
+  TEST_ASSERT_FALSE(d.sys().on);
+  d.boot(Kind::Planned);  // before the first tick
+  d.run_s(200);
+  d.expect_off();
+  d.boot(Kind::Planned);
+  d.run_s(200);
+  d.expect_off();
+}
+
+// The panel or HA turns it off after a reset that held UV, before any input has settled.
+void test_off_before_the_inputs_settle() {
+  for (ControlMode m : kModes) {
+    for (Source src : {Source::Remote, Source::Panel}) {
+      for (bool flash : {true, false}) {
+        for (Kind first : kResets) {
+          for (Kind k : kResets) {
+            if (!flash && k == Kind::Cold) continue;  // nothing is left to say so
+            for (uint32_t wait_s : {1u, 5u, 60u}) {
+              Device d(m);
+              d.open();
+              d.bus_dead = true;
+              d.boot(first);
+              d.nvs.fail_writes = !flash;
+              d.off(src);
+              d.run_s(wait_s);
+              d.bus_dead = false;
+              d.boot(k);
+              TEST_ASSERT_FALSE(d.sys().on);
+              d.run_s(200);
+              d.expect_off();
+              if (flash) {
+                d.boot(Kind::Cold);
+                d.run_s(200);
+                d.expect_off();
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+// Tried again at growing intervals, at once for a new change, and never forgotten.
+void test_failed_saves_alert_and_back_off() {
+  Device d(ControlMode::Auto);
+  d.run_s(1);
+  TEST_ASSERT_FALSE(d.ctl().modesUnsaved());
+  auto listed = [&] { return d.fw->reg.listed(AlertId::SaveFailed); };
+  d.nvs.fail_writes = true;
+  d.nvs.tried       = 0;
+  d.ctl().panelLock(true);
+  TEST_ASSERT_EQUAL_UINT32(1, d.nvs.tried);
+  d.run_s(12);
+  TEST_ASSERT_EQUAL_UINT32(2, d.nvs.tried);  // at 5 s
+  TEST_ASSERT_FALSE(listed());
+  d.run_s(6);
+  TEST_ASSERT_EQUAL_UINT32(3, d.nvs.tried);  // at 15 s
+  TEST_ASSERT_TRUE(listed());
+  d.run_s(3600);
+  TEST_ASSERT_LESS_OR_EQUAL_UINT32(20, d.nvs.tried);
+  TEST_ASSERT_GREATER_OR_EQUAL_UINT32(14, d.nvs.tried);
+  const uint32_t before = d.nvs.tried;
+  d.ctl().panelLock(false);
+  TEST_ASSERT_EQUAL_UINT32(before + 1, d.nvs.tried);
+  d.ctl().panelLock(true);
+  // The next try succeeds: within 5 min, with nobody doing anything.
+  d.nvs.fail_writes = false;
+  d.run_s(301);
+  TEST_ASSERT_FALSE(d.ctl().modesUnsaved());
+  d.ctl().ackAllInfo(alerts::AckSource::Panel, d.now());
+  TEST_ASSERT_FALSE(listed());  // resolved, so seeing it removes it
+  const uint32_t done = d.nvs.tried;
+  d.run_s(600);
+  TEST_ASSERT_EQUAL_UINT32(done, d.nvs.tried);
+  d.boot(Kind::Cold);
+  TEST_ASSERT_TRUE(d.sys().locked);
+
+  // A write that fails at boot is owed too.
+  Device e(ControlMode::Auto);
+  e.nvs.data.clear();
+  e.nvs.fail_writes = true;
+  e.boot(Kind::Cold);
+  e.run_s(20);
+  TEST_ASSERT_TRUE(e.fw->reg.listed(AlertId::SaveFailed));
+  e.nvs.fail_writes = false;
+  e.run_s(301);
+  TEST_ASSERT_EQUAL(1, e.nvs.data.count(Controller::kModesKey));
+}
+
+// Written on the first boot, so once it's missing later, it was lost.
+void test_missing_modes_record() {
+  auto alert = [](Device& d) { return d.fw->reg.listed(AlertId::ConfigReset); };
+  Device d(ControlMode::Auto);
+  TEST_ASSERT_FALSE(alert(d));  // brand new
+  TEST_ASSERT_EQUAL(1, d.nvs.data.count(Controller::kModesKey));
+  d.boot(Kind::Cold);
+  TEST_ASSERT_FALSE(alert(d));
+  for (const char* key : {"cfg", "latch", "iltest", "lamp", "autozero"}) {
+    d.nvs.data.clear();
+    d.nvs.data[key] = std::vector<uint8_t>(80, 1);  // whatever is in it
+    if (std::strcmp(key, "latch") == 0) {
+      storage::LatchStore(d.nvs).set(AlertId::UvFault, 5);
+    }
+    d.boot(Kind::Cold);
+    TEST_ASSERT_TRUE_MESSAGE(alert(d), key);
+    TEST_ASSERT_FALSE(d.sys().on || d.sys().locked);
+    d.boot(Kind::Cold);  // told once
+    TEST_ASSERT_FALSE_MESSAGE(alert(d), key);
+  }
+  d.nvs.data.clear();
+  d.boot(Kind::Cold);
+  TEST_ASSERT_FALSE(alert(d));  // an erased unit is a new one
+}
+
 // --- the command's answers ---------------------------------------------------------------------
 
 void test_system_answers() {
@@ -963,9 +1214,10 @@ void test_data_reset_forgets_the_test() {
 
 // Random commands, faults, resets and stalls. step() holds the 10 s limit; here: a latch goes only
 // by the panel clear, the lock changes only by panelLock(), and while locked no command from HA turns
-// on or opens anything that was off.
+// on or opens anything that was off. An off, a close and the lock stay through every reset, with flash
+// that sometimes can't be written: only a power cut can lose what flash doesn't have.
 void fuzz(bool guard, uint32_t seed_base) {
-  uint32_t tests = 0, fails = 0;
+  uint32_t tests = 0, fails = 0, kept = 0, kept_unsaved = 0;
   for (uint32_t seed = 0; seed < 60; ++seed) {
     std::mt19937 rng(seed_base + seed);
     auto pick = [&](uint32_t n) { return static_cast<uint32_t>(rng() % n); };
@@ -973,14 +1225,17 @@ void fuzz(bool guard, uint32_t seed_base) {
     d.use_guard = guard;
     d.valve_set = static_cast<ValveReset>(pick(3));
     TestRecord last;
+    bool       lost_writes = false;  // a latch may not be in flash
     for (int i = 0; i < 400; ++i) {
       const uint8_t latches = d.ctl().interlock().latchMask();
       const bool    locked  = d.sys().locked;
       const PersistedModes before = d.ctl().interlock().persistedModes();
       const bool    wanted  = d.ctl().interlock().openWanted();
+      const bool    unsaved = d.ctl().modesUnsaved();
+      Kind          kind    = Kind::Cold;
       bool          panel = false, clear = false, lock = false, booted = false;
       const Source  src = pick(4) == 0 ? Source::Panel : Source::Remote;
-      switch (pick(21)) {
+      switch (pick(22)) {
         case 0: case 1: case 2: case 3:
           d.ctl().systemCommand(static_cast<SystemCmd>(pick(2)), d.now(), src);
           panel = src == Source::Panel;
@@ -1003,13 +1258,25 @@ void fuzz(bool guard, uint32_t seed_base) {
         case 16: d.plant.lamp_ok = pick(6) != 0; break;
         case 17: if (guard) d.stalled = pick(3) == 0; break;
         case 18: d.ctl().setControlMode(kModes[pick(2)]); d.mode = d.fw->cfg.controlMode(); break;
-        case 19: if (pick(3) == 0) d.boot(kResets[pick(3)]), booted = true; break;
+        case 19: if (pick(3) == 0) kind = kResets[pick(3)], d.boot(kind), booted = true; break;
         case 20: d.ctl().panelLock(pick(2) == 0); lock = true; break;
+        case 21: d.nvs.fail_writes = pick(3) == 0; break;
       }
-      if (!clear) TEST_ASSERT_EQUAL_HEX8(latches, d.ctl().interlock().latchMask() & latches);
+      lost_writes = lost_writes || d.nvs.fail_writes;
+      if (!booted) d.tick();  // as the logic task does, right after the commands
+      const bool cut = booted && kind == Kind::Cold;
+      if (!clear && !(cut && lost_writes)) TEST_ASSERT_EQUAL_HEX8(latches, d.ctl().interlock().latchMask() & latches);
       // A reset right after an unlock may find it locked still, never the reverse.
       if (!lock && !booted) TEST_ASSERT_EQUAL(locked, d.sys().locked);
-      if (booted && locked) TEST_ASSERT_TRUE(d.sys().locked);
+      if (booted && !(cut && unsaved)) {
+        const PersistedModes after = d.ctl().interlock().persistedModes();
+        if (locked) TEST_ASSERT_TRUE(d.sys().locked);
+        if (before.uv == UvMode::Off) TEST_ASSERT_TRUE(after.uv == UvMode::Off);
+        if (before.valve == ValveMode::Closed && !before.requested) {
+          TEST_ASSERT_TRUE(after.valve == ValveMode::Closed && !after.requested);
+        }
+        if (locked && before.uv == UvMode::Off) ++(unsaved ? kept_unsaved : kept);
+      }
       if (locked && !panel && !booted) {
         const PersistedModes after = d.ctl().interlock().persistedModes();
         if (before.uv == UvMode::Off) TEST_ASSERT_TRUE(after.uv == UvMode::Off);
@@ -1037,12 +1304,15 @@ void fuzz(bool guard, uint32_t seed_base) {
       last = t;
     }
   }
-  char msg[64];
-  std::snprintf(msg, sizeof msg, "%u tests ended, %u failed", static_cast<unsigned>(tests),
-                static_cast<unsigned>(fails));
+  char msg[128];
+  std::snprintf(msg, sizeof msg, "%u tests ended, %u failed; locked and off through %u resets, %u unsaved",
+                static_cast<unsigned>(tests), static_cast<unsigned>(fails),
+                static_cast<unsigned>(kept), static_cast<unsigned>(kept_unsaved));
   TEST_MESSAGE(msg);
   TEST_ASSERT_GREATER_THAN_UINT32(50, tests);
   TEST_ASSERT_GREATER_THAN_UINT32(5, fails);
+  TEST_ASSERT_GREATER_THAN_UINT32(20, kept);
+  TEST_ASSERT_GREATER_THAN_UINT32(3, kept_unsaved);
 }
 void test_fuzz_with_stalls() { fuzz(true, 1000); }
 void test_fuzz_logic_alone() { fuzz(false, 5000); }  // no HoldGuard: logic keeps the limit itself
@@ -1069,6 +1339,13 @@ int main(int, char**) {
   RUN_TEST(test_modes_record_version_2);
   RUN_TEST(test_unreadable_modes_record);
   RUN_TEST(test_modes_record_version_1);
+  RUN_TEST(test_off_close_and_lock_hold_without_flash);
+  RUN_TEST(test_unsaved_off_through_a_power_cut);
+  RUN_TEST(test_saved_on_comes_back_without_a_record);
+  RUN_TEST(test_which_offs_count);
+  RUN_TEST(test_off_before_the_inputs_settle);
+  RUN_TEST(test_failed_saves_alert_and_back_off);
+  RUN_TEST(test_missing_modes_record);
   RUN_TEST(test_system_answers);
   RUN_TEST(test_planned_flag);
   RUN_TEST(test_settings);

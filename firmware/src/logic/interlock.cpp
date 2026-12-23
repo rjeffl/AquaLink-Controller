@@ -190,6 +190,9 @@ void Interlock::begin(const PersistedModes& stored, Now now, const Start& s) {
   ValveMode valve = manual() || stored.valve == ValveMode::OpenRequest ? ValveMode::Closed
                                                                       : stored.valve;
   const Carry& c = s.carry;
+  // An off or a close that flash missed (FR-A10), whether UV holds or not.
+  if (c.uv_kept_off) uv = UvMode::Off;
+  if (c.valve_kept_shut) valve = ValveMode::Closed;
   const bool   hold_valve = s.hold_uv && s.hold_valve && !anyLatch();
   const bool   resume     = s.hold_uv && s.resume && !anyLatch();
   if (s.crash_loop) {
@@ -233,6 +236,9 @@ void Interlock::begin(const PersistedModes& stored, Now now, const Start& s) {
   if (uv != stored.uv || valve != stored.valve || locked_ != stored.locked) ++modes_rev_;
   uv_mode_       = uv;
   valve_mode_    = valve;
+  const bool known = s.crash_loop || !(stored.missing || stored.unreadable);
+  uv_kept_off_     = uv == UvMode::Off && (known || c.uv_kept_off);
+  valve_kept_shut_ = valve == ValveMode::Closed && (known || c.valve_kept_shut);
   closed_by_cmd_ = valve == ValveMode::Closed && !s.crash_loop &&
                    (s.hold_uv ? c.closed_by_cmd || uv == UvMode::Off : !manual());
 
@@ -295,6 +301,8 @@ Carry Interlock::carry(Now now) const {
   c.open_hold_s    = static_cast<uint16_t>(openHoldLeft(now));  // at most 600
   c.locked         = locked_;
   c.testing        = testing_;
+  c.uv_kept_off     = uv_kept_off_;
+  c.valve_kept_shut = valve_kept_shut_;
   return c;
 }
 
@@ -454,6 +462,7 @@ void Interlock::trackPower(Now now) {
 
 void Interlock::setUvMode(UvMode m) {
   if (m == uv_mode_) return;
+  uv_kept_off_ = m == UvMode::Off;
   uv_mode_ = m;
   ++modes_rev_;
 }
@@ -461,8 +470,14 @@ void Interlock::setUvMode(UvMode m) {
 void Interlock::setValveMode(ValveMode m, bool by_command) {
   closed_by_cmd_ = m == ValveMode::Closed && by_command;
   if (m == valve_mode_) return;
-  valve_mode_ = m;
+  valve_kept_shut_ = m == ValveMode::Closed;
+  valve_mode_      = m;
   ++modes_rev_;
+}
+
+void Interlock::keepOff() {
+  uv_kept_off_     = uv_mode_ == UvMode::Off;
+  valve_kept_shut_ = valve_mode_ == ValveMode::Closed;
 }
 
 void Interlock::cancelRequest() {
@@ -767,6 +782,7 @@ CmdResult Interlock::uvCommand(UvCmd cmd, Now now, Source src) {
   }
   if (target == UvMode::Off) {
     keep_request_ = false;
+    if (uv_mode_ == UvMode::Off) uv_kept_off_ = true;
   }
   if (target == uv_mode_) return {Result::Ignored, ""};
   off_by_panel_ = target == UvMode::Off && src == Source::Panel;
@@ -788,6 +804,7 @@ CmdResult Interlock::valveCommand(ValveCmd cmd, Now now, Source src) {
   if (cmd != ValveCmd::Closed && lockedOut(src)) return kLockedOut;
   if (cmd == ValveCmd::Closed) {
     keep_request_ = false;
+    if (valve_mode_ == ValveMode::Closed) valve_kept_shut_ = true;
     if (valve_mode_ == ValveMode::Closed && closed_by_cmd_ && !valve_relay_)
       return {Result::Ignored, ""};
     request_active_ = false;
@@ -843,6 +860,7 @@ CmdResult Interlock::systemCommand(SystemCmd cmd, Now now, Source src) {
   if (cmd != SystemCmd::Off && lockedOut(src)) return kLockedOut;
   if (cmd == SystemCmd::Off) {
     keep_request_ = false;
+    if (uv_mode_ == UvMode::Off) uv_kept_off_ = true;
     if (uv_mode_ == UvMode::Off && !request_active_) return {Result::Ignored, ""};
     boot_hold_ = false;
     // An open valve stays open until UV goes off, for the test. A request not yet met ends now.
@@ -888,6 +906,7 @@ CmdResult Interlock::systemCommand(SystemCmd cmd, Now now, Source src) {
 // --- panel --------------------------------------------------------------------------------
 
 CmdResult Interlock::panelLock(bool on) {
+  if (on) keepOff();  // locked and off is off after a reset too
   if (locked_ == on) return {Result::Ignored, ""};
   locked_ = on;
   ++modes_rev_;
@@ -900,6 +919,7 @@ void Interlock::panelShutdown(Now now) {
   off_by_panel_ = true;
   commanded_    = true;
   setUvMode(UvMode::Off);
+  uv_kept_off_  = true;
   keep_request_ = false;
   if (testing_) endTest(TestResult::Inconclusive, 0, now);
   if (uv_power_) powerUvOff(UvOffReason::PanelShutdown, now);

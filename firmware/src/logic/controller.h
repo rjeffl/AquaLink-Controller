@@ -18,7 +18,10 @@
 // - **Modes** persist in an NVS record, "modes", written whenever the interlock's
 //   modesRevision() moves. Commands are rare, so it's written through. The panel lock (FR-A10) is
 //   in it. A record that's there but can't be read starts off and unlocked, and raises
-//   `config_reset`.
+//   `config_reset`. So does one that's missing on a unit that has saved anything else: the first
+//   boot writes it, so it was lost, or the flash couldn't be read, which looks the same. A failed
+//   write is tried again at growing intervals, and at once with the next change, and raises
+//   `save_failed` from the third in a row until one succeeds.
 // - **The latest interlock test** (FR-UV9) persists in its own record, "iltest", written on the
 //   tick after it ends, so that no flash write comes between the test and the relay.
 // - **Alerts at boot:** `unexpected_reset` for a watchdog, panic or brownout reset (FR-A4),
@@ -196,6 +199,11 @@ class Controller {
   // FR-A8. True once the interlock has run, or a held boot has been given up: the record of
   // this boot's state replaces the one saved at its start, and the backstop timer stops.
   bool         validated() const { return started_ || !holding_; }
+  // Whether warmRecord() should replace the saved one: once validated, or once a command has
+  // changed a mode or the lock before that, which flash may not have.
+  bool         warmRecordDue() const {
+    return validated() || ilk_.modesRevision() != begin_modes_rev_;
+  }
   warm::Record warmRecord(Now now) const;
 
   // Before an OTA reboot: commits what's pending.
@@ -205,11 +213,25 @@ class Controller {
 
   const interlock::Interlock& interlock() const { return ilk_; }
   uint32_t modesWrites() const { return modes_writes_; }
+  // The modes or the lock differ from what flash has.
+  bool     modesUnsaved() const {
+    return modes_dirty_ || ilk_.modesRevision() != saved_modes_rev_;
+  }
 
  private:
   interlock::Inputs mapInputs(const DiFrame& di) const;
-  void              persistModes();
-  void              savePanelChange();
+  // A write that failed, and when to try it again.
+  struct Retry {
+    uint8_t  fails = 0;  // in a row
+    uint32_t at    = 0;  // mono_s
+    bool     wait(uint32_t mono_s) const {
+      return fails != 0 && static_cast<int32_t>(mono_s - at) < 0;
+    }
+    void failed(uint32_t mono_s);
+  };
+  void              saveModes(Now now, bool at_once = false);
+  bool              persistModes(Now now);
+  bool              anyOtherRecord() const;
   void              loadTest();
   bool              persistTest();
   interlock::PersistedModes loadModes(bool* unreadable);
@@ -240,7 +262,13 @@ class Controller {
   bool       mains_loss_request_ = false;
   char       cfg_reason_[48]     = {};
   DiFrame    di_{0, 0};
+  Now        now_{0, 0};  // the last tick's, for what the panel changes between two
+  uint32_t   begin_modes_rev_ = 0;
   uint32_t   saved_modes_rev_ = 0;
+  uint32_t   tried_modes_rev_ = 0;
+  bool       modes_dirty_     = false;  // flash doesn't have what begin() started with
+  Retry      modes_retry_;
+  Retry      test_retry_;
   uint32_t   modes_writes_    = 0;
   uint32_t   saved_test_rev_  = 0;
 };

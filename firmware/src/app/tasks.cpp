@@ -722,11 +722,9 @@ void logic_task(void*) {
     while (xQueueReceive(q_config, &cr, 0) == pdTRUE) run_mqtt(cr.rq, &cr.set, now);
 
     g_ctl.tick(di, now);
-    // FR-A8: until then the record that start-up saved stands.
-    if (g_ctl.validated()) {
-      warm_boot::save(g_ctl.warmRecord(now));
-      warm_boot::stop_backstop();
-    }
+    // FR-A8: until then the record that start-up saved stands, unless a command has changed a mode.
+    if (g_ctl.warmRecordDue()) warm_boot::save(g_ctl.warmRecord(now));
+    if (g_ctl.validated()) warm_boot::stop_backstop();
     // The relays go out before any pressure work, so its flash writes can't hold up a close.
     const controller::Drive out = g_ctl.drive();
     xQueueOverwrite(q_out, &out);

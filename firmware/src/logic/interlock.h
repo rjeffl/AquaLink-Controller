@@ -30,7 +30,9 @@
 //   a close. Only panelLock() sets or removes it. It moves no relay and doesn't stop what's already
 //   asked for: in `auto` the system may still come back by itself.
 // - An off or a close outlasts any reset. A panel one is in flash before a warm reset's record has
-//   it, so where the two differ, begin() takes the one that's off or closed.
+//   it, and a write to flash can fail, so where the two differ, begin() takes the one that's off or
+//   closed. The record says so with a flag of its own, not with the mode's default, and never for an
+//   off that's only there because nothing could be read at boot (uv_kept_off_).
 // - Five safety latches (contract §5.4): uv_fault (FR-UV6, FR-UV3 timeout), uv_sense_fault
 //   (FR-UV8), valve_circuit_fault (FR-V7, R-LEGACY-3), valve_branch_fault (FR-V8) and
 //   interlock_fault (FR-UV9). Each is
@@ -130,7 +132,8 @@ struct PersistedModes {
   bool      locked = false;  // FR-A10
   // `manual`: an open request is in force. A cold boot ends it, so `valve` says Closed.
   bool      requested = false;
-  bool      missing   = false;  // nothing was ever saved, so this says nothing
+  bool      missing    = false;  // no record was found, so this says nothing
+  bool      unreadable = false;  // there is one, but it can't be read: off, closed, unlocked
 };
 
 // What a warm reset carries over (FR-A8): saved each tick in RTC memory by logic/warm_reset.
@@ -155,6 +158,9 @@ struct Carry {
   uint16_t  open_hold_s    = 0;  // openHoldLeft(): above 0, a close now is early (FR-V10)
   bool      locked         = false;  // FR-A10. Flash has it too
   bool      testing        = false;  // FR-UV9: the reset ended a test
+  // FR-A10: UV mode off, and valve mode closed, whatever flash says. False: flash decides.
+  bool      uv_kept_off     = false;
+  bool      valve_kept_shut = false;
 };
 
 // How to start. The default is a cold boot: both relays off, nothing carried.
@@ -297,6 +303,7 @@ class Interlock {
   void setUvMode(UvMode m);
   void setValveMode(ValveMode m, bool by_command);
   void cancelRequest();
+  void keepOff();  // someone wants what's off now to stay off
   bool uvReady(Now now) const;  // power on, branch stable, Viqua ready
   // UV is wanted on and is either waiting out its minimum off-time or still inside the
   // warm-up window: an open request waits for it rather than being cancelled.
@@ -366,6 +373,10 @@ class Interlock {
   bool        valve_relay_     = false;
   bool        request_active_  = false;
   bool        closed_by_cmd_   = false;
+  // The mode is off or closed because something made it so: a command, `manual`, a crash loop, a
+  // saved record. False while that's only the default after a boot that found nothing readable.
+  bool        uv_kept_off_     = false;
+  bool        valve_kept_shut_ = false;
   bool        boot_hold_       = true;
   uint32_t    closed_at_       = 0;      // the last close, or boot (FR-V6)
   uint32_t    opened_at_       = 0;      // Relay 1's last close of its contact
