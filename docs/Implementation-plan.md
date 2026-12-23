@@ -1345,6 +1345,7 @@ are part of the full build and finish before BN-09.
 - **Done when:** the tests in section 7 of the recommendation pass on the host and the bench.
 - **Built 2026-12-23. Bench steps 1 to 11 passed the same day** ([`docs/bench/FW-30.md`](./bench/FW-30.md)), and the HA
   change is live. Still to do: step 12 (the 09:00 reminder), and steps 13 to 18, which check the fixes from the review.
+  Start at **Next session** in that file.
   - **An off just before a warm reset:** the hold used to cover the case where the reset's record was older than the
     off. Now the saved modes win when they say off or closed.
   - **UV waits for the first inputs after boot.** An `on` that came before them started the warm-up count with the
