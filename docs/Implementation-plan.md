@@ -1300,15 +1300,15 @@ are part of the full build and finish before BN-09.
 - **Done when:** a full away-and-return runs against the bench unit and shows the decay
   result, and a rejected command stops the sequence with its reason.
 
-#### [ ] HA-10 Dashboard and notifications
+#### [x] HA-10 Dashboard and notifications
 
 - **Depends on:** HA-01 for part 1; FW-27 for part 2. **Finish before DP-02**
 - **Covers:** FR-HA11, FR-C1, FR-M2, D37, D40
 - **Part 1 done 2026-12-22,** live in HA (`mc-home-assistant` branch `mc-aqualink-ha-10`). HA exposes new
   switches to voice by default, so take any newly enabled spare relay away too.
 - **Part 2 live 2026-12-22,** FW-27's `system` switch taken off voice (`mc-home-assistant` branch
-  `mc-aqualink-ha-10-part2`). The bench run is in [`bench/HA-10.md`](./bench/HA-10.md).
-  Open: seeing on the dashboard that every setting asks first.
+  `mc-aqualink-ha-10-part2`). The bench run is in [`bench/HA-10.md`](./bench/HA-10.md). Its last
+  checks on the live dashboard were done on 2026-12-23.
 - **Work, part 1, any time:**
   - Take the valve, UV and spare relay switches away from HA's voice assistant.
   - Status tab: pressures and their validity, rail, low-pressure state, features, spares, memory.
