@@ -15,7 +15,8 @@ below are not used in this document)
 > **Changes from v0.29.** The panel lock (FW-30, [`Panel-lock-recommendation.md`](./Panel-lock-recommendation.md))
 > replaces the hold that an off at the panel used to set by itself. HA, the console and the panel can each turn
 > anything on or off, unless someone locks the panel. FR-A10, FR-UI4, D37 and D39 change, and an unreadable
-> record of the modes now starts off and unlocked.
+> record of the modes now starts off and unlocked. After the review, an off, a close and the lock outlast a warm
+> reset even when flash can't be written, and a failed save raises `save_failed` (FR-A8, FR-A10).
 >
 > **Changes from v0.28.** From building FW-28 (§9). Control can be opened with a fault latched, so UV can be turned
 > off then. `auto` also offers the valve when it was closed by itself. A clear covers only what its
@@ -1443,6 +1444,8 @@ to 20 ms. Log the write's result for a console that attaches later.
   long the valve branch has been live, and the valve's open time. A reset can't restart the
   warm-up window, hide a lost-ready fault (FR-UV6) or count a lamp start that didn't happen
   (FR-UV5).
+- **An off or a close in the record wins over flash,** whether or not UV holds (FR-A10), and so does the lock. The
+  record marks it as one, so a missing record, which also reads as off, can't keep a saved `on` from coming back.
 - **Validation has a 10 s limit.** If the inputs haven't settled and the interlock hasn't run
   within 10 s of boot, every relay goes off.
 - **Crash-loop guard.** The third panic or watchdog reset within 10 minutes turns every relay
@@ -1477,7 +1480,12 @@ panel or the console, in both control modes.
 - **`on`:** UV on, and the valve opens through the interlock when UV is ready. Refused while a
   safety fault is latched.
 - **`off`:** a planned UV-off with the interlock test (FR-UV9). The valve closes with it.
-- **Off is saved.** No boot, reset, mains return or mode change turns the system back on.
+- **Off is saved.** No boot, reset, mains return or mode change turns the system back on. It's saved even if the
+  inputs haven't settled yet.
+- **If flash can't be written,** an off, a close and the lock still outlast a warm reset, through FR-A8's record. A
+  power cut then brings back what was saved last, which in `auto` can be on and unlocked. So after three failed writes
+  in a row, about 15 s, `save_failed` is raised until one succeeds. Firmware tries again after 5 s, then at longer
+  intervals up to 5 min, and at once with each new change.
 - **Anyone can undo anyone's off,** from HA, the console or the panel, unless the panel is locked.
 - **Panel lock.** Set and removed only at the panel, and saved through a power loss. While it's on, HA and
   the console can't turn on the system or UV, or open the valve, and HA shows why. They can always turn off and
@@ -1488,7 +1496,8 @@ panel or the console, in both control modes.
   - Operating settings and spare relays stay available, because none of them can turn on UV or open the valve.
   - HA sends a reminder each day while it stays locked.
 - **If the saved record can't be read,** the system starts off and unlocked, with a `config_reset` alert (Jeff,
-  2026-12-23).
+  2026-12-23). The first boot writes the record, so one that's missing on a unit with anything else saved is treated
+  the same. A new or erased unit raises nothing.
 - **Progress is published:** what it's waiting for, the seconds left, and whether the latest change was
   commanded.
 - UV and the valve also keep their own commands (FR-V5), for service.
@@ -1609,7 +1618,8 @@ shows the present and new state, and cancels after 5 s.
 - **In `auto`, control also offers the valve** if UV is on and the valve was closed by itself. The system
   control could reopen it only by turning UV off first.
 - **Panel lock** (FR-A10) is always the last item, and takes one confirmed press to set or remove. A yellow padlock shows on
-  every page while it's on. Locking with the water on says that it stays on. After an off or a valve close at the
+  every page while it's on. Its confirm screen goes by the valve's relay: "Water stays ON", "Water still ON" while an
+  off or a close counts down, "Water can come ON" while the system starts, or "UV stays ON" with the valve shut. After an off or a valve close at the
   panel, the overview says "Plumbing work? Lock first" through the countdown and for 5 minutes, or until it's locked.
 - **A refused action** shows why on the overview.
 

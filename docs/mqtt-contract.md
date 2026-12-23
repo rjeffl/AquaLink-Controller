@@ -14,7 +14,11 @@ note here.
 >   locked. An off at the panel no longer stops HA from turning things on.
 > - **`closed_reason`** (§3.3) loses `panel_shutdown`: a valve closed at the panel reads `command`. UV's
 >   `off_reason` keeps it, for a UV-off made at the panel.
-> - **After an unreadable modes record** the system starts off and unlocked, with `config_reset`.
+> - **After an unreadable modes record** the system starts off and unlocked, with `config_reset`. So it does after a
+>   missing one, if the unit has saved anything else.
+> - **New alert `save_failed`** (§5.4): the on/off or the panel lock couldn't be saved.
+> - **§4.0's table** no longer says that a panel shutdown holds UV off in `auto`.
+> - The last three are from the review and haven't run on hardware.
 
 > **Revision 14.** From PRD v0.27 (FW-27). All are in firmware, and passed on the bench on 2026-12-22.
 > - **Water-system control** (FR-A10): `cmd/system` (§4.2b) and `state/system` (§3.13), with a switch.
@@ -606,7 +610,7 @@ through the Zen17, and the Viqua contact keeps it safe.
 
 | | `manual` (default) | `auto` |
 |---|---|---|
-| UV on | Only on a `cmd/uv on` or a panel enable | Whenever no mains-loss or panel shutdown holds it off |
+| UV on | Only on a `cmd/uv on` or a panel enable | Whenever it isn't commanded off (`off` from anywhere, or a panel shutdown) and no mains-loss shutdown holds it off |
 | Valve open | Only on a `cmd/valve open_request` or a panel enable, and only through the interlock | Whenever the interlock allows |
 | After a warm reset (FR-A8) | Per `uv_reset` and `valve_reset`. By default UV stays on, and an open request in force resumes after validation | UV the same. The valve opens when the interlock allows, whatever `valve_reset` says |
 | After a power loss or a mains-loss shutdown | UV off and valve closed until commanded | UV back on; valve opens when UV is ready |
@@ -725,7 +729,8 @@ Bare strings `on` and `off` (FR-A10). The same in both control modes.
 - **Panel lock.** Set and removed only at the panel, and kept through a power loss. No command here changes it. While
   it's on, every `on`, `auto` and `open_request` on `cmd/system`, `cmd/uv` and `cmd/valve` is `rejected` with
   `panel_locked`, even one already in force. `off` and `closed` work as always, and so do every other command and
-  setting. It doesn't stop what firmware does by itself: in `auto` the system still returns after a power cut.
+  setting. It doesn't stop what firmware does by itself: in `auto` a system that was on still returns after a
+  power cut. One that was off stays off.
 - **The panel's "Off now, no test"** (FR-UI4) has no command here.
 
 ### 4.3 `cmd/away` — 1A, retained
@@ -966,7 +971,8 @@ with `". Clear at the panel"`.
 | `lamp_age` | info | warning → alarm | 1A | FR-UV5 | Lamp days past `lamp_warn_d`, then `lamp_alarm_d` |
 | `unexpected_reset` | info | warning → alarm | 1A | FR-A4, FR-A8 | Boot reason is `watchdog`, `panic` or `brownout`. An alarm if the crash-loop guard turned the relays off |
 | `valve_close_unconfirmed` | info | warning | 1A | FR-V10 | The valve lost power before `valve_min_open_s`, so it may not have closed fully. Resolves once it has been powered for the full minimum |
-| `config_reset` | info | warning | 1A | FR-C2 | Config schema mismatch forced defaults, or the saved on/off and panel lock couldn't be read (FR-A10) |
+| `config_reset` | info | warning | 1A | FR-C2 | Config schema mismatch forced defaults, or the saved on/off and panel lock couldn't be read, or are missing though the unit has saved something else (FR-A10) |
+| `save_failed` | info | warning | 1A | FR-A10 | Three writes in a row of the on/off and panel lock failed, about 15 s after the first. A power cut may undo the latest change. Resolves when a write succeeds; firmware keeps trying, at least every 5 min |
 | `pressure_sensor_p1` | info | alarm | 1B | FR-P4 | P1 `open_or_short_low` or `short_high` |
 | `pressure_sensor_p2` | info | warning | 1B | FR-P4 | P2 `open_or_short_low` or `short_high` |
 | `transducer_rail` | info | alarm | 1B | FR-P4 | Rail outside 4.5–5.5 V > 1 s |

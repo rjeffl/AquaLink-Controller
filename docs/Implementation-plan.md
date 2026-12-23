@@ -1344,11 +1344,20 @@ are part of the full build and finish before BN-09.
   package and dashboard with it.
 - **Done when:** the tests in section 7 of the recommendation pass on the host and the bench.
 - **Built 2026-12-23. Bench steps 1 to 11 passed the same day** ([`docs/bench/FW-30.md`](./bench/FW-30.md)), and the HA
-  change is live. Still to do: step 12 (the 09:00 reminder) and the review before merge.
+  change is live. Still to do: step 12 (the 09:00 reminder), and steps 13 to 18, which check the fixes from the review.
   - **An off just before a warm reset:** the hold used to cover the case where the reset's record was older than the
     off. Now the saved modes win when they say off or closed.
   - **UV waits for the first inputs after boot.** An `on` that came before them started the warm-up count with the
     relay still off.
+- **Fixed after the review (2026-12-23), not yet run on hardware:**
+  - **Off, close and lock hold without flash.** With flash writes failing, a warm reset brought back an old `on`, even
+    while locked. The reset's record (version 5) now marks an off or a close, and that wins over flash.
+  - **A missing modes record** raises `config_reset` if any other record exists. The first boot writes it. A unit from
+    firmware that never wrote it is told once.
+  - **An off before the inputs settle** is saved, and reaches the reset's record.
+  - **Failed saves** raise the new alert `save_failed`, and are retried from 5 s up to every 5 min. The HA package needs
+    a level for it.
+  - **The Lock screen** goes by the valve's relay and the countdown.
 
 #### [x] BN-07 CT loading on AI4
 

@@ -35,7 +35,11 @@ the valve separately. `auto` has one water system control.
    power cut. HA can still turn things off, and the panel works as normal.
 
 **Turn it off before you lock it.** Locking moves nothing, so water that's on stays on. In `auto`, a system that's on
-also comes back by itself after a power cut, locked or not.
+also comes back by itself after a power cut, locked or not. The confirm screen says what's still on: `Water still ON`
+means that it's on its way off, so wait for the banner to say `WATER OFF`.
+
+**If `Save failed` is listed,** the controller couldn't store the latest on, off or lock. A power cut could undo it, so
+don't rely on the lock until the alert has gone `over`.
 
 A yellow padlock shows on every page of the panel while it's locked, and HA reminds you once a day.
 
