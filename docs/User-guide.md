@@ -15,11 +15,11 @@ the valve separately. `auto` has one water system control.
 
 | I want to | At the panel | In HA (MC AquaLink dashboard) |
 |---|---|---|
-| Turn everything off | Close the ball valve. **Control**, choose UV (or Water system), **Change**, **Yes** | Turn **Water system** off |
+| Turn everything off | Close the ball valve. **Control**, choose UV (or Water system), **Change**, **Yes** | **Turn water system off** |
 | Turn everything off at once | The same, then **Control** again: **Off now** | Not available |
-| Turn on, in `auto` | **Control**, **Change**, **Yes** | **Water system** on |
-| Turn on, in `manual` | **Control**, UV, **Change**, **Yes**. Then **Control**, **Next** for the valve, **Change**, **Yes** | **Water system** on |
-| Close or open only the valve | `manual` only: **Control**, **Next**, **Change**, **Yes** | `manual` only: **Main valve**, on the Configuration tab |
+| Turn on, in `auto` | **Control**, **Change**, **Yes** | **Turn water system on** |
+| Turn on, in `manual` | **Control**, UV, **Change**, **Yes**. Then **Control**, **Next** for the valve, **Change**, **Yes** | **Turn water system on** |
+| Close or open only the valve | `manual` only: **Control**, **Next**, **Change**, **Yes** | `manual` only: **Close main valve** or **Open main valve**, on the Configuration tab |
 | Clear a UV, valve or interlock fault | **Clear**, **Yes** | Not possible, by design |
 | Acknowledge other alerts | **Clear**, **Yes** | **Clear alerts** |
 
@@ -123,16 +123,21 @@ uses **Clear alerts** in HA.
 
 ## Home Assistant
 
-- **Water system**, on the Overview, turns everything on or off. The line under it says what's happening, such as
+- **Status and buttons:** a list with values on the right is status. A tile with a coloured icon and an action name,
+  such as **Turn UV power off**, is a button, and it asks before it acts.
+- **Turn water system off** or **on**, on the Overview, controls everything. The line above it says what's happening, such as
   `Turning off in 9 min`, and why a command was refused. After the valve opens, it reminds you for 5 minutes to open
   the ball valve.
 - **After a shutdown,** check **Last interlock test** on the Overview. It should say `Passed`, with a new time.
-- **Main valve** and **UV power** are on the Configuration tab under Manual control, shown only in `manual`. Each is a
-  request, not a position: check **Valve** and **UV** on the Overview. While a close is waiting, the switch reads off
-  with the valve still open.
+- **The main valve and UV power buttons** are on the Configuration tab under Manual control, shown only in `manual`.
+  Each is a request, not a position: check **Valve** and **UV** on the Overview. While a close is waiting, the request
+  reads off with the valve still open.
+- **During a panel hold,** the buttons HA would be refused are hidden, and a lock says why.
 - **Operating settings, features and spare relays** are on the Configuration tab. Each asks before it changes anything.
 - **Notifications:** each alert has its own level. A UV or valve change that someone commanded uses **Planned change**,
   which only logs by default. A change nobody commanded uses the valve and UV levels.
+- **To stop the controller reporting one alert,** pick it under **Report or only record an alert** on the Notifications
+  tab and press **Record only**. **Undo: controller default** puts it back. Safety faults aren't in the list.
 - **If a switch flips back or nothing happens,** look at **Last command** on the dashboard's second tab. Open it
   to see `result` and `reason`:
 
