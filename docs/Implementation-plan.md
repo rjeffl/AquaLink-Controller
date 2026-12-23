@@ -108,15 +108,15 @@ Activation (no new firmware planned)
 
 **Build order:** FW-25, FW-26, FW-09, FW-12, FW-13, FW-14, FW-15, FW-16, FW-24, FW-17. FW-25 goes
 first because every later task registers its feature with it. FW-27 and then FW-28 fit
-anywhere before BN-09. FW-29, the console app, gates nothing.
+anywhere before BN-09. FW-29, the console app, gates nothing. FW-30, the proposed panel lock, also comes before BN-09.
 
 **MQTT contract:** FW-25 starts with the next contract revision, for the feature settings, the
 memory fields and FW-26's spare I/O, before any code. Later tasks build to it and revise it only
 if they must.
 
-**FW-15, FW-26 and FW-27 are the only firmware tasks after FW-25 on the safety path.** FW-15 can close the
+**FW-15, FW-26, FW-27 and FW-30 are the only firmware tasks after FW-25 on the safety path.** FW-15 can close the
 valve and cut UV. FW-26 shares the valve relay's register and changes the warm-reset code.
-FW-27 changes when the valve relay opens on a planned UV-off. All get the same review as FW-03.
+FW-27 changes when the valve relay opens on a planned UV-off. FW-30 changes who may turn UV and the valve on. All get the same review as FW-03.
 
 ### What can run in parallel
 
@@ -836,7 +836,7 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
 
 #### [ ] BN-09 Full-build bench test
 
-- **Depends on:** FW-09, FW-12 to FW-17, FW-24 to FW-28, BN-04, BN-08
+- **Depends on:** FW-09, FW-12 to FW-17, FW-24 to FW-28, FW-30, BN-04, BN-08
 - **Covers:** FR-A1, FR-A4, FR-C8, FR-C9, FR-UI3, FR-UI4, FR-PW1 to FR-PW5, FR-P6, FR-WP2
 - **Work:** The first run of the complete image, on the bench panel. Update the bench state in
   `docs/bench/README.md` first. Attended:
@@ -1304,8 +1304,10 @@ are part of the full build and finish before BN-09.
 
 - **Depends on:** HA-01 for part 1; FW-27 for part 2. **Finish before DP-02**
 - **Covers:** FR-HA11, FR-C1, FR-M2, D37, D40
-- **Part 1 done 2026-12-22,** live in HA (`mc-home-assistant` branch `mc-aqualink-ha-10`). Part 2 is open. HA exposes new
-  switches to voice by default, so take FW-27's `system` switch and any newly enabled spare relay away too.
+- **Part 1 done 2026-12-22,** live in HA (`mc-home-assistant` branch `mc-aqualink-ha-10`). HA exposes new
+  switches to voice by default, so take any newly enabled spare relay away too.
+- **Part 2 live 2026-12-22,** FW-27's `system` switch taken off voice (`mc-home-assistant` branch
+  `mc-aqualink-ha-10-part2`). Open: the bench run in [`bench/HA-10.md`](./bench/HA-10.md).
 - **Work, part 1, any time:**
   - Take the valve, UV and spare relay switches away from HA's voice assistant.
   - Status tab: pressures and their validity, rail, low-pressure state, features, spares, memory.
@@ -1330,6 +1332,17 @@ are part of the full build and finish before BN-09.
   existing console, over WiFi or USB, so it works with HA or WiFi down. Status, system control, alerts,
   settings, calibration, logs and firmware update. It never stores the console password in the repo.
 - **Done when:** each function works over WiFi and over USB with WiFi off.
+
+#### [ ] FW-30 Panel lock
+
+- **Depends on:** FW-27, FW-28. **Gates BN-09.** **Safety path: review before merge, as for FW-03**
+- **Covers:** FR-A10, FR-UI4, D37
+- **Proposed 2026-12-23, not approved yet:** settle the four decisions in
+  [`Panel-lock-recommendation.md`](./Panel-lock-recommendation.md) with Jeff, then change the PRD and contract, before
+  any code.
+- **Work:** Replace the automatic panel hold with a lock that's set and removed only at the panel. Change the HA
+  package and dashboard with it.
+- **Done when:** the tests in section 7 of the recommendation pass on the host and the bench.
 
 #### [x] BN-07 CT loading on AI4
 
@@ -1519,6 +1532,7 @@ NUT; WellLink correlation in HA; leak sensors on DI 6–8.
 | Build | FW-27 | Water-system control, interlock test | Bench |
 | Build | FW-28 | Panel screens | Bench |
 | — | FW-29 | Console app | Bench |
+| Build | FW-30 | Panel lock (proposed) | Bench |
 | Build | BN-09 | Full-build bench test | Bench |
 | Build | HA-09 | Bench activity driver (gates BN-05) | Bench |
 | Build | BN-05 | Release soak (gates DP-02) | Bench |

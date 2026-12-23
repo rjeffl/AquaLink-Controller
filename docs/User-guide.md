@@ -1,7 +1,7 @@
 # AquaLink user guide
 
 How to run the water system from the panel and from Home Assistant (HA). It describes the firmware as
-of FW-28 (2026-12-22), with the default times. The times are settings.
+of FW-28 and the dashboard of HA-10 (2026-12-22), with the default times. The times are settings.
 
 ## The one rule
 
@@ -15,13 +15,13 @@ the valve separately. `auto` has one water system control.
 
 | I want to | At the panel | In HA (MC AquaLink dashboard) |
 |---|---|---|
-| Turn everything off | Close the ball valve. **Control**, choose UV (or Water system), **Change**, **Yes** | Turn **Water system** off |
+| Turn everything off | Close the ball valve. **Control**, choose UV (or Water system), **Change**, **Yes** | **Turn system off** |
 | Turn everything off at once | The same, then **Control** again: **Off now** | Not available |
-| Turn on, in `auto` | **Control**, **Change**, **Yes** | **Water system** on |
-| Turn on, in `manual` | **Control**, UV, **Change**, **Yes**. Then **Control**, **Next** for the valve, **Change**, **Yes** | **Water system** on |
-| Close or open only the valve | `manual` only: **Control**, **Next**, **Change**, **Yes** | **Request water** |
+| Turn on, in `auto` | **Control**, **Change**, **Yes** | **Turn system on** |
+| Turn on, in `manual` | **Control**, UV, **Change**, **Yes**. Then **Control**, **Next** for the valve, **Change**, **Yes** | **Turn system on** |
+| Close or open only the valve | `manual` only: **Control**, **Next**, **Change**, **Yes** | `manual` only: **Close valve** or **Open valve**, on the Configuration tab |
 | Clear a UV, valve or interlock fault | **Clear**, **Yes** | Not possible, by design |
-| Acknowledge other alerts | **Clear**, **Yes** | **Acknowledge alerts** |
+| Acknowledge other alerts | **Clear**, **Yes** | **Clear alerts** |
 
 **What's turned off at the panel can only be turned on at the panel,** even after a power cut. HA is refused.
 
@@ -119,13 +119,25 @@ and latch.
 
 **Everything else** (low pressure, sensors, Modbus and so on) doesn't move the valve. These
 alerts end when the cause goes away, but stay listed until someone clears them at the panel or
-acknowledges them in HA.
+uses **Clear alerts** in HA.
 
 ## Home Assistant
 
-- **Request water** is the main valve switch. It asks for the valve to open. It's a request, not the valve's position: check
-  **Valve state** for that. While a close is waiting, the switch reads off with the valve still open.
-- **UV power** works the same way: check **UV state**.
+- **Status and buttons:** a full-width list with values on the right is status. A half-width tile with a coloured icon
+  and an action name, such as **Turn UV off**, is a button, and it asks before it acts.
+- **Turn system off** or **on**, on the Overview, controls everything. The line above it says what's happening, such as
+  `Turning off in 9 min`, and why a command was refused. After the valve opens, it reminds you for 5 minutes to open
+  the ball valve.
+- **After a shutdown,** check **Last interlock test** on the Overview. It should say `Passed`, with a new time.
+- **The main valve and UV power buttons** are on the Configuration tab under Manual control, shown only in `manual`.
+  Each is a request, not a position: check **Valve** and **UV** on the Overview. While a close is waiting, the request
+  reads off with the valve still open.
+- **During a panel hold,** the buttons HA would be refused are hidden, and a lock says why.
+- **Operating settings, features and spare relays** are on the Configuration tab. Each asks before it changes anything.
+- **Notifications:** each alert has its own level. A UV or valve change that someone commanded uses **Planned change**,
+  which only logs by default. A change nobody commanded uses the valve and UV levels.
+- **To stop the controller reporting one alert,** pick it under **Report or only record an alert** on the Notifications
+  tab and press **Record only**. **Undo** puts back the controller's default. Safety faults aren't in the list.
 - **If a switch flips back or nothing happens,** look at **Last command** on the dashboard's second tab. Open it
   to see `result` and `reason`:
 
@@ -139,6 +151,6 @@ acknowledges them in HA.
 | `deferred`, `uv_min_on_time` | UV will turn off when it's been on for 15 minutes |
 | `deferred`, `interlock_test` | The valve will close when the interlock test ends, within 10 seconds |
 | `rejected`, `panel_hold` | Turned off at the panel. Turn it on there |
-| `rejected`, `interlock: uv_not_ready` | UV is off. Turn on UV power first, then request water |
+| `rejected`, `interlock: uv_not_ready` | UV is off. Turn the water system on, or UV power first and then the main valve |
 | `rejected`, `interlock: uv_fault` (or another fault) | Clear the fault at the panel first |
 | `rejected`, `control_mode` | `auto` isn't available in `manual` mode |
