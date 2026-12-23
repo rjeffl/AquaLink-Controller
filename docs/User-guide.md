@@ -37,7 +37,7 @@ the valve separately. `auto` has one water system control.
 **Turn it off before you lock it.** Locking moves nothing, so water that's on stays on. In `auto`, a system that's on
 also comes back by itself after a power cut, locked or not.
 
-A padlock shows on every page of the panel while it's locked, and HA reminds you once a day.
+A yellow padlock shows on every page of the panel while it's locked, and HA reminds you once a day.
 
 ## The panel
 

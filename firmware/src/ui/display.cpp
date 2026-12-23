@@ -589,6 +589,7 @@ uint32_t rgb(Color c) {
     case Color::Blue:  return 0x2F7BFF;
     case Color::Teal:  return 0x17D4C0;
     case Color::Bar:   return 0x111111;
+    case Color::Yellow: return 0xFFF000;
     case Color::Black: break;
   }
   return 0x000000;

@@ -1608,7 +1608,7 @@ shows the present and new state, and cancels after 5 s.
   opened again under a latch, because UV must be possible to turn off then.
 - **In `auto`, control also offers the valve** if UV is on and the valve was closed by itself. The system
   control could reopen it only by turning UV off first.
-- **Panel lock** (FR-A10) is always the last item, and takes one confirmed press to set or remove. A padlock shows on
+- **Panel lock** (FR-A10) is always the last item, and takes one confirmed press to set or remove. A yellow padlock shows on
   every page while it's on. Locking with the water on says that it stays on. After an off or a valve close at the
   panel, the overview says "Plumbing work? Lock first" through the countdown and for 5 minutes, or until it's locked.
 - **A refused action** shows why on the overview.

@@ -1342,8 +1342,9 @@ are part of the full build and finish before BN-09.
 - **Work:** Replace the automatic panel hold with a lock that's set and removed only at the panel. Change the HA
   package and dashboard with it.
 - **Done when:** the tests in section 7 of the recommendation pass on the host and the bench.
-- **Built 2026-12-23, host tests pass. Still to do:** the bench run ([`docs/bench/FW-30.md`](./bench/FW-30.md)), with the HA change going live at the same time,
-  because `panel_hold` disappears from `state/system`.
+- **Built 2026-12-23. Bench steps 1 to 11 passed the same day** ([`docs/bench/FW-30.md`](./bench/FW-30.md)), and the HA
+  change is live. Still to do: step 12 (the 09:00 reminder), the review before merge, and Jeff's request for a brighter
+  padlock.
   - **An off just before a warm reset:** the hold used to cover the case where the reset's record was older than the
     off. Now the saved modes win when they say off or closed.
   - **UV waits for the first inputs after boot.** An `on` that came before them started the warm-up count with the

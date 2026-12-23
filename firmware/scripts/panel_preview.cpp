@@ -53,13 +53,13 @@ class Image : public Canvas {
     x_ = x, y_ = y, w_ = w, h_ = h, bg_ = rgb(bg), fg_ = rgb(fg);
     fill(0, 0, w, h, bg_);
   }
-  void rect(int16_t x, int16_t y, int16_t w, int16_t h, bool white) override {
-    fill(x, y, w, h, white ? 0xFFFFFF : fg_);
+  void rect(int16_t x, int16_t y, int16_t w, int16_t h, Ink ink) override {
+    fill(x, y, w, h, color(ink));
   }
-  void disc(int16_t cx, int16_t cy, int16_t r, bool in_bg) override {
+  void disc(int16_t cx, int16_t cy, int16_t r, Ink ink) override {
     for (int y = -r; y <= r; ++y)
       for (int x = -r; x <= r; ++x)
-        if (x * x + y * y <= r * r + r / 2) dot(cx + x, cy + y, in_bg ? bg_ : fg_);
+        if (x * x + y * y <= r * r + r / 2) dot(cx + x, cy + y, color(ink));
   }
   void triangle(int16_t x0, int16_t y0, int16_t x1, int16_t y1, int16_t x2, int16_t y2) override {
     auto edge = [](int ax, int ay, int bx, int by, int x, int y) {
@@ -95,6 +95,15 @@ class Image : public Canvas {
   void end() override {}
 
  private:
+  uint32_t color(Ink ink) const {
+    switch (ink) {
+      case Ink::Bg:    return bg_;
+      case Ink::White: return rgb(Color::White);
+      case Ink::Lock:  return rgb(Color::Yellow);
+      case Ink::Fg:    break;
+    }
+    return fg_;
+  }
   void dot(int x, int y, uint32_t c) {
     if (x >= 0 && y >= 0 && x < w_ && y < h_) px[y_ + y][x_ + x] = c;
   }

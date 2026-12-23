@@ -15,18 +15,18 @@ void draw_icon(Icon icon, int16_t cx, int16_t cy, Canvas* c) {
   auto p = [](int v) { return static_cast<int16_t>(v); };
   switch (icon) {
     case Icon::Lamp:
-      c->disc(cx, p(cy - 2), 9, false);
-      c->rect(p(cx - 4), p(cy + 8), 9, 6, false);
+      c->disc(cx, p(cy - 2), 9, Ink::Fg);
+      c->rect(p(cx - 4), p(cy + 8), 9, 6, Ink::Fg);
       break;
     case Icon::Valve:
       c->triangle(p(cx - 14), p(cy - 6), cx, p(cy + 2), p(cx - 14), p(cy + 10));
       c->triangle(p(cx + 14), p(cy - 6), cx, p(cy + 2), p(cx + 14), p(cy + 10));
-      c->rect(p(cx - 1), p(cy - 10), 3, 12, false);
-      c->rect(p(cx - 7), p(cy - 11), 15, 3, false);
+      c->rect(p(cx - 1), p(cy - 10), 3, 12, Ink::Fg);
+      c->rect(p(cx - 7), p(cy - 11), 15, 3, Ink::Fg);
       break;
     case Icon::Pump:
-      c->disc(cx, p(cy + 1), 12, false);
-      c->disc(cx, p(cy + 1), 9, true);
+      c->disc(cx, p(cy + 1), 12, Ink::Fg);
+      c->disc(cx, p(cy + 1), 9, Ink::Bg);
       c->triangle(p(cx - 4), p(cy - 5), p(cx + 7), p(cy + 1), p(cx - 4), p(cy + 7));
       break;
     case Icon::None: break;
@@ -36,16 +36,19 @@ void draw_icon(Icon icon, int16_t cx, int16_t cy, Canvas* c) {
 constexpr int16_t kLockRoom = 24;  // each side, so that centered text stays centered
 constexpr int16_t kLockDown = 20;
 
-void draw_lock(int16_t cx, Canvas* c) {
-  c->disc(cx, 7, 5, false);
-  c->disc(cx, 7, 3, true);
-  c->rect(static_cast<int16_t>(cx - 6), 8, 13, 9, false);
+// Yellow on every page (FR-UI4). Black text means a bright background, where yellow would be lost,
+// so there it gets a black patch.
+void draw_lock(int16_t cx, bool patch, Canvas* c) {
+  if (patch) c->rect(static_cast<int16_t>(cx - 11), 0, 22, kLockDown, Ink::Fg);
+  c->disc(cx, 8, 6, Ink::Lock);
+  c->disc(cx, 8, 3, patch ? Ink::Fg : Ink::Bg);
+  c->rect(static_cast<int16_t>(cx - 7), 9, 15, 9, Ink::Lock);
 }
 
 void draw_block(const Block& b, Canvas* c) {
   c->begin(b.x, b.y, b.w, b.h, b.bg, b.fg);
   draw_icon(b.icon, static_cast<int16_t>(b.w / 2), b.icon_cy, c);
-  if (b.lock) draw_lock(static_cast<int16_t>(b.w - 14), c);
+  if (b.lock) draw_lock(static_cast<int16_t>(b.w - 13), b.fg == Color::Black, c);
   // A wide block keeps clear of the case; a tile is already inset.
   const int16_t side = b.w > kWidth / 2 ? kMargin : b.frame ? kFrame : 1;
   for (uint8_t i = 0; i < b.n; ++i) {
@@ -65,10 +68,10 @@ void draw_block(const Block& b, Canvas* c) {
   }
   if (b.frame) {
     constexpr int16_t t = kFrame;
-    c->rect(0, 0, b.w, t, true);
-    c->rect(0, static_cast<int16_t>(b.h - t), b.w, t, true);
-    c->rect(0, 0, t, b.h, true);
-    c->rect(static_cast<int16_t>(b.w - t), 0, t, b.h, true);
+    c->rect(0, 0, b.w, t, Ink::White);
+    c->rect(0, static_cast<int16_t>(b.h - t), b.w, t, Ink::White);
+    c->rect(0, 0, t, b.h, Ink::White);
+    c->rect(static_cast<int16_t>(b.w - t), 0, t, b.h, Ink::White);
   }
   c->end();
 }

@@ -38,6 +38,7 @@ using ui::Action;
 using ui::Beep;
 using ui::Button;
 using ui::Color;
+using ui::Ink;
 using ui::Item;
 using ui::Page;
 using ui::Panel;
@@ -870,14 +871,25 @@ void test_simulation_is_marked() {
 
 class CountingCanvas : public ui::Canvas {
  public:
-  int  clears = 0, begins = 0, ends = 0, texts = 0;
+  int   clears = 0, begins = 0, ends = 0, texts = 0, locks = 0;
+  Ink   last = Ink::Bg;  // the previous shape's, and the block's text color
+  Color fg   = Color::White;
   void clearPanel() override { ++clears; }
-  void begin(int16_t x, int16_t y, int16_t w, int16_t h, Color, Color) override {
+  void begin(int16_t x, int16_t y, int16_t w, int16_t h, Color, Color f) override {
     TEST_ASSERT_TRUE(x >= 0 && y >= 0 && x + w <= ui::kWidth && y + h <= ui::kHeight);
     ++begins;
+    fg   = f;
+    last = Ink::Bg;
   }
-  void    rect(int16_t, int16_t, int16_t, int16_t, bool) override {}
-  void    disc(int16_t, int16_t, int16_t, bool) override {}
+  void rect(int16_t, int16_t, int16_t, int16_t, Ink ink) override { last = ink; }
+  void disc(int16_t, int16_t, int16_t, Ink ink) override {
+    if (ink == Ink::Lock) {
+      ++locks;
+      // On a bright banner, which has black text, the yellow needs its black patch.
+      if (fg == Color::Black) TEST_ASSERT_TRUE(last == Ink::Fg);
+    }
+    last = ink;
+  }
   void    triangle(int16_t, int16_t, int16_t, int16_t, int16_t, int16_t) override {}
   int16_t textWidth(ui::Font f, const char* s) override {
     return static_cast<int16_t>(std::strlen(s) * (8 + 4 * static_cast<size_t>(f)));
@@ -888,6 +900,24 @@ class CountingCanvas : public ui::Canvas {
   }
   void end() override { ++ends; }
 };
+
+// The padlock is yellow on every page while locked, whatever the banner's color.
+void test_padlock_is_painted_yellow() {
+  for (bool lock : {false, true}) {
+    for (Snapshot s : {water_on(), water_off(), counting_down(), with_latch(water_off(), 1)}) {
+      s.system.locked = lock;
+      View v          = of(s);
+      for (Page p : {Page::Overview, Page::Alerts, Page::Sensors, Page::Device, Page::Control}) {
+        v.page = p;
+        CountingCanvas c;
+        Screen         shown{};
+        bool           first = true;
+        ui::paint(shot(v), &shown, &first, &c);
+        TEST_ASSERT_EQUAL(lock ? 1 : 0, c.locks);
+      }
+    }
+  }
+}
 
 // Only what changed is drawn, so the screen doesn't flicker and the SPI bus stays free.
 void test_paint_draws_only_what_changed() {
@@ -1221,6 +1251,7 @@ int main(int, char**) {
   RUN_TEST(test_a_long_reason_wraps);
   RUN_TEST(test_sensor_and_device_pages);
   RUN_TEST(test_simulation_is_marked);
+  RUN_TEST(test_padlock_is_painted_yellow);
   RUN_TEST(test_paint_draws_only_what_changed);
   RUN_TEST(test_paint_clears_rows_that_went_away);
   RUN_TEST(test_auto_off_and_on_at_the_panel);
