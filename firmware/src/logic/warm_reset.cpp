@@ -7,10 +7,10 @@
 //   0 magic "AQWR" | 4 version u8 | 5 sequence u32 | 9 flags u16 | 11 uv mode u8 |
 //   12 valve mode u8 | 13 uv_reset u8 | 14 valve_reset u8 | 15 latches u8 |
 //   16 crash ages 2 x u32 | 24 uv_on_s u32 | 28 branch_live_s u32 | 32 powered_s u32 |
-//   36 opened_s u32 | 40 open_hold_s u16 | 42 spares u8 | 43 panel hold u8 | 44 CRC-32 u32 over
+//   36 opened_s u32 | 40 open_hold_s u16 | 42 spares u8 | 43 panel lock u8 | 44 CRC-32 u32 over
 //   bytes 0-43
 // Version 2 (FW-26) added the spare relays. Version 3 (FW-27) added the panel hold, the test flag
-// and the interlock_fault latch.
+// and the interlock_fault latch. Version 4 (FW-30) replaced the hold with the panel lock.
 // Any change of layout or meaning needs a new version: the next boot then reads `no_record`.
 
 #include "logic/warm_reset.h"
@@ -31,7 +31,7 @@ using interlock::UvMode;
 using interlock::ValveMode;
 
 constexpr uint8_t kMagic[4] = {'A', 'Q', 'W', 'R'};
-constexpr uint8_t kVersion  = 3;
+constexpr uint8_t kVersion  = 4;
 constexpr size_t  kCrcAt    = kSlotLen - 4;
 
 // Flag bits, in this order.
@@ -58,7 +58,7 @@ bool valid(const uint8_t* s) {
          s[13] <= static_cast<uint8_t>(UvReset::Hold) &&
          s[14] <= static_cast<uint8_t>(ValveReset::Hold) && s[15] < 1u << storage::kLatchCount &&
          (s[42] & ~spare::kRelayBits) == 0 &&
-         s[43] <= static_cast<uint8_t>(interlock::Hold::System);
+         s[43] <= 1;
 }
 
 // The newest valid slot, or -1.
@@ -72,11 +72,11 @@ int newest(const uint8_t* mem) {
 void all_off(Carry* c) {
   // The warning survives a second reset before begin() can raise it (FR-V10).
   const bool unsure = c->close_unsure || (c->valve_relay && c->open_hold_s > 0);
-  const interlock::Hold hold = c->hold;  // FR-A10: no reset releases it
-  const bool testing = c->testing;       // for begin() to record
+  const bool locked  = c->locked;   // FR-A10: no reset removes it
+  const bool testing = c->testing;  // for begin() to record
   *c                 = Carry{};
   c->close_unsure    = unsure;
-  c->hold            = hold;
+  c->locked          = locked;
   c->testing         = testing;
 }
 
@@ -126,7 +126,7 @@ bool load(const uint8_t* mem, Record* out) {
   r.carry.opened_s      = get(s + 36, 4);
   r.carry.open_hold_s   = static_cast<uint16_t>(get(s + 40, 2));
   r.spares              = s[42];
-  r.carry.hold          = static_cast<interlock::Hold>(s[43]);
+  r.carry.locked        = s[43] != 0;
   *out                  = r;
   return true;
 }
@@ -154,7 +154,7 @@ void save(uint8_t* mem, const Record& r) {
   put(s + 36, r.carry.opened_s, 4);
   put(s + 40, r.carry.open_hold_s, 2);
   s[42] = r.spares & spare::kRelayBits;
-  s[43] = static_cast<uint8_t>(r.carry.hold);
+  s[43] = r.carry.locked ? 1 : 0;
   put(s + kCrcAt, storage::crc32(s, kCrcAt), 4);
   std::memcpy(mem + (last == 0 ? kSlotLen : 0), s, kSlotLen);
 }

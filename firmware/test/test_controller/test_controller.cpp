@@ -220,9 +220,32 @@ void test_corrupt_modes_record_boots_closed() {
   auto s = u.ctl.snapshot(u.now());
   TEST_ASSERT_EQUAL(interlock::UvMode::Off, s.uv.mode);
   TEST_ASSERT_EQUAL(interlock::ValveMode::Closed, s.valve.mode);
-  // It may have held a panel hold, so only the panel turns the system on (FR-A10).
-  TEST_ASSERT_TRUE(s.shutdown_held);
-  TEST_ASSERT_EQUAL_STRING("panel_hold", u.ctl.uvCommand(UvCmd::On, u.now()).reason);
+  // Off and unlocked, and it says so: a lock in the record is lost (FR-A10).
+  TEST_ASSERT_FALSE(s.system.locked);
+  TEST_ASSERT_TRUE(u.reg.listed(alerts::AlertId::ConfigReset));
+  u.run_s(400);
+  TEST_ASSERT_FALSE(u.uv() || u.valve());
+  TEST_ASSERT_TRUE(u.ctl.uvCommand(UvCmd::On, u.now()).result != interlock::Result::Rejected);
+  // Rewritten, so the next boot doesn't warn again.
+  Unit again(nvs, p, config::ControlMode::Auto);
+  TEST_ASSERT_FALSE(again.reg.listed(alerts::AlertId::ConfigReset));
+}
+
+// On and off again before the inputs have settled: UV never comes on, and no warm-up runs.
+void test_uv_waits_for_the_first_inputs() {
+  FakeNvs    nvs;
+  sim::Plant p;
+  Unit       u(nvs, p);
+  for (int i = 0; i < 25 * 700; ++i) {
+    if (i == 25 * 350) u.ctl.uvCommand(UvCmd::On, u.now());
+    u.ms += 40;
+    u.di.readFailed();
+    if (u.ms % 500 < 40) u.ctl.tick(controller::DiFrame{u.di.levels(), u.di.valid()}, u.now());
+  }
+  u.ctl.uvCommand(UvCmd::Off, u.now());
+  u.run_s(5);
+  TEST_ASSERT_FALSE(u.uv());
+  TEST_ASSERT_FALSE(u.ctl.interlock().anyLatch());
 }
 
 void test_lost_inputs_close_the_valve_and_latch_branch() {
@@ -354,6 +377,7 @@ int main(int, char**) {
   RUN_TEST(test_modes_persist_across_reboot_in_auto);
   RUN_TEST(test_manual_boot_ignores_stored_modes);
   RUN_TEST(test_corrupt_modes_record_boots_closed);
+  RUN_TEST(test_uv_waits_for_the_first_inputs);
   RUN_TEST(test_lost_inputs_close_the_valve_and_latch_branch);
   RUN_TEST(test_pump_from_di4_and_null_without_branch);
   RUN_TEST(test_power_on_raises_no_reset_alert_but_panic_does);

@@ -108,7 +108,7 @@ Activation (no new firmware planned)
 
 **Build order:** FW-25, FW-26, FW-09, FW-12, FW-13, FW-14, FW-15, FW-16, FW-24, FW-17. FW-25 goes
 first because every later task registers its feature with it. FW-27 and then FW-28 fit
-anywhere before BN-09. FW-29, the console app, gates nothing. FW-30, the proposed panel lock, also comes before BN-09.
+anywhere before BN-09. FW-29, the console app, gates nothing. FW-30, the panel lock, also comes before BN-09.
 
 **MQTT contract:** FW-25 starts with the next contract revision, for the feature settings, the
 memory fields and FW-26's spare I/O, before any code. Later tasks build to it and revise it only
@@ -858,7 +858,7 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
      and alerts in HA. Unplug the Waveshare in each setting.
   8. **Data reset:** run it with a safety latch set. The latch holds; the bench data is gone.
   9. **System control in `auto` and `manual`:** on and off from HA and the panel, with the interlock test each time. Cut
-     controller power while off, and while held at the panel: nothing comes back on. Then cut it while on, in
+     controller power while off, and while off and locked at the panel: nothing comes back on, and HA is refused only while it's locked. Then cut it while on, in
      `auto`: UV and the valve return by themselves.
   10. **Spare I/O:** each of K2–K4 from HA, enabled and disabled, and a signal on each of DI 6–8.
   11. **Held relays again:** rewire K4 as the Viqua contact, then run a short BN-08 with K4 on
@@ -1337,12 +1337,17 @@ are part of the full build and finish before BN-09.
 
 - **Depends on:** FW-27, FW-28. **Gates BN-09.** **Safety path: review before merge, as for FW-03**
 - **Covers:** FR-A10, FR-UI4, D37
-- **Proposed 2026-12-23, not approved yet:** settle the four decisions in
-  [`Panel-lock-recommendation.md`](./Panel-lock-recommendation.md) with Jeff, then change the PRD and contract, before
-  any code.
+- **Decided 2026-12-23:** the four decisions in [`Panel-lock-recommendation.md`](./Panel-lock-recommendation.md).
+  PRD v0.30 and contract revision 15 have the result.
 - **Work:** Replace the automatic panel hold with a lock that's set and removed only at the panel. Change the HA
   package and dashboard with it.
 - **Done when:** the tests in section 7 of the recommendation pass on the host and the bench.
+- **Built 2026-12-23, host tests pass. Still to do:** the bench run ([`docs/bench/FW-30.md`](./bench/FW-30.md)), with the HA change going live at the same time,
+  because `panel_hold` disappears from `state/system`.
+  - **An off just before a warm reset:** the hold used to cover the case where the reset's record was older than the
+    off. Now the saved modes win when they say off or closed.
+  - **UV waits for the first inputs after boot.** An `on` that came before them started the warm-up count with the
+    relay still off.
 
 #### [x] BN-07 CT loading on AI4
 
@@ -1532,7 +1537,7 @@ NUT; WellLink correlation in HA; leak sensors on DI 6–8.
 | Build | FW-27 | Water-system control, interlock test | Bench |
 | Build | FW-28 | Panel screens | Bench |
 | — | FW-29 | Console app | Bench |
-| Build | FW-30 | Panel lock (proposed) | Bench |
+| Build | FW-30 | Panel lock | Bench |
 | Build | BN-09 | Full-build bench test | Bench |
 | Build | HA-09 | Bench activity driver (gates BN-05) | Bench |
 | Build | BN-05 | Release soak (gates DP-02) | Bench |

@@ -48,6 +48,7 @@ inline constexpr uint8_t kInfoPages = 4;
 enum class Action : uint8_t {
   None, Clear, SystemOn, SystemOff, UvOn, UvOff, ValveOpen, ValveClose,
   OffNow,  // everything off at once, with no wait and no interlock test
+  Lock, Unlock,  // FR-A10: HA and the console can't turn anything on
 };
 const char* name(Action a);  // for the log and the event ring: "system off"
 
@@ -56,8 +57,9 @@ const char* name(Action a);  // for the log and the event ring: "system off"
 // - `auto`: the water system. Also the valve, if UV is on and the valve was closed on its own,
 //   because the system control could reopen it only by turning UV off first.
 // - `manual`: UV and the valve.
-enum class Item : uint8_t { OffNow, System, Uv, Valve };
-inline constexpr size_t kMaxItems = 3;
+// - Lock, always last: the panel lock (FR-A10), whatever UV and the valve are doing.
+enum class Item : uint8_t { OffNow, System, Uv, Valve, Lock };
+inline constexpr size_t kMaxItems = 4;
 struct Items {
   uint8_t n = 0;
   Item    item[kMaxItems] = {};
@@ -90,6 +92,9 @@ class Panel {
   Item        selected() const { return selected_; }
   Action      armed() const { return armed_; }  // not None: the confirm screen is up
   bool        remind() const { return remind_; }
+  // "Plumbing work? Lock first": after an off or a valve close here, until it's locked or
+  // kRemindMs after the countdown.
+  bool        lockHint() const { return lock_hint_; }
   const char* note() const { return note_; }     // nullptr for none
   uint32_t    shownSeq() const { return seen_seq_; }  // the alerts on screen: goes with a Clear
   bool        alarming() const { return alarming_; }
@@ -114,12 +119,14 @@ class Panel {
   bool        off_seen_      = false;  // UV or the system was turned off, and hasn't reopened since
   bool        remind_        = false;
   uint32_t    remind_since_  = 0;
+  bool        lock_hint_     = false;
+  uint32_t    lock_hint_since_ = 0;
   const char* note_          = nullptr;
   uint32_t    note_at_       = 0;
 };
 
 // What logic does with a confirmed press: the only caller of the controller's clear and of its
-// Source::Panel commands. `shown_seq` is Panel::shownSeq() from the press.
+// panel lock and Source::Panel commands. `shown_seq` is Panel::shownSeq() from the press.
 interlock::CmdResult perform(Action a, uint32_t shown_seq, controller::Controller* ctl,
                              clock::Now now);
 

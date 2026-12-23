@@ -47,6 +47,7 @@ struct Block {
   Icon    icon;
   int16_t icon_cy;
   bool    frame;  // the selected item
+  bool    lock;   // a padlock in the top right corner: the panel lock is on
   uint8_t n;
   Line    line[kMaxLines];
 };
@@ -81,6 +82,7 @@ struct View {
   Item                        selected = Item::System;
   Action                      armed  = Action::None;
   bool                        remind = false;    // "Open the ball valve"
+  bool                        lock_hint = false;  // "Plumbing work? Lock first"
   const char*                 note   = nullptr;  // why logic refused the last action
   bool                        sim    = false;    // the stamplc_sim build
 };

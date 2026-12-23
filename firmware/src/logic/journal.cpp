@@ -54,9 +54,8 @@ void Journal::observe(const controller::Snapshot& s) {
       sink_(make_event(EventKind::Valve, now, "interlock_test=%s drop_ms=%u",
                        interlock::wire(t.result), static_cast<unsigned>(t.drop_ms)));
     }
-    if (s.system.hold != last_.system.hold) {
-      sink_(make_event(EventKind::Setting, now, "panel_hold=%s",
-                       or_none(interlock::wire(s.system.hold))));
+    if (s.system.locked != last_.system.locked) {
+      sink_(make_event(EventKind::Setting, now, "panel=%s", s.system.locked ? "locked" : "unlocked"));
     }
     if (s.control_mode != last_.control_mode) {
       sink_(make_event(EventKind::Setting, now, "control_mode=%s", config::wire(s.control_mode)));

@@ -4,8 +4,16 @@
 **Implements:** [PRD v0.7](./AquaLink-PRD.md) §8.1, §8.2, FR-M1 to FR-M4, FR-D6, FR-D7
 **Consumers:** FW-04 (alert registry), FW-03 (interlock, through the alert interface),
 FW-07 and later comms tasks, HA-01 and later HA tasks
-**Status:** Accepted, revision 14 (2026-12-22). Later changes are numbered revisions with a
+**Status:** Accepted, revision 15 (2026-12-23). Later changes are numbered revisions with a
 note here.
+
+> **Revision 15.** From PRD v0.30 (FW-30), the panel lock. In firmware; the bench run is still to come.
+> - **`state/system`** (§3.13): `locked` (boolean) replaces `panel_hold`.
+> - **The reason `panel_locked`** replaces `panel_hold` (§4.1, §4.2, §4.2b, §4.7). It applies only while the panel is
+>   locked. An off at the panel no longer stops HA from turning things on.
+> - **`closed_reason`** (§3.3) loses `panel_shutdown`: a valve closed at the panel reads `command`. UV's
+>   `off_reason` keeps it, for a UV-off made at the panel.
+> - **After an unreadable modes record** the system starts off and unlocked, with `config_reset`.
 
 > **Revision 14.** From PRD v0.27 (FW-27). All are in firmware, and passed on the bench on 2026-12-22.
 > - **Water-system control** (FR-A10): `cmd/system` (§4.2b) and `state/system` (§3.13), with a switch.
@@ -255,7 +263,7 @@ Firmware publishes no volume. Gallon totals (`water`, `total_increasing`) are HA
 | `state/anomaly` | pub | no | 1B partial, 2 | §3.7 |
 | `state/config` | pub | no | 1B | §3.8: current runtime configuration |
 | `state/spare` | pub | no | 1A | §3.12: spare relays K2–K4 and inputs DI 6–8 (FW-26) |
-| `state/system` | pub | no | 1A | §3.13: water-system state, panel hold, interlock test (FW-27) |
+| `state/system` | pub | no | 1A | §3.13: water-system state, panel lock, interlock test (FW-27, FW-30) |
 | `event/command` | pub | no | 1A | §3.9: result of every inbound command |
 | `event/outage` | pub | no | 1A | §3.11: FR-A2 summary after each reconnect |
 | `diag/raw` | pub | no | 1B | §3.10: FR-DX2, only while enabled |
@@ -373,7 +381,7 @@ ever powered outside AquaLink's relay.
 | `warmup_remaining_s` | integer or `null` | 1A | Seconds left of the FR-UV3 timeout while `warming`, else `null` |
 | `pending` | `on` \| `off` \| `null` | 1A | A change held by FR-UV4 minimum on- or off-time, or an `off` held by FR-V10 |
 | `pending_s` | integer or `null` | 1A | Seconds until `pending` takes effect |
-| `off_reason` | `boot` \| `command` \| `mains_loss` \| `panel_shutdown` \| `null` | 1A | Why power is off. `null` while on. HA's away sequence shows as `command` |
+| `off_reason` | `boot` \| `command` \| `mains_loss` \| `panel_shutdown` \| `null` | 1A | Why power is off. `null` while on. `panel_shutdown`: turned off at the panel. HA's away sequence shows as `command` |
 | `fault_latched` | boolean | 1A | FR-UV6 latch, including the FR-UV3 timeout |
 | `sense_fault_latched` | boolean | 1A | FR-UV8 latch |
 | `lamp_h` | number, 0.1 h | 1A | Lamp hours since the last `lamp_replaced` (FR-UV5) |
@@ -393,7 +401,7 @@ Deadband: `lamp_h` changes alone don't trigger a publish (a `lamp_starts` change
 | `relay` | boolean | 1A | Relay 1 energized |
 | `v12` | boolean or `null` | 1A | Debounced DI 1: 12 V at the valve |
 | `branch` | boolean | 1A | Debounced DI 5: valve branch live after the fuse |
-| `closed_reason` | `boot` \| `command` \| `no_request` \| `uv_not_ready` \| `uv_fault` \| `valve_fault` \| `interlock_fault` \| `branch_lost` \| `mains_loss` \| `panel_shutdown` \| `null` | 1A | Why firmware holds the valve closed. `null` while open. With several, the first in this list order, except that `panel_shutdown` comes first while there's a panel hold. `no_request`: `manual` control mode, and no open request is in force since the last close |
+| `closed_reason` | `boot` \| `command` \| `no_request` \| `uv_not_ready` \| `uv_fault` \| `valve_fault` \| `interlock_fault` \| `branch_lost` \| `mains_loss` \| `null` | 1A | Why firmware holds the valve closed. `null` while open. With several, the first in this list order. `no_request`: `manual` control mode, and no open request is in force since the last close |
 | `dwell_s` | integer or `null` | 1A | Seconds until FR-V6's minimum closed time allows the next open |
 | `pending` | `closed` \| `null` | 1A | A planned close held by FR-V10's minimum open time, or by the interlock test |
 | `pending_s` | integer or `null` | 1A | Seconds until `pending` takes effect |
@@ -568,7 +576,7 @@ UV and the valve seen as one water system (FR-A10). Published on every change, a
 | `on` | boolean | The system is turned on: the UV mode isn't `off`. It doesn't mean water is flowing |
 | `phase` | see below | What it's doing now |
 | `phase_s` | integer or `null` | Seconds left, for a phase with a timer |
-| `panel_hold` | `system` \| `valve` \| `null` | Turned off at the panel, so only the panel can turn it on. `system` covers UV and the valve. Persisted |
+| `locked` | boolean | The panel is locked: HA and the console can't turn anything on (§4.2b). Persisted |
 | `planned` | boolean | The latest UV or valve change was commanded. `false` when firmware made it by itself, such as a latch, a mains loss or recovery after a power cut |
 | `interlock_test` | object or `null` | The latest FR-UV9 test, persisted: `result` (`passed` \| `failed` \| `inconclusive`), `ts`, and `drop_s` (number, 0.1 s, UV off to 12 V gone; `null` unless `passed`). Seen by a 0.5 s tick after a 0.2 s debounce, so it reads up to about 0.7 s long. `null` if never run |
 
@@ -624,7 +632,7 @@ through the Zen17, and the Viqua contact keeps it safe.
   serial, D35), and persisted. HA asks for confirmation first. It's reported in
   `state/health.control_mode`. The installed system runs in `auto` (D39).
 - **`uv_reset` and `valve_reset` (FR-A8)** follow the same rule, reported in `state/health.reset`.
-- **A panel hold applies in both modes** (§4.2b).
+- **The panel lock applies in both modes** (§4.2b).
 - **A change of mode changes nothing physical.** Going to `manual`, a UV mode of `auto`
   becomes `on`; a valve mode of `auto` becomes `open_request` if the valve is open, else
   `closed`. Going to `auto`, the modes stay until HA sends `auto`.
@@ -652,13 +660,13 @@ FR-C8. Five features, each `off`, `observe` or `on`: `pressure`, `pump` (the CT)
 | Payload | Control mode | Effect |
 |---|---|---|
 | `on` | `manual` | Power UV on. Persisted |
-| `auto` | `auto` | UV is under firmware control: on, except while a mains-loss or panel shutdown holds it off, and back on after a reboot or when either ends. Persisted |
+| `auto` | `auto` | UV is under firmware control: on, except while a mains-loss shutdown holds it off, and back on after a reboot or when that ends. Persisted |
 | `on` | `auto` | Same as `auto` |
 | `auto` | `manual` | `rejected`, `control_mode` |
-| `off` | either | Hold UV off until the next `on`/`auto` or a panel enable. Persisted |
+| `off` | either | Hold UV off until the next `on`/`auto`, from anywhere. Persisted |
 
 - **`off` runs the interlock test** (FR-UV9) if the valve is powered open. It isn't a separate command.
-- `on`/`auto` under a panel hold of `system` is `rejected` with `panel_hold`.
+- `on`/`auto` while the panel is locked is `rejected` with `panel_locked` (§4.2b).
 - A change inside the FR-UV4 minimum on- or off-time is `deferred` and applied when the
   timer expires. A later command replaces a deferred one.
 - `off` while the valve is inside its FR-V10 minimum open time is `deferred` with
@@ -674,7 +682,7 @@ FR-C8. Five features, each `off`, `observe` or `on`: `pressure`, `pump` (the CT)
 |---|---|---|---|
 | `open_request` | `manual` | `open_request` | Open once through the interlock (§4.0). `accepted` if it opens now; `deferred` if only UV warm-up or the dwell holds it; else `rejected` with the blocking reason (`interlock: uv_not_ready`, `interlock: uv_fault`, ...). Not persisted |
 | `open_request` | `auto` | `auto` | As `auto`, but answer now: `accepted` if the valve can open within its dwell, else `rejected` with the blocking reason. A rejected request leaves the mode unchanged |
-| `auto` | `auto` | `auto` | Open whenever the interlock allows: UV ready, no latch, no mains-loss or panel shutdown, dwell elapsed. Persisted |
+| `auto` | `auto` | `auto` | Open whenever the interlock allows: UV ready, no latch, no mains-loss shutdown, dwell elapsed. Persisted |
 | `auto` | `manual` | — | `rejected`, `control_mode` |
 | `closed` | either | `closed` | Close and stay closed (FR-V5 `force_closed`). Persisted |
 
@@ -682,7 +690,7 @@ FR-C8. Five features, each `off`, `observe` or `on`: `pressure`, `pump` (the CT)
   closes when it ends. An `open_request` or `auto` before then replaces it. Protective closes
   never wait.
 - `closed` during the interlock test is `deferred` with `interlock_test`: the valve closes when it ends.
-- `open_request`/`auto` under any panel hold is `rejected` with `panel_hold`.
+- `open_request`/`auto` while the panel is locked is `rejected` with `panel_locked` (§4.2b).
 - There's no `open` or force-open payload (FR-V5). The valve opens only through the
   interlock, and the hardware series contact still governs (R-LEGACY-1).
 - After boot the valve is closed until validation, whatever the persisted mode (FR-V4), except
@@ -708,13 +716,15 @@ Bare strings `on` and `off` (FR-A10). The same in both control modes.
 
 | Payload | Effect |
 |---|---|
-| `on` | As `cmd/uv on`, plus an open request (`manual`) or valve mode `auto` (`auto`). `deferred` while a timer or warm-up holds it, with §4.1's and §4.2's codes. `rejected` with `panel_hold`, or with `interlock: <reason>` while a safety latch is set |
+| `on` | As `cmd/uv on`, plus an open request (`manual`) or valve mode `auto` (`auto`). `deferred` while a timer or warm-up holds it, with §4.1's and §4.2's codes. `rejected` with `panel_locked`, or with `interlock: <reason>` while a safety latch is set |
 | `off` | As `cmd/uv off`: waits out the minimum times, runs the interlock test, and closes the valve. Persisted |
 
 - **An `off` cancels an open request,** and an `on` during `off_wait` cancels the `off`. Once `testing` has
   started, `on` is `deferred` with `uv_min_off_time`.
-- **Panel hold.** An off or a valve close made at the panel sets `panel_hold`, which only the panel
-  releases. A power loss doesn't. An `off` from HA or the console sets none, and doesn't change one.
+- **Panel lock.** Set and removed only at the panel, and kept through a power loss. No command here changes it. While
+  it's on, every `on`, `auto` and `open_request` on `cmd/system`, `cmd/uv` and `cmd/valve` is `rejected` with
+  `panel_locked`, even one already in force. `off` and `closed` work as always, and so do every other command and
+  setting. It doesn't stop what firmware does by itself: in `auto` the system still returns after a power cut.
 - **The panel's "Off now, no test"** (FR-UI4) has no command here.
 
 ### 4.3 `cmd/away` — 1A, retained
@@ -874,7 +884,7 @@ Every `cmd/*` message is checked in this order, and the first failure rejects it
 | 4 | `cmd/config` schema matches. Before the values, because another schema's keys and ranges may differ | `schema_mismatch` |
 | 5 | Enum values and `cmd/config` keys listed. Unknown JSON fields elsewhere are ignored, not rejected | `unknown_value` |
 | 6 | Numbers in range, and cross-key rules hold | `out_of_range` |
-| 7 | The action isn't forbidden: a safety ack, turning on what the panel turned off, an open the interlock refuses, an `auto` in `manual` control mode, or a disabled spare relay | `requires_panel`, `panel_hold`, `interlock`, `control_mode`, `disabled` |
+| 7 | The action isn't forbidden: a safety ack, turning something on while the panel is locked, an open the interlock refuses, an `auto` in `manual` control mode, or a disabled spare relay | `requires_panel`, `panel_locked`, `interlock`, `control_mode`, `disabled` |
 
 Before step 1, a retained `cmd/system` or `cmd/setting` is `rejected` with `retained`.
 
@@ -955,7 +965,7 @@ with `". Clear at the panel"`.
 | `lamp_age` | info | warning → alarm | 1A | FR-UV5 | Lamp days past `lamp_warn_d`, then `lamp_alarm_d` |
 | `unexpected_reset` | info | warning → alarm | 1A | FR-A4, FR-A8 | Boot reason is `watchdog`, `panic` or `brownout`. An alarm if the crash-loop guard turned the relays off |
 | `valve_close_unconfirmed` | info | warning | 1A | FR-V10 | The valve lost power before `valve_min_open_s`, so it may not have closed fully. Resolves once it has been powered for the full minimum |
-| `config_reset` | info | warning | 1A | FR-C2 | Config schema mismatch forced defaults |
+| `config_reset` | info | warning | 1A | FR-C2 | Config schema mismatch forced defaults, or the saved on/off and panel lock couldn't be read (FR-A10) |
 | `pressure_sensor_p1` | info | alarm | 1B | FR-P4 | P1 `open_or_short_low` or `short_high` |
 | `pressure_sensor_p2` | info | warning | 1B | FR-P4 | P2 `open_or_short_low` or `short_high` |
 | `transducer_rail` | info | alarm | 1B | FR-P4 | Rail outside 4.5–5.5 V > 1 s |

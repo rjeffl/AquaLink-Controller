@@ -18,7 +18,6 @@ namespace aqualink::ui {
 namespace {
 
 using controller::Snapshot;
-using interlock::Hold;
 using interlock::Pending;
 using interlock::Phase;
 using interlock::UvState;
@@ -113,8 +112,8 @@ Banner make(Color bg, const char* main, const char* sub = "") {
   std::snprintf(b.sub.s, sizeof b.sub.s, "%s", sub);
   return b;
 }
-Banner waiting(const char* what, int32_t s) {
-  Banner b = make(Color::Amber, what);
+Banner waiting(const char* what, int32_t s, const char* sub = "") {
+  Banner b = make(Color::Amber, what, sub);
   if (s >= 0) std::snprintf(b.main.s, sizeof b.main.s, "%.20s %.6s", what, mmss(s).s);
   return b;
 }
@@ -155,11 +154,14 @@ Banner state_banner(const View& v) {
   if (n.rollup == alerts::Rollup::Fault) return fault_banner(v);
   if (n.restart_s >= 0) return waiting("RESTART IN", n.restart_s);
   if (!n.started) return make(Color::Amber, "STARTING");
-  const char* held = n.system.hold != Hold::None ? "Turned off at the panel" : "";
+  // Under what's off or going off (FR-A10).
+  const char* lock = n.system.locked ? "Locked at the panel"
+                     : v.lock_hint   ? "Plumbing work? Lock first"
+                                     : "";
   switch (n.system.phase) {
     case Phase::MainsLoss: return make(Color::Amber, "MAINS OUT", "Water is off");
-    case Phase::Testing:   return waiting("TESTING", n.system.phase_s);
-    case Phase::OffWait:   return waiting("UV OFF IN", n.system.phase_s);
+    case Phase::Testing:   return waiting("TESTING", n.system.phase_s, lock);
+    case Phase::OffWait:   return waiting("UV OFF IN", n.system.phase_s, lock);
     case Phase::UvWait:    return waiting("UV ON IN", n.system.phase_s);
     case Phase::UvWarming:
       return n.system.phase_s >= 0 ? waiting("UV WARMING", n.system.phase_s)
@@ -169,16 +171,18 @@ Banner state_banner(const View& v) {
       if (n.valve.closed_reason == interlock::ClosedReason::BranchLost) {
         return make(Color::Amber, "NO VALVE POWER");
       }
-      return settled(n, Color::Gray, "VALVE SHUT", held);
+      return settled(n, Color::Gray, "VALVE SHUT", lock);
     case Phase::On:
-      if (n.valve.pending_close) return waiting("CLOSING IN", n.valve.pending_s);
+      if (n.valve.pending_close) return waiting("CLOSING IN", n.valve.pending_s, lock);
       if (n.valve.state != ValveState::Open) return make(Color::Amber, "OPENING");
-      return settled(n, Color::Green, "WATER ON", v.remind ? "Open the ball valve" : "");
+      return settled(n, Color::Green, "WATER ON", v.remind          ? "Open the ball valve"
+                                                     : n.system.locked ? lock
+                                                                       : "");
     case Phase::Fault:  // the latch's alert is on its way to the list
       return make(Color::Red, "FAULT");
     case Phase::Off: break;
   }
-  return settled(n, Color::Gray, "WATER OFF", held);
+  return settled(n, Color::Gray, "WATER OFF", lock);
 }
 
 Banner banner(const View& v) {
@@ -258,6 +262,7 @@ void overview(Screen* s, const View& v) {
     text(h, Font::Small, Align::Center, 33, "%s", b.sub.s);
   }
   if (v.snap == nullptr) return;
+  h->lock = v.snap->system.locked;
   tile(s, 0, uv_look(*v.snap), Icon::Lamp);
   tile(s, 1, valve_look(*v.snap), Icon::Valve);
   tile(s, 2, pump_look(*v.snap), Icon::Pump);
@@ -269,6 +274,7 @@ void overview(Screen* s, const View& v) {
 void list_title(Screen* s, const View& v, const char* what) {
   s->layout = Layout::List;
   Block* b  = add(s, 0, 0, kWidth, 20, Color::Black, Color::White);
+  b->lock   = v.snap != nullptr && v.snap->system.locked;
   text(b, Font::Small, Align::Center, 10, "%s%s", what, v.sim ? " (SIM)" : "");
 }
 
@@ -426,6 +432,9 @@ Face face(Item i, const Snapshot& n) {
       if (item_action(i, n) == Action::ValveClose) return {bg, Icon::Valve, "Valve", "waiting"};
       return {bg, Icon::Valve, "Valve", "is SHUT"};
     }
+    case Item::Lock:
+      return n.system.locked ? Face{Color::Amber, Icon::None, "Panel lock", "is ON"}
+                             : Face{Color::Dark, Icon::None, "Panel lock", "is OFF"};
   }
   return {Color::Dark, Icon::None, "", ""};
 }
@@ -433,30 +442,36 @@ Face face(Item i, const Snapshot& n) {
 void control(Screen* s, const View& v) {
   const Snapshot& n     = *v.snap;
   const Items     items = control_items(n);
-  s->layout             = items.n == 1   ? Layout::Control1
-                          : items.n == 2 ? Layout::Control2
-                                         : Layout::Control3;
-  Block* t = add(s, 0, 0, kWidth, 22, Color::Black, Color::White);
-  text(t, Font::Small, Align::Center, 12, "CONTROL (%s)", config::wire(n.control_mode));
+  const uint8_t   tiles = items.n - 1;  // the lock has a row of its own below them
+  s->layout             = tiles == 1   ? Layout::Control1
+                          : tiles == 2 ? Layout::Control2
+                                       : Layout::Control3;
+  Block* t = add(s, 0, 0, kWidth, 20, Color::Black, Color::White);
+  t->lock  = n.system.locked;
+  text(t, Font::Small, Align::Center, 10, "CONTROL (%s)", config::wire(n.control_mode));
   constexpr int16_t kGap = 6;
-  const int16_t     w    = static_cast<int16_t>((kWidth - 8 - kGap * (items.n - 1)) / items.n);
-  for (uint8_t i = 0; i < items.n; ++i) {
+  const int16_t     w    = static_cast<int16_t>((kWidth - 8 - kGap * (tiles - 1)) / tiles);
+  for (uint8_t i = 0; i < tiles; ++i) {
     const Face k = face(items.item[i], n);
-    Block* b = add(s, static_cast<int16_t>(4 + i * (w + kGap)), 26, w, 82, k.bg, on(k.bg));
+    Block* b = add(s, static_cast<int16_t>(4 + i * (w + kGap)), 21, w, 64, k.bg, on(k.bg));
     if (k.bg == Color::Dark) b->fg = Color::White;
     b->icon    = k.icon;
-    b->icon_cy = 21;
+    b->icon_cy = 16;
     b->frame   = items.item[i] == v.selected;
-    if (items.n == 1) {
-      text(b, Font::Medium, Align::Center, 28, "%s", k.title);
-      text(b, Font::Medium, Align::Center, 57, "%s", k.state);
+    if (tiles == 1) {
+      text(b, Font::Medium, Align::Center, 19, "%s", k.title);
+      text(b, Font::Medium, Align::Center, 45, "%s", k.state);
     } else {
-      text(b, Font::Small, Align::Center, k.icon == Icon::None ? 30 : 49, "%s", k.title);
+      text(b, Font::Small, Align::Center, k.icon == Icon::None ? 22 : 38, "%s", k.title);
       const char* state = k.state;
-      if (items.n > 2 && std::strncmp(state, "is ", 3) == 0) state += 3;  // no room for it
-      text(b, Font::Small, Align::Center, k.icon == Icon::None ? 52 : 68, "%s", state);
+      if (tiles > 2 && std::strncmp(state, "is ", 3) == 0) state += 3;  // no room for it
+      text(b, Font::Small, Align::Center, k.icon == Icon::None ? 42 : 53, "%s", state);
     }
   }
+  const Face k = face(Item::Lock, n);
+  Block*     b = add(s, 4, 88, kWidth - 8, 22, k.bg, k.bg == Color::Dark ? Color::White : on(k.bg));
+  b->frame     = v.selected == Item::Lock;
+  text(b, Font::Small, Align::Center, 11, "%s %s", k.title, k.state);
 }
 
 // The clear's own screen: what it will clear, by name.
@@ -486,7 +501,7 @@ void confirm_clear(Block* b, const View& v) {
   if (seen == 0) text(b, Font::Medium, Align::Center, 19, "Clear alerts?");
   // In `auto` an open valve is what the mode asks for, so it reopens. In `manual` a latch ended
   // the request.
-  const bool reopens = n.system.on && n.system.hold == Hold::None &&
+  const bool reopens = n.system.on &&
                        n.valve.mode == interlock::ValveMode::Auto;
   text(b, Font::Small, Align::Center, 95, "%s",
        !n.any_latch ? "Marks as seen"
@@ -523,6 +538,12 @@ void confirm(Screen* s, const View& v) {
     case Action::ValveOpen: lines("Open VALVE?", "SHUT > OPEN", "", "Opens when UV is ready"); break;
     case Action::ValveClose: lines("Close VALVE?", "OPEN > SHUT", "", "UV stays on"); break;
     case Action::OffNow: lines("Turn OFF NOW?", "No wait, no test", kBall, "UV and valve together"); break;
+    // Locking isn't turning off, so say what's still on.
+    case Action::Lock:
+      lines("LOCK the panel?", "HA can't turn on", n.system.on ? "Water stays ON" : "",
+            n.system.on ? "For plumbing: turn it off first" : "HA can still turn off");
+      break;
+    case Action::Unlock: lines("UNLOCK?", "HA can turn on", "", "Nothing moves now"); break;
     case Action::None: break;
   }
 }
@@ -575,7 +596,7 @@ uint32_t rgb(Color c) {
 
 bool same(const Block& a, const Block& b) {
   if (a.x != b.x || a.y != b.y || a.w != b.w || a.h != b.h || a.bg != b.bg || a.fg != b.fg ||
-      a.icon != b.icon || a.icon_cy != b.icon_cy || a.frame != b.frame || a.n != b.n) {
+      a.icon != b.icon || a.icon_cy != b.icon_cy || a.frame != b.frame || a.lock != b.lock || a.n != b.n) {
     return false;
   }
   for (uint8_t i = 0; i < a.n; ++i) {

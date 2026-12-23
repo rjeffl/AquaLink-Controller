@@ -219,8 +219,15 @@ int main(int argc, char** argv) {
   s.system.phase         = Phase::UvWarming;
   s.system.phase_s       = 192;
   shoot(of(s));
-  off.system.hold = interlock::Hold::System;
+  off.system.locked = true;
   shoot(of(off));
+  off.system.locked = false;
+  View vh           = of(off);
+  vh.lock_hint      = true;
+  shoot(vh);
+  controller::Snapshot lk = water_on();
+  lk.system.locked        = true;
+  shoot(of(lk));
   controller::Snapshot fault = water_off();
   fault.rollup               = alerts::Rollup::Fault;
   fault.any_latch            = true;
@@ -252,7 +259,7 @@ int main(int argc, char** argv) {
   s.system.phase_s = 520;
   shoot(of(s));
   View vn = of(off);
-  vn.note = refusal_text("panel_hold");
+  vn.note = refusal_text("interlock: uv_not_ready");
   shoot(vn);
   write_sheet(dir + "/overview.bmp", g_sheet, 2);
   g_sheet.clear();
@@ -271,8 +278,14 @@ int main(int argc, char** argv) {
   View va                = of(a);
   va.page                = Page::Control;
   shoot(va);
+  a.system.locked = true;
+  va.selected     = Item::Lock;
+  shoot(va);
+  View vk  = of(lk);
+  vk.page  = Page::Sensors;
+  shoot(vk);
   for (Action x : {Action::UvOff, Action::SystemOff, Action::OffNow, Action::SystemOn, Action::UvOn,
-                   Action::ValveOpen, Action::ValveClose}) {
+                   Action::ValveOpen, Action::ValveClose, Action::Lock, Action::Unlock}) {
     View c  = of(x == Action::SystemOn || x == Action::UvOn || x == Action::ValveOpen ? off : on);
     c.armed = x;
     shoot(c);

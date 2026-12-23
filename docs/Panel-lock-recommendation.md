@@ -1,7 +1,7 @@
 # Panel lock recommendation
 
 **Date:** 2026-12-23
-**Status:** proposed, for a later session. Nothing is built. Plan task: FW-30
+**Status:** decided 2026-12-23 and built in FW-30. PRD v0.30 (FR-A10) and contract revision 15 have the result
 **Asked for by:** Jeff, after the HA-10 bench run
 
 The request, in Jeff's words: "functions can be controlled either from HA or the panel anytime, unless the locked at
@@ -56,6 +56,8 @@ to remember it. The reminder in section 2 helps, but the closed ball valve is th
 
 ## 5. Decisions for Jeff
 
+Decided 2026-12-23. Jeff took the recommendation on 2, 3 and 4, and chose **unlocked** on 1.
+
 | # | Question | Recommendation |
 |---|---|---|
 | 1 | If the saved record can't be read, start locked? | Yes: off and locked, and say why. The controller can't know whether someone had locked it |
@@ -86,7 +88,7 @@ to remember it. The reminder in section 2 helps, but the closed ball valve is th
 
 - **Host:** off at the panel then on from HA is accepted. Each on and open from HA and the console is refused while
   locked, and each off is accepted. Locking moves no relay in any phase, including the interlock test. The lock
-  survives a cold boot, a warm reset and the record upgrade. An unreadable record starts off and locked. A latch
+  survives a cold boot, a warm reset and the record upgrade. An unreadable record starts off and unlocked (decision 1). A latch
   still clears only at the panel, locked or not.
 - **Bench:** the same from the live dashboard and the panel, plus a power cut while locked.
 

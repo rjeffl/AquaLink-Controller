@@ -33,14 +33,26 @@ void draw_icon(Icon icon, int16_t cx, int16_t cy, Canvas* c) {
   }
 }
 
+constexpr int16_t kLockRoom = 24;  // each side, so that centered text stays centered
+constexpr int16_t kLockDown = 20;
+
+void draw_lock(int16_t cx, Canvas* c) {
+  c->disc(cx, 7, 5, false);
+  c->disc(cx, 7, 3, true);
+  c->rect(static_cast<int16_t>(cx - 6), 8, 13, 9, false);
+}
+
 void draw_block(const Block& b, Canvas* c) {
   c->begin(b.x, b.y, b.w, b.h, b.bg, b.fg);
   draw_icon(b.icon, static_cast<int16_t>(b.w / 2), b.icon_cy, c);
+  if (b.lock) draw_lock(static_cast<int16_t>(b.w - 14), c);
   // A wide block keeps clear of the case; a tile is already inset.
-  const int16_t margin = b.w > kWidth / 2 ? kMargin : b.frame ? kFrame : 1;
+  const int16_t side = b.w > kWidth / 2 ? kMargin : b.frame ? kFrame : 1;
   for (uint8_t i = 0; i < b.n; ++i) {
     const Line& l    = b.line[i];
     Font        f    = l.font;
+    const bool  high   = l.cy - cap_height(f) / 2 < kLockDown;  // beside the padlock
+    const int16_t margin = b.lock && high ? kLockRoom : side;
     const int   room = b.w - 2 * margin;
     while (f != Font::Plain && c->textWidth(f, l.s) > room) {
       f = static_cast<Font>(static_cast<uint8_t>(f) - 1);

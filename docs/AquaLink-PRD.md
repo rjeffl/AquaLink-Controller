@@ -1,8 +1,8 @@
 # AquaLink — Water System Controller PRD
 
-**Version:** 0.29
-**Date:** 2026-12-22
-**Supersedes:** v0.28 (2026-12-22). Earlier versions are in [`archive/`](./archive/) and git history
+**Version:** 0.30
+**Date:** 2026-12-23
+**Supersedes:** v0.29 (2026-12-22). Earlier versions are in [`archive/`](./archive/) and git history
 **Status:** Draft for review
 **Review record:** [`archive/AquaLink-PRD-v0.2-review.md`](./archive/AquaLink-PRD-v0.2-review.md)
 **Hardware selection:** [`Hardware-selection-v0.4.md`](./Hardware-selection-v0.4.md),
@@ -12,6 +12,11 @@ below are not used in this document)
 **Implementation plan:** [`Implementation-plan.md`](./Implementation-plan.md)
 **MQTT and interface contract:** [`mqtt-contract.md`](./mqtt-contract.md)
 
+> **Changes from v0.29.** The panel lock (FW-30, [`Panel-lock-recommendation.md`](./Panel-lock-recommendation.md))
+> replaces the hold that an off at the panel used to set by itself. HA, the console and the panel can each turn
+> anything on or off, unless someone locks the panel. FR-A10, FR-UI4, D37 and D39 change, and an unreadable
+> record of the modes now starts off and unlocked.
+>
 > **Changes from v0.28.** From building FW-28 (§9). Control can be opened with a fault latched, so UV can be turned
 > off then. `auto` also offers the valve when it was closed by itself. A clear covers only what its
 > screen named. A refused action says why. The status light follows the banner.
@@ -1473,10 +1478,17 @@ panel or the console, in both control modes.
   safety fault is latched.
 - **`off`:** a planned UV-off with the interlock test (FR-UV9). The valve closes with it.
 - **Off is saved.** No boot, reset, mains return or mode change turns the system back on.
-- **What's turned off at the panel is turned on only at the panel.** That covers the system, UV and the
-  valve, and is saved through a power loss. HA and the console are refused, and HA shows why. It
-  protects someone working on the plumbing. An off from HA can be undone anywhere.
-- **If the saved record can't be read,** the system stays off as if turned off at the panel.
+- **Anyone can undo anyone's off,** from HA, the console or the panel, unless the panel is locked.
+- **Panel lock.** Set and removed only at the panel, and saved through a power loss. While it's on, HA and
+  the console can't turn on the system or UV, or open the valve, and HA shows why. They can always turn off and
+  close. The panel works as normal. It protects someone working on the plumbing, who has to remember to set it:
+  the closed manual ball valve is the real protection.
+  - **Locking moves nothing.** It stops commands, not the automatic control: with the system on in `auto`, water
+    still returns by itself after a power cut. For plumbing work, turn the system off, then lock.
+  - Operating settings and spare relays stay available, because none of them can turn on UV or open the valve.
+  - HA sends a reminder each day while it stays locked.
+- **If the saved record can't be read,** the system starts off and unlocked, with a `config_reset` alert (Jeff,
+  2026-12-23).
 - **Progress is published:** what it's waiting for, the seconds left, and whether the latest change was
   commanded.
 - UV and the valve also keep their own commands (FR-V5), for service.
@@ -1506,7 +1518,7 @@ Payload fields, units, cadence, command validation and the Discovery entity list
 | `state/power` | pub | mains present, ride-through history, enclosure temp, supply voltage |
 | `state/temperature` | pub | tank, UV chamber and pipe-air temperatures, probe faults (§5.11) |
 | `state/anomaly` | pub | unmetered draw, decay rate, low-pressure warning, Droplet freshness |
-| `state/system` | pub | Water-system state, what it's waiting for, panel hold, last interlock test (FR-A10, FR-UV9) |
+| `state/system` | pub | Water-system state, what it's waiting for, panel lock, last interlock test (FR-A10, FR-UV9) |
 | `state/health` | pub, retained | roll-up, active alerts, reasons |
 | `state/config` | pub | Current runtime configuration (FR-C1) |
 | `event/outage` | pub | Summary after each reconnect (FR-A2) |
@@ -1596,6 +1608,9 @@ shows the present and new state, and cancels after 5 s.
   opened again under a latch, because UV must be possible to turn off then.
 - **In `auto`, control also offers the valve** if UV is on and the valve was closed by itself. The system
   control could reopen it only by turning UV off first.
+- **Panel lock** (FR-A10) is always the last item, and takes one confirmed press to set or remove. A padlock shows on
+  every page while it's on. Locking with the water on says that it stays on. After an off or a valve close at the
+  panel, the overview says "Plumbing work? Lock first" through the countdown and for 5 minutes, or until it's locked.
 - **A refused action** shows why on the overview.
 
 ---
@@ -1606,8 +1621,8 @@ shows the present and new state, and cancels after 5 s.
 and viewable in HA or the console. Thresholds and intervals are settable over MQTT (contract §4.6).
 - **Operating settings** (D40) are set from HA or the console, one at a time and confirm-guarded:
   `control_mode`, `uv_reset`, `valve_reset`, the feature settings (FR-C8), spare enables (FR-A9, FR-DI4) and
-  each informational alert's log-only setting. None can bypass the interlock, clear a latch or lift a
-  panel hold.
+  each informational alert's log-only setting. None can bypass the interlock, clear a latch or remove the
+  panel lock.
 - **Console only** (FR-DX6): calibration constants, the device ID, network and broker credentials, passwords,
   Modbus commissioning and the bench data reset.
 
@@ -1915,9 +1930,9 @@ Waveshare runs on 12 V); the dedicated 5 V transducer supply (D22).
 | D34 | Full firmware build before cutover | **Closed 2026-12-20** — every feature through Phase 2 is built, bench-tested and soaked as one image before installation, then activated in stages with FR-C8. Reason: all wiring through Phase 2 is made on day 1, and the bench allows faults that can't be tried on the live water system. Costs: a later cutover, and more code in the image that first drives the valve (RISK-17). Cutover order (D28) is unchanged |
 | D35 | Console when WiFi is down | **Closed 2026-12-20** — USB serial. The port stays reachable in the production enclosure, so the BLE console (FW-20) is dropped, along with its RAM and radio use |
 | D36 | Spare relays and inputs | **Closed 2026-12-20** — K2–K4 and DI 6–8 are usable from HA, each enabled locally (FR-A9, FR-DI4), and stay in the production build. Reason: K4 as the Viqua contact, K3 on mains sense and K2 on DI 4 let the soak run unattended, and they leave room for later needs |
-| D37 | Everyday control | **Closed 2026-12-22** — one water-system on/off for HA, panel and console (FR-A10). Off is saved, and a panel off is released only at the panel. Reason: in `auto`, a panel shutdown was lost at the next power cut or restart |
+| D37 | Everyday control | **Closed 2026-12-22, changed 2026-12-23** — one water-system on/off for HA, panel and console (FR-A10). Off is saved. An explicit panel lock replaces the hold that a panel off set by itself (FW-30). Reason: the box is normally closed and HA is the main control, so nobody remembers why HA is refused or how to undo it |
 | D38 | Interlock test | **Closed 2026-12-22, approved by Jeff** — a planned UV-off holds Relay 1 for up to 10 s to see the Viqua contact cut the valve's power (FR-UV9). It keeps the test Jeff makes by hand today, which firmware would otherwise prevent |
-| D39 | Control mode once installed | **Closed 2026-12-22** — `auto`, set at cutover. Water returns by itself after a power cut; latches, a saved off and a panel hold still keep it off. The firmware default stays `manual` |
+| D39 | Control mode once installed | **Closed 2026-12-22** — `auto`, set at cutover. Water returns by itself after a power cut; latches and a saved off still keep it off; the panel lock doesn't (FR-A10). The firmware default stays `manual` |
 | D40 | Settings from HA | **Closed 2026-12-22** — operating settings move from local-only to HA and the console (FR-C1), because HA is the main interface and the panel loses its settings pages. HA access stays admin-only |
 
 ---

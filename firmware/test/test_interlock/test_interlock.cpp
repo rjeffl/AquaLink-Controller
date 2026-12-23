@@ -531,8 +531,7 @@ void test_any_close_cancels_the_request() {
       case kShutdown:
         r.ilk.panelShutdown(r.now());
         r.run(2);
-        r.ilk.valveCommand(ValveCmd::Closed, r.now());  // clears nothing: still held
-        TEST_ASSERT_TRUE(r.ilk.shutdownHeld());
+        r.ilk.valveCommand(ValveCmd::Closed, r.now());
         break;
       case kBranchBlip:
         r.plant.fuse_ok = false;
@@ -648,12 +647,7 @@ void test_panel_shutdown_and_enable_manual() {
   TEST_ASSERT_FALSE(r.uv());
   TEST_ASSERT_FALSE(r.valve());
   TEST_ASSERT_TRUE(r.uvv().off_reason == UvOffReason::PanelShutdown);
-  // What the panel turned off, a command can't turn on (FR-A10).
-  CmdResult c = r.ilk.uvCommand(UvCmd::On, r.now());
-  TEST_ASSERT_TRUE(c.result == Result::Rejected);
-  TEST_ASSERT_EQUAL_STRING("panel_hold", c.reason);
-  c = r.ilk.valveCommand(ValveCmd::OpenRequest, r.now());
-  TEST_ASSERT_TRUE(c.result == Result::Rejected);
+  TEST_ASSERT_TRUE(r.vv().closed_reason == ClosedReason::Command);
   r.run(2000);
   TEST_ASSERT_FALSE(r.uv());
   // Enable: UV on and a one-shot open request.

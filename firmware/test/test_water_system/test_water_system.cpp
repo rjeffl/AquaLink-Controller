@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //
-// FW-27: the water-system control, the panel hold and the interlock test (FR-A10, FR-UV9;
+// FW-27: the water-system control, the panel lock and the interlock test (FR-A10, FR-UV9;
 // contract §3.13, §4.2b, §4.6a). SAFETY-CRITICAL.
 //
 // The whole model as on the device: io at 25 Hz with the debouncer and HoldGuard, logic at 2 Hz,
@@ -549,136 +549,277 @@ void test_reset_in_every_phase() {
   }
 }
 
-// --- FR-A10: off is saved, and the panel's hold -----------------------------------------------
+// --- FR-A10: off is saved, and the panel lock --------------------------------------------------
 
-void test_off_and_hold_survive_everything() {
+std::vector<uint8_t> modes_record(uint8_t version, UvMode uv, ValveMode valve, int byte7) {
+  std::vector<uint8_t> b = {'A', 'Q', 'M', 'D', version, static_cast<uint8_t>(uv),
+                            static_cast<uint8_t>(valve)};
+  if (byte7 >= 0) b.push_back(static_cast<uint8_t>(byte7));
+  const uint32_t crc = storage::crc32(b.data(), b.size());
+  for (int k = 0; k < 4; ++k) b.push_back(static_cast<uint8_t>(crc >> (8 * k)));
+  return b;
+}
+
+// Every off, from HA or the panel, locked or not, stays off through everything but an `on`.
+void test_off_and_lock_survive_everything() {
   for (ControlMode m : kModes) {
     for (int how = 0; how < 3; ++how) {  // HA's off, the panel's planned off, its immediate off
-      for (Kind k : kResets) {
-        Device d(m);
-        d.open();
-        if (how == 0) d.off();
-        if (how == 1) d.off(Source::Panel);
-        if (how == 2) d.ctl().panelShutdown(d.now());
-        // A power cut in the same instant: the hold is saved with the press, not a tick later.
-        const Hold want = how == 0 ? Hold::None : Hold::System;
-        if (how != 0) {
-          Device& same = d;
-          same.boot(Kind::Cold);
-          TEST_ASSERT_TRUE(same.sys().hold == want);
-          same.expect_off();
-        }
-        d.run_s(5);
-        for (int i = 0; i < 2; ++i) {
-          d.boot(k);
-          TEST_ASSERT_TRUE(d.sys().hold == want);
-          TEST_ASSERT_FALSE(d.sys().on);
+      for (bool lock : {false, true}) {
+        for (Kind k : kResets) {
+          Device d(m);
+          d.open();
+          if (how == 0) d.off();
+          if (how == 1) d.off(Source::Panel);
+          if (how == 2) d.ctl().panelShutdown(d.now());
+          if (lock) {
+            expect(Result::Accepted, "", d.ctl().panelLock(true));
+            // A reset in the same instant: saved with the press, not a tick later.
+            d.boot(k);
+            TEST_ASSERT_TRUE(d.sys().locked);
+          }
+          d.run_s(5);
+          for (int i = 0; i < 2; ++i) {
+            d.boot(k);
+            TEST_ASSERT_EQUAL(lock, d.sys().locked);
+            TEST_ASSERT_FALSE(d.sys().on);
+            d.run_s(200);
+            d.expect_off();
+          }
+          d.mains_lost = true;  // and a mains loss and return
+          d.run_s(5);
+          d.mains_lost = false;
           d.run_s(200);
           d.expect_off();
+          d.ctl().setControlMode(m == ControlMode::Manual ? ControlMode::Auto : ControlMode::Manual);
+          d.run_s(200);
+          d.expect_off();
+          TEST_ASSERT_EQUAL(lock, d.sys().locked);
+          if (lock) {
+            expect(Result::Rejected, "panel_locked", d.ctl().systemCommand(SystemCmd::On, d.now()));
+            expect(Result::Accepted, "", d.ctl().panelLock(false));
+            d.run_s(200);
+            d.expect_off();  // unlocking turns nothing on
+          }
+          // Whoever turned it off, HA may turn it on.
+          TEST_ASSERT_TRUE(d.ctl().systemCommand(SystemCmd::On, d.now()).result != Result::Rejected);
+          d.until_phase(Phase::On);
         }
-        d.mains_lost = true;  // and a mains loss and return
-        d.run_s(5);
-        d.mains_lost = false;
-        d.run_s(200);
-        d.expect_off();
-        TEST_ASSERT_TRUE(d.sys().hold == want);
-        d.ctl().setControlMode(m == ControlMode::Manual ? ControlMode::Auto : ControlMode::Manual);
-        d.run_s(200);
-        d.expect_off();
-        // The panel's button turns it all on again.
-        if (how != 0) d.ctl().panelEnable(d.now());
-        if (how == 0) d.ctl().systemCommand(SystemCmd::On, d.now());
-        d.until_phase(Phase::On);
-        TEST_ASSERT_TRUE(d.sys().hold == Hold::None);
       }
     }
   }
 }
 
-void test_remote_is_refused_under_a_hold() {
+void test_remote_on_and_open_are_refused_while_locked() {
   for (ControlMode m : kModes) {
-    const ValveCmd open = m == ControlMode::Manual ? ValveCmd::OpenRequest : ValveCmd::Auto;
     Device d(m);
     d.open();
     d.off(Source::Panel);
     d.run_s(5);
     TEST_ASSERT_EQUAL_STRING("panel_shutdown", wire(d.snap().uv.off_reason));
-    TEST_ASSERT_EQUAL_STRING("panel_shutdown", wire(d.snap().valve.closed_reason));
-    auto refused = [&](bool uv_too) {
-      expect(Result::Rejected, "panel_hold", d.ctl().systemCommand(SystemCmd::On, d.now()));
-      expect(Result::Rejected, "panel_hold", d.ctl().valveCommand(open, d.now()));
-      expect(Result::Rejected, "panel_hold", d.ctl().valveCommand(ValveCmd::OpenRequest, d.now()));
-      if (uv_too) expect(Result::Rejected, "panel_hold", d.ctl().uvCommand(UvCmd::On, d.now()));
+    TEST_ASSERT_EQUAL_STRING("command", wire(d.snap().valve.closed_reason));
+    d.ctl().panelLock(true);
+    auto refused = [&] {
+      expect(Result::Rejected, "panel_locked", d.ctl().systemCommand(SystemCmd::On, d.now()));
+      for (UvCmd c : {UvCmd::On, UvCmd::Auto})
+        expect(Result::Rejected, "panel_locked", d.ctl().uvCommand(c, d.now()));
+      for (ValveCmd c : {ValveCmd::OpenRequest, ValveCmd::Auto})
+        expect(Result::Rejected, "panel_locked", d.ctl().valveCommand(c, d.now()));
     };
-    refused(true);
-    // An off from HA doesn't loosen it.
-    d.off();
-    d.ctl().uvCommand(UvCmd::Off, d.now());
-    d.ctl().valveCommand(ValveCmd::Closed, d.now());
-    refused(true);
+    refused();
     d.run_s(200);
     d.expect_off();
-    // At the panel, UV on leaves the valve held.
-    d.ctl().uvCommand(UvCmd::On, d.now(), Source::Panel);
-    TEST_ASSERT_TRUE(d.sys().hold == Hold::Valve);
-    d.run_s(200);
-    TEST_ASSERT_TRUE(d.ac && !d.k1);
-    TEST_ASSERT_TRUE(d.phase() == Phase::ValveClosed);
-    refused(false);
-    d.run_s(100);
-    TEST_ASSERT_FALSE(d.k1);
-    // HA may turn that UV off and on: the valve is what the panel holds.
-    d.off();
-    d.run_s(100);
-    TEST_ASSERT_TRUE(d.sys().hold == Hold::Valve);
-    d.ctl().uvCommand(UvCmd::On, d.now());
-    d.run_s(200);
-    TEST_ASSERT_TRUE(d.ac && !d.k1);
-    // Through a power cut.
-    d.boot(Kind::Cold);
-    TEST_ASSERT_TRUE(d.sys().hold == Hold::Valve);
-    d.run_s(1);
-    d.ctl().uvCommand(UvCmd::On, d.now());
-    d.run_s(200);
-    TEST_ASSERT_TRUE(d.ac && !d.k1);
-    d.ctl().valveCommand(open, d.now(), Source::Panel);
+    // The panel itself works as normal, in one step.
+    TEST_ASSERT_TRUE(d.ctl().systemCommand(SystemCmd::On, d.now(), Source::Panel).result !=
+                     Result::Rejected);
     d.until_phase(Phase::On);
-    TEST_ASSERT_TRUE(d.sys().hold == Hold::None);
-    // The panel's valve close alone.
+    TEST_ASSERT_TRUE(d.sys().locked);
+    refused();  // on already, and still refused
     d.run_s(100);
-    d.ctl().valveCommand(ValveCmd::Closed, d.now(), Source::Panel);
+    TEST_ASSERT_TRUE(d.ac && d.k1);
+    // Off and close from HA always work.
+    TEST_ASSERT_TRUE(d.ctl().valveCommand(ValveCmd::Closed, d.now()).result != Result::Rejected);
     d.run_s(40);
     TEST_ASSERT_TRUE(d.ac && !d.k1);
-    refused(false);
+    refused();
+    TEST_ASSERT_TRUE(d.ctl().valveCommand(ValveCmd::OpenRequest, d.now(), Source::Panel).result !=
+                     Result::Rejected);
+    d.until_phase(Phase::On);
+    d.run_s(100);
+    TEST_ASSERT_TRUE(d.off().result != Result::Rejected);
+    d.run_s(20);
+    d.expect_off();
+    TEST_ASSERT_EQUAL_STRING("command", wire(d.snap().uv.off_reason));
+    TEST_ASSERT_TRUE(d.sys().locked);
+    d.ctl().uvCommand(UvCmd::On, d.now(), Source::Panel);
+    d.run_s(200);
+    TEST_ASSERT_TRUE(d.ac);
+    TEST_ASSERT_TRUE(d.ctl().uvCommand(UvCmd::Off, d.now()).result != Result::Rejected);
+    d.run_s(20);
+    d.expect_off();
+    expect(Result::Accepted, "", d.ctl().panelLock(false));
+    expect(Result::Ignored, "", d.ctl().panelLock(false));
   }
 }
 
-// A panel off is a hold even with everything off already.
-void test_panel_off_when_already_off_sets_the_hold() {
-  for (int how = 0; how < 3; ++how) {
+// A panel off or close, then a reset before the next tick: flash has it, the reset's record doesn't.
+void test_panel_off_just_before_a_reset_holds() {
+  for (ControlMode m : kModes) {
+    for (ValveReset v : {ValveReset::Close, ValveReset::Reopen, ValveReset::Hold}) {
+      for (Kind k : kResets) {
+        for (int how = 0; how < 4; ++how) {
+          Device d(m);
+          d.valve_set = v;
+          d.boot(Kind::Cold);
+          d.open();
+          if (how == 0) d.ctl().systemCommand(SystemCmd::Off, d.now(), Source::Panel);
+          if (how == 1) d.ctl().uvCommand(UvCmd::Off, d.now(), Source::Panel);
+          if (how == 2) d.ctl().panelShutdown(d.now());
+          if (how == 3) d.ctl().valveCommand(ValveCmd::Closed, d.now(), Source::Panel);
+          d.boot(k);
+          TEST_ASSERT_FALSE(d.sys().on && how != 3 && m == ControlMode::Auto);
+          d.run_s(300);
+          TEST_ASSERT_FALSE(d.k1);
+          if (how != 3) d.expect_off();
+        }
+      }
+    }
+  }
+}
+
+// Two devices, the same but for the lock, do the same things at the same moments: on, off with
+// its test, power-up, a mains loss and a warm reset.
+void test_lock_moves_nothing_in_any_phase() {
+  for (ControlMode m : kModes) {
+    for (uint32_t at = 0; at < 420; at += 7) {
+      Device a(m), b(m);
+      bool   seen_test = false;
+      for (uint32_t t = 0; t < 900; ++t) {
+        for (Device* d : {&a, &b}) {
+          if (t == 5) d->ctl().systemCommand(SystemCmd::On, d->now(), Source::Panel);
+          if (t == 250) d->plant.contact_stuck = true;  // stretches the test
+          if (t == 252) d->off(Source::Panel);
+          if (t == 258) d->plant.contact_stuck = false;
+          if (t == 300) d->ctl().systemCommand(SystemCmd::On, d->now(), Source::Panel);
+          if (t == 500) d->boot(Kind::Planned);
+          if (t == 600) d->mains_lost = true;
+          if (t == 620) d->mains_lost = false;
+          if (t == 700) d->boot(Kind::Cold);
+        }
+        if (t == at) b.ctl().panelLock(true);
+        if (t == at + 150) b.ctl().panelLock(false);
+        if (t == at + 300) b.ctl().panelLock(true);
+        a.run_s(1);
+        b.run_s(1);
+        seen_test = seen_test || a.phase() == Phase::Testing;
+        TEST_ASSERT_EQUAL(a.ac, b.ac);
+        TEST_ASSERT_EQUAL(a.k1, b.k1);
+        TEST_ASSERT_TRUE(a.phase() == b.phase());
+      }
+      TEST_ASSERT_TRUE(seen_test);
+      TEST_ASSERT_TRUE(a.result() == b.result());
+      TEST_ASSERT_TRUE(b.sys().locked);
+    }
+  }
+}
+
+// Jeff's decision 2: the lock stops commands, not the automatic control.
+void test_auto_returns_by_itself_while_locked() {
+  Device d(ControlMode::Auto);
+  d.open();
+  d.ctl().panelLock(true);
+  d.boot(Kind::Cold);
+  TEST_ASSERT_TRUE(d.sys().locked);
+  d.until_phase(Phase::On);
+  d.mains_lost = true;
+  d.run_s(5);
+  d.expect_off();
+  d.mains_lost = false;
+  d.until_phase(Phase::On);
+  TEST_ASSERT_TRUE(d.sys().locked);
+}
+
+void test_latch_clears_only_at_the_panel_locked_or_not() {
+  for (bool lock : {false, true}) {
     Device d(ControlMode::Auto);
-    d.run_s(1);
-    d.off();
-    d.run_s(1);
-    if (how == 0) d.off(Source::Panel);
-    if (how == 1) d.ctl().uvCommand(UvCmd::Off, d.now(), Source::Panel);
-    if (how == 2) d.ctl().panelShutdown(d.now());
-    TEST_ASSERT_TRUE(d.sys().hold == Hold::System);
-    d.boot(Kind::Cold);
-    expect(Result::Rejected, "panel_hold", d.ctl().systemCommand(SystemCmd::On, d.now()));
+    d.open();
+    d.plant.lamp_ok = false;
+    d.run_s(5);
+    TEST_ASSERT_TRUE(d.latched(AlertId::UvFault));
+    d.plant.lamp_ok = true;
+    d.ctl().panelLock(lock);
+    d.ctl().panelLock(!lock);
+    d.ctl().panelLock(lock);
+    d.ctl().systemCommand(SystemCmd::On, d.now());
+    d.ctl().ack(AlertId::UvFault, alerts::AckSource::Remote, d.now());
+    d.run_s(100);
+    TEST_ASSERT_TRUE(d.latched(AlertId::UvFault));
+    TEST_ASSERT_FALSE(d.k1);
+    d.ctl().panelClear(d.now());
+    TEST_ASSERT_FALSE(d.latched(AlertId::UvFault));
+    TEST_ASSERT_EQUAL(lock, d.sys().locked);
   }
 }
 
-// The modes record from before the hold still loads.
+// Decision 3. None of these can turn UV on or open the valve.
+void test_settings_and_spares_work_while_locked() {
+  Device d(ControlMode::Manual);
+  d.run_s(1);
+  d.ctl().panelLock(true);
+  config::SettingChange c;
+  c.setting = config::Setting::ControlMode;
+  c.value   = static_cast<uint8_t>(ControlMode::Auto);
+  expect(Result::Accepted, "", d.ctl().settingCommand(c, d.now()));
+  c.setting = config::Setting::Spare;
+  c.spare   = config::Spare::Relay3;
+  c.value   = 1;
+  expect(Result::Accepted, "", d.ctl().settingCommand(c, d.now()));
+  expect(Result::Accepted, "", d.ctl().spareCommand(config::Spare::Relay3, true));
+  d.run_s(200);
+  d.expect_off();
+}
+
+// Version 2 had the panel hold. What it kept off becomes off, and unlocked.
+void test_modes_record_version_2() {
+  for (int hold = 0; hold <= 2; ++hold) {
+    Device d(ControlMode::Auto);
+    d.nvs.data[Controller::kModesKey] = modes_record(2, UvMode::Auto, ValveMode::Auto, hold);
+    d.boot(Kind::Cold);
+    TEST_ASSERT_FALSE(d.sys().locked);
+    TEST_ASSERT_EQUAL(hold != 2, d.sys().on);
+    d.run_s(300);
+    TEST_ASSERT_EQUAL(hold != 2, d.ac);
+    TEST_ASSERT_EQUAL(hold == 0, d.k1);
+    TEST_ASSERT_TRUE(d.ctl().systemCommand(SystemCmd::On, d.now()).result != Result::Rejected);
+    d.until_phase(Phase::On);
+  }
+}
+
+// Off and unlocked, unless the warm-reset record still knows better.
+void test_unreadable_modes_record() {
+  for (bool lock : {false, true}) {
+    Device d(ControlMode::Auto);
+    d.open();
+    d.ctl().panelLock(lock);
+    d.run_s(1);
+    const auto bad = modes_record(3, UvMode::Auto, ValveMode::Auto, 4);  // no such flag
+    d.nvs.data[Controller::kModesKey] = bad;
+    d.boot(Kind::Planned);
+    TEST_ASSERT_EQUAL(lock, d.sys().locked);
+    d.nvs.data[Controller::kModesKey] = bad;
+    d.boot(Kind::Cold);
+    TEST_ASSERT_FALSE(d.sys().locked);
+    TEST_ASSERT_FALSE(d.sys().on);
+    d.run_s(200);
+    d.expect_off();
+  }
+}
+
+// Version 1 had neither the hold nor the lock.
 void test_modes_record_version_1() {
   Device d(ControlMode::Auto);
-  std::vector<uint8_t> b = {'A', 'Q', 'M', 'D', 1, static_cast<uint8_t>(UvMode::Auto),
-                            static_cast<uint8_t>(ValveMode::Auto)};
-  const uint32_t crc = storage::crc32(b.data(), b.size());
-  for (int k = 0; k < 4; ++k) b.push_back(static_cast<uint8_t>(crc >> (8 * k)));
-  d.nvs.data[Controller::kModesKey] = b;
+  d.nvs.data[Controller::kModesKey] = modes_record(1, UvMode::Auto, ValveMode::Auto, -1);
   d.boot(Kind::Cold);
-  TEST_ASSERT_TRUE(d.sys().hold == Hold::None);
+  TEST_ASSERT_FALSE(d.sys().locked);
   TEST_ASSERT_TRUE(d.sys().on);
   d.until_phase(Phase::On);
 }
@@ -802,11 +943,12 @@ void test_settings() {
   TEST_ASSERT_TRUE(d.ac && d.k1);  // nothing moved
 }
 
-// FR-C9: the bench's test result goes with the rest; the hold stays.
+// FR-C9: the bench's test result goes with the rest; the lock stays.
 void test_data_reset_forgets_the_test() {
   Device d(ControlMode::Manual);
   d.open();
   d.off(Source::Panel);
+  d.ctl().panelLock(true);
   d.run_s(3);
   TEST_ASSERT_TRUE(d.result() == TestResult::Passed);
   d.ctl().benchDataReset(d.now());
@@ -814,13 +956,14 @@ void test_data_reset_forgets_the_test() {
   TEST_ASSERT_TRUE(d.result() == TestResult::None);
   d.boot(Kind::Cold);
   TEST_ASSERT_TRUE(d.result() == TestResult::None);
-  TEST_ASSERT_TRUE(d.sys().hold == Hold::System);
+  TEST_ASSERT_TRUE(d.sys().locked);
 }
 
 // --- anything at all --------------------------------------------------------------------------
 
 // Random commands, faults, resets and stalls. step() holds the 10 s limit; here: a latch goes only
-// by the panel clear, a hold loosens only by a panel action, and neither lets a relay on.
+// by the panel clear, the lock changes only by panelLock(), and while locked no command from HA turns
+// on or opens anything that was off.
 void fuzz(bool guard, uint32_t seed_base) {
   uint32_t tests = 0, fails = 0;
   for (uint32_t seed = 0; seed < 60; ++seed) {
@@ -832,10 +975,12 @@ void fuzz(bool guard, uint32_t seed_base) {
     TestRecord last;
     for (int i = 0; i < 400; ++i) {
       const uint8_t latches = d.ctl().interlock().latchMask();
-      const Hold    hold    = d.sys().hold;
-      bool          panel = false, clear = false;
+      const bool    locked  = d.sys().locked;
+      const PersistedModes before = d.ctl().interlock().persistedModes();
+      const bool    wanted  = d.ctl().interlock().openWanted();
+      bool          panel = false, clear = false, lock = false, booted = false;
       const Source  src = pick(4) == 0 ? Source::Panel : Source::Remote;
-      switch (pick(20)) {
+      switch (pick(21)) {
         case 0: case 1: case 2: case 3:
           d.ctl().systemCommand(static_cast<SystemCmd>(pick(2)), d.now(), src);
           panel = src == Source::Panel;
@@ -858,19 +1003,28 @@ void fuzz(bool guard, uint32_t seed_base) {
         case 16: d.plant.lamp_ok = pick(6) != 0; break;
         case 17: if (guard) d.stalled = pick(3) == 0; break;
         case 18: d.ctl().setControlMode(kModes[pick(2)]); d.mode = d.fw->cfg.controlMode(); break;
-        case 19: if (pick(3) == 0) d.boot(kResets[pick(3)]); break;
+        case 19: if (pick(3) == 0) d.boot(kResets[pick(3)]), booted = true; break;
+        case 20: d.ctl().panelLock(pick(2) == 0); lock = true; break;
       }
       if (!clear) TEST_ASSERT_EQUAL_HEX8(latches, d.ctl().interlock().latchMask() & latches);
-      if (!panel) TEST_ASSERT_TRUE(d.sys().hold >= hold);
-      const Hold h     = d.sys().hold;
+      // A reset right after an unlock may find it locked still, never the reverse.
+      if (!lock && !booted) TEST_ASSERT_EQUAL(locked, d.sys().locked);
+      if (booted && locked) TEST_ASSERT_TRUE(d.sys().locked);
+      if (locked && !panel && !booted) {
+        const PersistedModes after = d.ctl().interlock().persistedModes();
+        if (before.uv == UvMode::Off) TEST_ASSERT_TRUE(after.uv == UvMode::Off);
+        if (before.valve != ValveMode::Auto) TEST_ASSERT_TRUE(after.valve != ValveMode::Auto);
+        if (!wanted && before.valve != ValveMode::Auto) TEST_ASSERT_FALSE(d.ctl().interlock().openWanted());
+      }
+      const bool off = d.ctl().interlock().persistedModes().uv == UvMode::Off;
       const bool ac = d.ac, k1 = d.k1;
       const bool any   = d.snap().any_latch;
       const uint32_t n = pick(6) == 0 ? 2500 : pick(100) + 1;
       bool was_ac = ac, was_k1 = k1;
       for (uint32_t s = 0; s < n; ++s) {
         d.step();
-        if (h == Hold::System) TEST_ASSERT_FALSE(d.ac && !was_ac);
-        if (h != Hold::None || any) TEST_ASSERT_FALSE(d.k1 && !was_k1);
+        if (off) TEST_ASSERT_FALSE(d.ac && !was_ac);
+        if (off || any) TEST_ASSERT_FALSE(d.k1 && !was_k1);
         TEST_ASSERT_FALSE(d.k1 && !was_k1 && !d.ac);  // never opened without UV
         was_ac = d.ac;
         was_k1 = d.k1;
@@ -905,9 +1059,15 @@ int main(int, char**) {
   RUN_TEST(test_stalled_logic);
   RUN_TEST(test_hold_guard_alone);
   RUN_TEST(test_reset_in_every_phase);
-  RUN_TEST(test_off_and_hold_survive_everything);
-  RUN_TEST(test_remote_is_refused_under_a_hold);
-  RUN_TEST(test_panel_off_when_already_off_sets_the_hold);
+  RUN_TEST(test_off_and_lock_survive_everything);
+  RUN_TEST(test_remote_on_and_open_are_refused_while_locked);
+  RUN_TEST(test_panel_off_just_before_a_reset_holds);
+  RUN_TEST(test_lock_moves_nothing_in_any_phase);
+  RUN_TEST(test_auto_returns_by_itself_while_locked);
+  RUN_TEST(test_latch_clears_only_at_the_panel_locked_or_not);
+  RUN_TEST(test_settings_and_spares_work_while_locked);
+  RUN_TEST(test_modes_record_version_2);
+  RUN_TEST(test_unreadable_modes_record);
   RUN_TEST(test_modes_record_version_1);
   RUN_TEST(test_system_answers);
   RUN_TEST(test_planned_flag);

@@ -721,7 +721,7 @@ void test_system_and_setting_commands() {
                         {"control_mode", "MANUAL"}, {"uv_reset", "reopen"}, {"valve_reset", "off"},
                         {"feature.valve", "on"}, {"feature.", "on"}, {"feature.pump", "enable"},
                         {"spare.relay1", "enable"}, {"spare.relay2", "on"}, {"alert.nope", "notify"},
-                        {"panel_hold", "off"}, {"latch", "clear"}, {"device_id", "x"},
+                        {"locked", "off"}, {"panel_lock", "off"}, {"latch", "clear"}, {"device_id", "x"},
                         {"valve_dwell_s", "10"}, {"", ""}}) {
     TEST_ASSERT_EQUAL_STRING_MESSAGE("unknown_value", set(n, val).code, n);
   }
@@ -756,13 +756,13 @@ void test_system_payload() {
   s.system.phase_s = -1;
   build_system(s, b, sizeof b, false);
   TEST_ASSERT_NOT_NULL(std::strstr(
-      b, "\"on\":false,\"phase\":\"off\",\"phase_s\":null,\"panel_hold\":null,\"planned\":false,"
+      b, "\"on\":false,\"phase\":\"off\",\"phase_s\":null,\"locked\":false,\"planned\":false,"
          "\"interlock_test\":null}"));
-  s.system = {true, interlock::Phase::Testing, 7, interlock::Hold::Valve, true,
+  s.system = {true, interlock::Phase::Testing, 7, true, true,
               {interlock::TestResult::Passed, 1765000000, 1449}, false};
   build_system(s, b, sizeof b, false);
   TEST_ASSERT_NOT_NULL(std::strstr(
-      b, "\"on\":true,\"phase\":\"testing\",\"phase_s\":7,\"panel_hold\":\"valve\",\"planned\":true,"
+      b, "\"on\":true,\"phase\":\"testing\",\"phase_s\":7,\"locked\":true,\"planned\":true,"
          "\"interlock_test\":{\"result\":\"passed\",\"ts\":\"2025-12-06T05:46:40Z\",\"drop_s\":1.4}}"));
   // A countdown alone doesn't publish; the phase does.
   build_system(s, b, sizeof b, true);

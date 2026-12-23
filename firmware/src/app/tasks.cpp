@@ -847,6 +847,7 @@ void ui_task(void*) {
     view.armed       = panel.armed();
     view.remind      = panel.remind();
     view.note        = panel.note();
+    view.lock_hint   = panel.lockHint();
     view.sim         = AQUALINK_SIM != 0;
     ui::render(view, &screen);
     ui::paint(screen, &shown, &first, &panel_canvas());
@@ -870,10 +871,9 @@ void print_status() {
   snprintf(m, sizeof m, "health=%s %s", alerts::wire(s.rollup), s.rollup_reason);
   reply(m);
   const interlock::TestRecord& it = s.system.test;
-  snprintf(m, sizeof m, "system on=%d phase=%s phase_s=%ld panel_hold=%s planned=%d test=%s drop_ms=%u latch=%d",
+  snprintf(m, sizeof m, "system on=%d phase=%s phase_s=%ld locked=%d planned=%d test=%s drop_ms=%u latch=%d",
            s.system.on, interlock::wire(s.system.phase), static_cast<long>(s.system.phase_s),
-           s.system.hold == interlock::Hold::None ? "none" : interlock::wire(s.system.hold),
-           s.system.planned,
+           s.system.locked, s.system.planned,
            it.result == interlock::TestResult::None ? "none" : interlock::wire(it.result),
            static_cast<unsigned>(it.drop_ms),
            s.system.interlock_latched);

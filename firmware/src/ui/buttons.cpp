@@ -18,7 +18,7 @@ bool is_auto(const controller::Snapshot& s) {
 
 // The valve is open or due to open by itself. A close that's still waiting counts as shut.
 bool valve_wanted(const controller::Snapshot& s) {
-  return !s.valve.pending_close && s.system.hold == interlock::Hold::None &&
+  return !s.valve.pending_close &&
          (s.valve.relay || s.valve.mode != ValveMode::Closed);
 }
 
@@ -41,6 +41,8 @@ const char* name(Action a) {
     case Action::ValveOpen:  return "valve open";
     case Action::ValveClose: return "valve close";
     case Action::OffNow:     return "off now";
+    case Action::Lock:       return "lock";
+    case Action::Unlock:     return "unlock";
     case Action::None:       return "";
   }
   return "";
@@ -61,6 +63,7 @@ Items control_items(const controller::Snapshot& s) {
     add(Item::Uv);
     add(Item::Valve);
   }
+  add(Item::Lock);
   return out;
 }
 
@@ -70,6 +73,7 @@ Action item_action(Item i, const controller::Snapshot& s) {
     case Item::System: return s.system.on ? Action::SystemOff : Action::SystemOn;
     case Item::Uv:     return s.system.on ? Action::UvOff : Action::UvOn;
     case Item::Valve:  return valve_wanted(s) ? Action::ValveClose : Action::ValveOpen;
+    case Item::Lock:   return s.system.locked ? Action::Unlock : Action::Lock;
   }
   return Action::None;
 }
@@ -78,6 +82,7 @@ void Panel::expire(uint32_t now_ms) {
   if (armed_ != Action::None && now_ms - armed_at_ >= kConfirmWindowMs) armed_ = Action::None;
   if (note_ != nullptr && now_ms - note_at_ >= kNoteMs) note_ = nullptr;
   if (remind_ && now_ms - remind_since_ >= kRemindMs) remind_ = false;
+  if (lock_hint_ && now_ms - lock_hint_since_ >= kRemindMs) lock_hint_ = false;
 }
 
 Action Panel::press(Button b, uint32_t now_ms, const controller::Snapshot* s) {
@@ -91,6 +96,21 @@ Action Panel::press(Button b, uint32_t now_ms, const controller::Snapshot* s) {
     armed_         = Action::None;
     if (b != Button::C) return Action::None;
     page_ = Page::Overview;  // it shows the wait
+    switch (a) {
+      case Action::SystemOff:
+      case Action::UvOff:
+      case Action::ValveClose:
+      case Action::OffNow:
+        lock_hint_       = true;
+        lock_hint_since_ = now_ms;
+        break;
+      case Action::SystemOn:
+      case Action::UvOn:
+      case Action::ValveOpen:
+        lock_hint_ = false;
+        break;
+      default: break;
+    }
     return a;
   }
 
@@ -162,6 +182,10 @@ Beep Panel::poll(uint32_t now_ms, const controller::Snapshot* s) {
     remind_since_ = now_ms;
   }
 
+  // FR-A10. The countdown can outlast the hint's own time.
+  if (s->system.locked) lock_hint_ = false;
+  if (lock_hint_ && off_countdown(*s)) lock_hint_since_ = now_ms;
+
   Beep beep = Beep::None;
   if (!fault) alarming_ = false;
   if (new_alert) {
@@ -203,6 +227,8 @@ interlock::CmdResult perform(Action a, uint32_t shown_seq, controller::Controlle
     case Action::OffNow:
       ctl->panelShutdown(now);
       return {Result::Accepted, ""};
+    case Action::Lock:   return ctl->panelLock(true);
+    case Action::Unlock: return ctl->panelLock(false);
     case Action::None: break;
   }
   return {Result::Ignored, ""};
@@ -213,7 +239,6 @@ const char* refusal_text(const char* reason) {
     const char* reason;
     const char* text;
   } kText[] = {
-      {"panel_hold", "Turn UV on first"},
       {"interlock: uv_not_ready", "UV isn't ready"},
       {"interlock: uv_fault", "Clear the fault first"},
       {"interlock: valve_fault", "Clear the fault first"},
