@@ -1307,7 +1307,8 @@ are part of the full build and finish before BN-09.
 - **Part 1 done 2026-12-22,** live in HA (`mc-home-assistant` branch `mc-aqualink-ha-10`). HA exposes new
   switches to voice by default, so take any newly enabled spare relay away too.
 - **Part 2 live 2026-12-22,** FW-27's `system` switch taken off voice (`mc-home-assistant` branch
-  `mc-aqualink-ha-10-part2`). Open: the bench run in [`bench/HA-10.md`](./bench/HA-10.md).
+  `mc-aqualink-ha-10-part2`). The bench run is in [`bench/HA-10.md`](./bench/HA-10.md).
+  Open: seeing on the dashboard that every setting asks first.
 - **Work, part 1, any time:**
   - Take the valve, UV and spare relay switches away from HA's voice assistant.
   - Status tab: pressures and their validity, rail, low-pressure state, features, spares, memory.
@@ -1343,8 +1344,7 @@ are part of the full build and finish before BN-09.
   package and dashboard with it.
 - **Done when:** the tests in section 7 of the recommendation pass on the host and the bench.
 - **Built 2026-12-23. Bench steps 1 to 11 passed the same day** ([`docs/bench/FW-30.md`](./bench/FW-30.md)), and the HA
-  change is live. Still to do: step 12 (the 09:00 reminder), the review before merge, and Jeff's request for a brighter
-  padlock.
+  change is live. Still to do: step 12 (the 09:00 reminder) and the review before merge.
   - **An off just before a warm reset:** the hold used to cover the case where the reset's record was older than the
     off. Now the saved modes win when they say off or closed.
   - **UV waits for the first inputs after boot.** An `on` that came before them started the warm-up count with the

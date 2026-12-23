@@ -8,23 +8,23 @@ One file per bench task: `<task-id>.md`, such as `BN-03.md`. Tasks are defined i
 Update this section whenever the bench wiring or the image on it changes, so the next
 session starts from what's actually on the bench.
 
-**As of 2026-12-23, after FW-30 bench steps 1 to 11:**
+**As of 2026-12-23, after FW-30 bench steps 1 to 11 and the yellow padlock:**
 
-- **Image (2026-12-23):** `env:stamplc` from `fw-30-panel-lock` (`6b5b3d2`), running from
-  `ota_1`. `ota_0` has `27b9cd2` (FW-28), from before the panel lock. `pressure` is at `observe`; every other feature is `off`. `buzzer` is on, and
+- **Image (2026-12-23):** `env:stamplc` from `fw-30-panel-lock` (`7243ed9`), running from
+  `ota_0`. `ota_1` has `6b5b3d2`, the same without the yellow padlock. `pressure` is at `observe`; every other feature is `off`. `buzzer` is on, and
   stays on for the install (Jeff, 2026-12-22).
   Reset options: hold UV, and **close** the valve (changed at the panel, 2026-12-20; the default is
   reopen). Spare `relay4` is enabled. P1 and P2 hold the spare MIPAN's calibration, against an
   unverified gauge. USB is unplugged; WiFi at 192.168.2.50 (DHCP; it was .162), TCP console on port 2323 (password set
   in NVS, same as `secrets.h`). It's on the live HA broker as the real device, with
   the FW-30 package and dashboard live.
-- **Mode:** `manual`, **water system off and K4 off (not ready)**, valve closed, no latches. **The panel is
-  locked** for FW-30 step 12, so HA can't turn on the system, UV or the valve. Unlock at the panel after 09:00 on
+- **Mode:** `manual`, **water system off and K4 off (not ready)**, valve closed, no latches. `valve_close_unconfirmed` is
+  still listed (acknowledged), until the valve next has 60 s of power. **The panel is locked** for FW-30 step 12, so HA can't turn on the system, UV or the valve. Unlock at the panel after 09:00 on
   2026-12-24: Control, Panel lock.
   Turn UV on before K4: ready with UV off latches `uv_sense_fault`. With UV on and ready, turning K4 off
   latches `uv_fault`; turn UV off before clearing it, or it latches again. To shut down, turn the water system off,
   then K4 off within `uv_sense_settle_s` (5 s).
-  Last checked 2026-12-23 21:32 UTC. DI 3 (mains) read on 2026-12-22.
+  Last checked 2026-12-23 21:44 UTC. DI 3 (mains) read on 2026-12-22.
 - **Power:**
   - Controller: the StamPLC AC module, through its 120 V breaker. 12.22 V on the DC terminal
     (2026-12-11). The box powers down only as a whole, because the AC module can't be unplugged.
