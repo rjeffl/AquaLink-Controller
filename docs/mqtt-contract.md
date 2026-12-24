@@ -1,11 +1,19 @@
 # AquaLink — MQTT and module interface contract
 
 **Task:** IF-01
-**Implements:** [PRD v0.34](./AquaLink-PRD.md) §8.1, §8.2, FR-M1 to FR-M4, FR-D6, FR-D7
+**Implements:** [PRD v0.35](./AquaLink-PRD.md) §8.1, §8.2, FR-M1 to FR-M4, FR-D6, FR-D7
 **Consumers:** FW-04 (alert registry), FW-03 (interlock, through the alert interface),
 FW-07 and later comms tasks, HA-01 and later HA tasks
-**Status:** Accepted, revision 18 (2026-12-24). Later changes are numbered revisions with a
+**Status:** Accepted, revision 19 (2026-12-24). Later changes are numbered revisions with a
 note here.
+
+> **Revision 19.** From PRD v0.35 (FW-13, FW-14, FW-24). In firmware, not on hardware yet. No topic or field changes.
+> - **`reset_baseline`** (§4.4) works for `pump_start`, `pump_current` and `dp_offset`. `away_decay` is still
+>   `rejected` until FW-16, and `filter_replaced` until FW-17.
+> - **`state/pump`** (§3.4): when each count and rolling figure is `null`, and "today" is US Eastern.
+> - **`interval`** (§3.5): `flow_gpm` has no deadband and can be negative, and `seq` can skip.
+> - **Console-only settings** (§1.5, §4.6): the Droplet's topic prefix and the CT gain.
+> - **Temperature alerts** (§5.4): their delays and hysteresis.
 
 > **Revision 18.** From FW-33, the groundwork for FW-13 to FW-17 and FW-24. Not on hardware yet.
 > - **Discovery is one message per group of entities** (§6.1), at `homeassistant/device/<device_id>/<group>/config`,
@@ -270,6 +278,9 @@ Firmware publishes no volume. Gallon totals (`water`, `total_increasing`) are HA
   | `aqualink_mqtt_user` | `aqualink/<device_id>/cmd/#`, `homeassistant/status`, `droplet-<id>/#` | `aqualink/<device_id>/#` except `cmd/#`, `homeassistant/device/<device_id>/config`, `homeassistant/device/<device_id>/+/config` |
   | `homeassistant`, `addons` (HA and its apps) | `#` | `#` |
 
+  The Droplet's prefix is set from the service console: `droplet prefix <prefix> confirm`, in use within 2 s. A new
+  prefix needs its own read line in the ACL first.
+
   With this ACL, a compromised or misbehaving AquaLink can't publish a command, and no
   client other than HA and its apps can command AquaLink. HA's users keep `readwrite #`
   because the Mosquitto app requires it. The ACL lives in `mc-home-assistant`
@@ -309,7 +320,7 @@ Firmware publishes no volume. Gallon totals (`water`, `total_increasing`) are HA
 | `homeassistant/device/<device_id>/<group>/config` | pub | yes | 1A | §6.1: HA device Discovery, one message per group |
 | `homeassistant/device/<device_id>/config` | pub | yes | 1A | §6.1a: only the marker that moves entities off this topic |
 | `homeassistant/status` | sub (external) | — | 1A | HA birth and will |
-| `droplet-49B0/state`, `droplet-49B0/health` | sub (external) | — | 2 | FR-FL1. The prefix is configuration |
+| `droplet-49B0/state`, `droplet-49B0/health` | sub (external) | — | 2 | FR-FL1. The prefix is a console setting (§1.5) |
 
 **Against IF-01's list.** IF-01 named `status`, `state/uv`, `state/valve`, `state/health`,
 `cmd/uv`, `cmd/valve` and `cmd/away` for Phase 1A. This contract adds three to 1A:
@@ -448,12 +459,12 @@ Deadband: `lamp_h` changes alone don't trigger a publish (a `lamp_starts` change
 | `legacy_switch` | boolean or `null` | 1A | Debounced DI 4, kept through commissioning for cross-checks (FR-WP2) |
 | `current_a` | number, 0.01 A, or `null` | 2 | AI4. `null` while `ct_valid` is false |
 | `ct_valid` | boolean or `null` | 2 | FR-WP11. `null` until it's known |
-| `cycles_today` | integer or `null` | 2 | FR-WP6, local midnight |
-| `cycles_per_h` | number or `null` | 2 | Rolling hour |
+| `cycles_today` | integer or `null` | 2 | FR-WP6, from midnight US Eastern, fixed in firmware. `null` while the wall clock is unknown. A clock set back over midnight doesn't clear it again |
+| `cycles_per_h` | number or `null` | 2 | Rolling hour. `null` until 50 minutes of it have been seen |
 | `run_h_total` | number, 0.01 h, or `null` | 2 | Monotonic total |
 | `starts_total` | integer or `null` | 2 | Monotonic total |
-| `mean_cycle_s` | integer or `null` | 2 | |
-| `duty_pct` | number or `null` | 2 | Rolling 24 h |
+| `mean_cycle_s` | integer or `null` | 2 | Complete cycles in the last 24 h. `null` without one |
+| `duty_pct` | number or `null` | 2 | Rolling 24 h, as a share of the time seen. `null` for the first hour |
 | `last_start` | object or `null` | 2 | FR-WP3, the start surge: `surge_peak_a`, `surge_peak_clipped` (boolean), `surge_ms` (start until current falls below `surge_end_ratio` × steady current), `surges` (integer) |
 | `last_cycle` | object or `null` | 2 | FR-WP5, published when the pump stops: `start_ts`, `run_s`, `steady_a`, `steady_dev_a`, `steady_max_a`, `p1_start_psi`, `p1_end_psi`, `rise_psi_s` |
 | `baseline` | object or `null` | 2 | FR-WP3, FR-WP4, learned over the first healthy cycles: `surge_peak_a`, `surge_ms`, `steady_a`, `steady_dev_a` (each `null` while learning), `cycles_learned` (integer) |
@@ -472,6 +483,9 @@ control box:
 Each compares against `baseline`. On the Phase 2 path, a sample every 40 ms behind the
 transducer's lag sets the floor on `surge_ms`; FR-WP3 says what that resolves.
 
+**Until `pump_on_a` and `pump_off_a` are set,** `current_a` and `ct_valid` read, and every count, total and baseline is
+`null`. So is `running` once `pump` is `on`. The rolling figures start again at a boot.
+
 Deadband for `current_a`: 0.2 A.
 
 ### 3.5 `state/pressure` — 1B
@@ -489,7 +503,7 @@ of validity, fault, calibration, `stable` or offset publishes at once, within §
 | `dp_offset_psi` | number or `null` | Current auto-zero offset (FR-P7). `null` until there's one; `dp_psi` is uncorrected until then |
 | `rail_v` | number, 0.001 V, or `null` | AI3 |
 | `stable` | boolean | Pressures stable per FR-P7 |
-| `interval` | object or `null` | FR-FC1 and FR-FC2, for the last completed Droplet interval: `seq` (integer, increments per Droplet `state` message), `end_ts`, `dur_s`, `flow_gpm` (derived, FR-FL3), `dp_mean_psi`, `qualifying` (boolean). HA deduplicates on `seq` |
+| `interval` | object or `null` | FR-FC1 and FR-FC2, for the last completed Droplet interval: `seq` (integer, increments per Droplet `state` message), `end_ts`, `dur_s`, `flow_gpm` (derived, FR-FL3, without the deadband, so idle noise can make it negative), `dp_mean_psi`, `qualifying` (boolean). HA deduplicates on `seq`, which can skip |
 
 Phase 2 fills `interval`. In 1B it's `null`.
 
@@ -788,7 +802,7 @@ Published by HA (FR-HA1, HA-01).
 | `ack_info_alerts` | — | 1A | Acknowledge every listed informational alert. Safety alerts are untouched |
 | `lamp_replaced` | — | 1A | Reset lamp hours and days and set `lamp_replaced_ts` (FR-UV5). HA resets gallons since lamp change from the `event/command` it produces (FR-HA5) |
 | `filter_replaced` | — | 2 | Re-seed the ΔP offset median (FR-P7). Filter dates and gallons are HA's (FR-HA5, FR-HA8): HA's button records the date in its own helper and sends this action. Firmware keeps no filter date |
-| `reset_baseline` | `target`: `pump_start` \| `pump_current` \| `away_decay` \| `dp_offset` | 2 | Restart learning for that baseline |
+| `reset_baseline` | `target`: `pump_start` \| `pump_current` \| `away_decay` \| `dp_offset` | 2 | Restart learning for that baseline. `accepted` even if the flash write fails: that's logged and tried again. `away_decay` is `rejected` with `unknown_value` until FW-16 |
 
 **No action clears a safety latch, and none ever will.** That includes any future action.
 The only clear is the panel (FR-UV6, FR-UI3).
@@ -875,8 +889,9 @@ The PRD sets the defaults; the ranges, and the `surge_end_ratio` default, are th
 contract's. **The ranges are frozen as v1** (revision 3). FW-02 enforces them. A bench or
 site result that needs a different range changes it through a numbered contract revision,
 recorded in the `docs/bench/` or `docs/commissioning/` file that found it. Calibration
-constants (FR-C3, FR-C7), the device ID and network and broker credentials have no MQTT command at all:
-they're set from the service console. The operating settings have their own command (§4.6a).
+constants (FR-C3, FR-C7, and the CT gain of FR-WP1), the device ID, the Droplet's prefix and network and broker credentials have no MQTT command at all:
+they're set from the service console: `cal ...`, `pump gain <v_per_a> confirm` (default 0.473, 0.30 to 0.70),
+and for the probes `cal tank|uv_chamber|pipe_air <r1> <r2> [<offset F>] confirm`. The operating settings have their own command (§4.6a).
 `uv_chamber_high_f` has no default, and FW-24's alert stays off until it's set.
 
 ### 4.6a `cmd/setting` — 1A (FW-27)
@@ -1014,9 +1029,9 @@ with `". Clear at the panel"`.
 | `pump_overload` | info | alarm | 2 → 3 | FR-WP9 | |
 | `generator_fail` | info | alarm | 2 | FR-PW2 | Mains absent past `mains_alert_s` |
 | `mains_loss_shutdown` | info | alarm | 2 | FR-PW4 | Mains absent past `mains_loss_delay_s`: valve closed, UV off |
-| `freeze_risk` | info | alarm | 2 | FR-T3 | Tank or pipe-air probe below `freeze_f`. The reason names the probe |
-| `uv_chamber_hot` | info | warning | 2 | FR-T4 | UV chamber above `uv_chamber_high_f`, once that's set |
-| `temp_probe` | info | warning | 2 | FR-T2 | A probe reads open or shorted. The reason names it |
+| `freeze_risk` | info | alarm | 2 | FR-T3 | Tank or pipe-air probe below `freeze_f`. The reason names the probe. Raised after 30 s, resolved after 60 s, 2 °F of hysteresis |
+| `uv_chamber_hot` | info | warning | 2 | FR-T4 | UV chamber above `uv_chamber_high_f`, once that's set. Same delays and hysteresis |
+| `temp_probe` | info | warning | 2 | FR-T2 | A probe reads open or shorted. The reason names it. Same delays |
 | `unmetered_draw` | info | warning | 2 → 3 | FR-D3 | Escalation conditions |
 | `pressure_decay` | info | warning | 2 → 3 | FR-D4 | |
 | `away_decay` | info | warning | 2 → 3 | FR-D5 | Exceeds the commissioning baseline |
