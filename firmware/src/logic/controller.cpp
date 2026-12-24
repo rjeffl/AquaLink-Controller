@@ -766,6 +766,7 @@ interlock::CmdResult Controller::configCommand(const config::Change* changes, si
 bool Controller::benchDataReset(Now now) {
   const config::ChannelCal none{};
   for (size_t ch = 0; ch < config::kCalChannels; ++ch) cfg_.setCalibration(ch, none);
+  for (size_t i = 0; i < config::kProbeCals; ++i) cfg_.setProbeCal(i, config::ProbeCal{});
   LOG_W(kTag, "bench data reset");
   const bool learned = forgetFeatures(now);
   ilk_.forgetTest();  // written on the next tick

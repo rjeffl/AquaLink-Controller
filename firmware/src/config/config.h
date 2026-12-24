@@ -175,6 +175,20 @@ struct ChannelCal {
 // n ≤ kCalMaxPoints, every value finite, volts and psi strictly rising.
 bool valid_cal(const ChannelCal& cal);
 
+// Temperature calibration (FR-C7), per probe: tank, UV chamber, pipe air. R1 and R2 are the
+// divider's resistors as measured, R2 then refined, in ohms. r1 == 0: uncalibrated, so
+// probeCal() gives the nominal divider.
+inline constexpr size_t kProbeCals  = 3;
+inline constexpr float  kR1Nominal  = 1000.0f;
+inline constexpr float  kR2Nominal  = 10000.0f;
+struct ProbeCal {
+  float r1;
+  float r2;
+  float offset_f;
+};
+// All zero, or r1 500–2000, r2 5000–20000 and offset_f within ±10.
+bool valid_probe_cal(const ProbeCal& cal);
+
 class Config {
  public:
   Config();  // compile-time defaults
@@ -214,6 +228,9 @@ class Config {
   bool        setDeviceId(const char* id);
   const ChannelCal& calibration(size_t ch) const { return cal_[ch < kCalChannels ? ch : 0]; }
   bool              setCalibration(size_t ch, const ChannelCal& cal);
+  ProbeCal probeCal(size_t i) const;          // nominal while uncalibrated
+  bool     probeCalibrated(size_t i) const { return i < kProbeCals && probe_cal_[i].r1 != 0; }
+  bool     setProbeCal(size_t i, const ProbeCal& cal);  // all zero clears it
   const NetSettings& net() const { return net_; }
   bool               setNet(const NetSettings& n);
   const char*        consolePass() const { return console_pass_; }
@@ -242,6 +259,7 @@ class Config {
   AlertNotify notify_[alerts::kAlertCount];
   char        device_id_[kDeviceIdMax + 1];
   ChannelCal  cal_[kCalChannels];
+  ProbeCal    probe_cal_[kProbeCals];
   NetSettings net_;
   char        console_pass_[kConsolePassMax + 1];
   uint32_t    revision_ = 0;

@@ -94,6 +94,22 @@ bool channel(const char* s, uint8_t* out) {
   return false;
 }
 
+bool probe(const char* s, uint8_t* out) {
+  if (is(s, "tank")) { *out = 0; return true; }
+  if (is(s, "uv_chamber")) { *out = 1; return true; }
+  if (is(s, "pipe_air")) { *out = 2; return true; }
+  return false;
+}
+
+// A whole finite number.
+bool number(const char* s, float* out) {
+  char*        end = nullptr;
+  const double v   = std::strtod(s, &end);
+  if (end == s || *end != '\0' || !std::isfinite(v)) return false;
+  *out = static_cast<float>(v);
+  return true;
+}
+
 }  // namespace
 
 Command parse(const char* line) {
@@ -294,6 +310,21 @@ Command parse(const char* line) {
   if (is(a, "cal")) {
     if (is(b, "show") && w.n == 2) {
       c.kind = Kind::CalShow;
+      return c;
+    }
+    if (probe(b, &c.arg)) {
+      if (!confirmed) return unknown();
+      if (is(d, "clear") && w.n == 4) {
+        c.kind = Kind::TempCalClear;
+        return c;
+      }
+      if (w.n != 5 && w.n != 6) return unknown();
+      if (!number(d, &c.probe.r1) || !number(w.w[3], &c.probe.r2) ||
+          (w.n == 6 && !number(w.w[4], &c.probe.offset_f)) || c.probe.r1 == 0 ||
+          !config::valid_probe_cal(c.probe)) {
+        return unknown();
+      }
+      c.kind = Kind::TempCalSet;
       return c;
     }
     if (!channel(b, &c.arg) || !confirmed || w.n < 4) return unknown();
