@@ -48,6 +48,7 @@ def follow(path):
         log_file.write(time.strftime("%H:%M:%S ", time.gmtime()) + " ".join(map(str, a)) + "\n")
 
     on, last, end = True, None, time.time() + 6 * 3600
+    c = None
     while time.time() < end:
         try:
             c = login()
@@ -86,6 +87,9 @@ def follow(path):
                             log("  ", l)
         except (OSError, EOFError) as e:
             log("console lost", repr(e))
+            if c:  # the console takes one session: an open one would lock out the next login
+                c.s.close()
+                c = None
             last = None
             time.sleep(3)
 

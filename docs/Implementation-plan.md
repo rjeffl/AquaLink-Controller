@@ -1334,7 +1334,7 @@ are part of the full build and finish before BN-09.
   settings, calibration, logs and firmware update. It never stores the console password in the repo.
 - **Done when:** each function works over WiFi and over USB with WiFi off.
 
-#### [ ] FW-30 Panel lock
+#### [x] FW-30 Panel lock
 
 - **Depends on:** FW-27, FW-28. **Gates BN-09.** **Safety path: review before merge, as for FW-03**
 - **Covers:** FR-A10, FR-UI4, D37
@@ -1343,14 +1343,14 @@ are part of the full build and finish before BN-09.
 - **Work:** Replace the automatic panel hold with a lock that's set and removed only at the panel. Change the HA
   package and dashboard with it.
 - **Done when:** the tests in section 7 of the recommendation pass on the host and the bench.
-- **Built 2026-12-23. Bench steps 1 to 11 passed the same day** ([`docs/bench/FW-30.md`](./bench/FW-30.md)), and the HA
-  change is live. Still to do: step 12 (the 09:00 reminder), and steps 13 to 18, which check the fixes from the review.
-  Start at **Next session** in that file.
+- **Built 2026-12-23. All 18 bench steps passed by 2026-12-24** ([`docs/bench/FW-30.md`](./bench/FW-30.md)), the fixes
+  from the review included. The HA change is live.
   - **An off just before a warm reset:** the hold used to cover the case where the reset's record was older than the
     off. Now the saved modes win when they say off or closed.
   - **UV waits for the first inputs after boot.** An `on` that came before them started the warm-up count with the
     relay still off.
-- **Fixed after the review (2026-12-23), not yet run on hardware:**
+- **Fixed after the review (2026-12-23), on the bench unit since 2026-12-24.** Failing flash writes are covered only by
+  the host tests:
   - **Off, close and lock hold without flash.** With flash writes failing, a warm reset brought back an old `on`, even
     while locked. The reset's record (version 5) now marks an off or a close, and that wins over flash.
   - **A missing modes record** raises `config_reset` if any other record exists. The first boot writes it. A unit from

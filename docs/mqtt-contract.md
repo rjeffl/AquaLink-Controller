@@ -7,8 +7,8 @@ FW-07 and later comms tasks, HA-01 and later HA tasks
 **Status:** Accepted, revision 15 (2026-12-23). Later changes are numbered revisions with a
 note here.
 
-> **Revision 15.** From PRD v0.30 (FW-30), the panel lock. In firmware. Bench steps 1 to 11 passed on
-> 2026-12-23; the daily reminder is still to be seen.
+> **Revision 15.** From PRD v0.30 (FW-30), the panel lock. In firmware. Passed on the bench,
+> 2026-12-23 and 2026-12-24.
 > - **`state/system`** (§3.13): `locked` (boolean) replaces `panel_hold`.
 > - **The reason `panel_locked`** replaces `panel_hold` (§4.1, §4.2, §4.2b, §4.7). It applies only while the panel is
 >   locked. An off at the panel no longer stops HA from turning things on.
