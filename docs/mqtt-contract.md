@@ -687,7 +687,7 @@ through the Zen17, and the Viqua contact keeps it safe.
 - **`uv_reset` and `valve_reset` (FR-A8)** follow the same rule, reported in `state/health.reset`.
 - **The panel lock applies in both modes** (§4.2b).
 - **A change of mode changes nothing physical.** Going to `manual`, a UV mode of `auto`
-  becomes `on`, or `off` while a mains-loss shutdown holds UV off; a valve mode of `auto` becomes `open_request` if the valve is open, else
+  becomes `on`. While a mains-loss shutdown holds UV off, any UV mode becomes `off` instead. A valve mode of `auto` becomes `open_request` if the valve is open, else
   `closed`. Going to `auto`, the modes stay until HA sends `auto`.
 
 ### 4.0a Feature settings — 1A
