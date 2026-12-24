@@ -1314,7 +1314,7 @@ are part of the full build and finish before BN-09.
   - **A dead CT is forgotten at a restart** until P1 next rises without current.
   - **Rolling figures start again at a boot:** `cycles_per_h` needs 50 minutes and `duty_pct` an hour.
 
-#### [ ] FW-15 Power and UPS
+#### [x] FW-15 Power and UPS
 
 - **Depends on:** FW-03, FW-06, FW-25, FW-33
 - **Covers:** FR-PW1 to FR-PW7
@@ -1326,6 +1326,17 @@ are part of the full build and finish before BN-09.
 - **Done when:** native tests cover a normal transfer, a generator failure, a mains-loss shutdown,
   recovery with and without a latch in both control modes, and that `off` and `observe` never
   move a relay. `state/power` is in HA.
+- **Result (2026-12-24):** built, with host tests of the whole valve path. Not on hardware yet.
+  - **An outage** ends once DI 3 has read present for 10 s without a break. Shorter returns pause the time absent
+    and don't clear it, so flapping can't put off the shutdown. An unknown DI 3 changes nothing.
+  - **The shutdown** holds until the outage ends or `mains` leaves `on`. It's saved in flash, so a reset doesn't end it
+    either. A reset before it fires starts the delay again.
+  - **`observe` to `on` with mains already out past the delay** closes the valve and cuts UV at the next tick. Check that
+    `mains` reads present first. From `off` it waits the whole delay.
+  - **With a fault latched,** UV comes back in `auto` and the valve stays closed until the panel clears it.
+  - **Ride-through** counts only an outage whose start was seen and that had no unknown spell.
+  - **For BN-09 step 4:** UV returns only after `uv_min_off_s`. The LM75 and INA226 readings need a look too: the
+    host can't show a failed read.
 
 #### [ ] FW-16 Leak and anomaly detection
 
