@@ -387,6 +387,12 @@ void test_dry_run_long_run() {
   b.hold(0, 5);
   TEST_ASSERT_FALSE(b.active(AlertId::PumpDryRun));
   TEST_ASSERT_EQUAL(0, b.v().baseline.cycles_learned);
+  Bench c;  // stops half a second short: the off debounce isn't running time
+  c.hold(0, 2);
+  c.hold(8, 899.48);
+  c.hold(0, 5);
+  TEST_ASSERT_EQUAL(899, c.v().last_cycle.run_s);
+  TEST_ASSERT_NULL(c.rec(AlertId::PumpDryRun));
 }
 
 void test_short_cycle() {
@@ -607,6 +613,7 @@ void test_record_survives_a_restart() {
   TEST_ASSERT_TRUE(b.m.flush(b.now()));
   TEST_ASSERT_EQUAL(w, nvs.writes);  // nothing pending
   Bench n(&nvs);
+  n.m.begin(n.now());  // again: the record isn't added twice
   n.unix0 = b.now().unix_s;
   n.hold(0, 2);
   TEST_ASSERT_EQUAL(11, n.v().starts_total);
@@ -615,6 +622,20 @@ void test_record_survives_a_restart() {
   TEST_ASSERT_EQUAL(10, n.v().baseline.cycles_learned);
   TEST_ASSERT_EQUAL_FLOAT(b.v().baseline.steady_a, n.v().baseline.steady_a);
   TEST_ASSERT_EQUAL(400, n.v().baseline.surge_ms);
+}
+
+// A restart between a start and the next tick.
+void test_flush_dates_the_latest_start() {
+  FakeNvs nvs;
+  Bench   b(&nvs);
+  b.hold(0, 2);
+  while (b.up % 480 != 0) b.frame(0);
+  for (int i = 0; i < 8; ++i) b.frame(18);
+  TEST_ASSERT_TRUE(b.m.flush(b.now()));
+  Bench n(&nvs);
+  n.hold(0, 2);
+  TEST_ASSERT_EQUAL(1, n.v().starts_total);
+  TEST_ASSERT_EQUAL(1, n.v().cycles_today);
 }
 
 void test_failed_write() {
@@ -760,6 +781,7 @@ int main(int, char**) {
   RUN_TEST(test_midnight_with_a_known_clock);
   RUN_TEST(test_midnight_with_an_unknown_clock);
   RUN_TEST(test_record_survives_a_restart);
+  RUN_TEST(test_flush_dates_the_latest_start);
   RUN_TEST(test_failed_write);
   RUN_TEST(test_unreadable_record);
   RUN_TEST(test_resets);

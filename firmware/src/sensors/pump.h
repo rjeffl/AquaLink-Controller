@@ -170,6 +170,9 @@ class Monitor {
   template <size_t N, uint32_t WidthMs>
   struct Rolling {
     Slot  s[N] = {};
+    void  clear() {  // in place: too large for a temporary on a task's stack
+      for (Slot& x : s) x.id = 0;
+    }
     Slot& at(uint64_t t) {
       const uint32_t id = static_cast<uint32_t>(t / WidthMs) + 1;
       Slot&          x  = s[id % N];

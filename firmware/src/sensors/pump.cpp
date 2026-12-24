@@ -249,7 +249,7 @@ void Monitor::runSample(uint64_t t, uint32_t dt, float a) {
     low_.update(known && a < low, t, kDryHoldMs, kDryHoldMs);
     run_.alerted = run_.alerted || over_.on || low_.on;
   }
-  if (into >= 1000ull * cfg_.u32(Key::MaxRunS)) long_ = run_.alerted = true;
+  if (!lo && into >= 1000ull * cfg_.u32(Key::MaxRunS)) long_ = run_.alerted = true;
   if (!run_.judged && into >= run_.win_ms + kSettleMs) judgeStart();
   if (pend_lo_ && t - lo_since_ >= kOffMs) endRun(t);
 }
@@ -549,8 +549,8 @@ void Monitor::stop(clock::Now now) {
   source_ = Source::Di4;
   ct_bad_ = verdict_new_ = pressure_ = false;
   differs_ = differ_logged_ = false;
-  hour_    = {};
-  day_     = {};
+  hour_.clear();
+  day_.clear();
   p1_      = NAN;
   view_    = View{};
 }
@@ -559,6 +559,12 @@ void Monitor::stop(clock::Now now) {
 
 void Monitor::begin(clock::Now now) {
   last_commit_s_ = last_read_s_ = now.mono_s;
+  run_ms_total_  = 0;
+  starts_total_ = today_ = 0;
+  today_day_ = 0;
+  n_start_ = n_current_ = 0;
+  sum_peak_ = sum_ms_ = sum_steady_ = sum_dev_ = 0;
+  trend_.clear();
   load();
 }
 
@@ -641,7 +647,10 @@ bool Monitor::commit(clock::Now now) {
   return true;
 }
 
-bool Monitor::flush(clock::Now now) { return !dirty_ || commit(now); }
+bool Monitor::flush(clock::Now now) {
+  tickDay(now);  // starts not yet given a day
+  return !dirty_ || commit(now);
+}
 
 void Monitor::dropStart() {
   n_start_  = 0;
@@ -678,8 +687,8 @@ bool Monitor::forget(clock::Now now) {
   dropCurrent();
   run_ms_total_ = 0;
   starts_total_ = today_ = undated_ = new_starts_ = 0;
-  hour_ = {};
-  day_  = {};
+  hour_.clear();
+  day_.clear();
   run_.partial     = true;  // and the run in progress isn't a cycle
   view_.last_start = Start{};
   view_.last_cycle = Cycle{};
