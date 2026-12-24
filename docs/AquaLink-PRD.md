@@ -1,8 +1,8 @@
 # AquaLink — Water System Controller PRD
 
-**Version:** 0.31
+**Version:** 0.32
 **Date:** 2026-12-24
-**Supersedes:** v0.30 (2026-12-23). Earlier versions are in [`archive/`](./archive/) and git history
+**Supersedes:** v0.31 (2026-12-24). Earlier versions are in [`archive/`](./archive/) and git history
 **Status:** Draft for review
 **Review record:** [`archive/AquaLink-PRD-v0.2-review.md`](./archive/AquaLink-PRD-v0.2-review.md)
 **Hardware selection:** [`Hardware-selection-v0.4.md`](./Hardware-selection-v0.4.md),
@@ -12,6 +12,11 @@ below are not used in this document)
 **Implementation plan:** [`Implementation-plan.md`](./Implementation-plan.md)
 **MQTT and interface contract:** [`mqtt-contract.md`](./mqtt-contract.md)
 
+> **Changes from v0.31.** The thermistor input circuit is settled (§6.2, D33). Each channel gains a 1 kΩ
+> series resistor, so a probe lead shorted to earthed metal can't pull down the transducers' 5 V, and a
+> 100 nF capacitor at the input. FR-T2 allows for the series resistor in the conversion and in the
+> shorted-probe level.
+>
 > **Changes from v0.30.** A safety latch, or a panel clear, whose flash write failed is now tried again until it's
 > saved, and `save_failed` covers it (FW-31, FR-UV7). The reset's record restores a latch after a brownout too, if it's
 > still readable (FR-A8).
@@ -1040,9 +1045,10 @@ them in °F at 0.1° resolution:
 | Pipe air | Air beside the most exposed pipe | Early freeze warning. 20 gal of water cools slowly, so a pipe can freeze before the tank reads cold |
 
 **FR-T2. Conversion and validity.** Compute each thermistor's resistance from its channel's
-ratio to the 5 V rail on AI3, so rail drift cancels, then convert with the probe's published
-constants. Average over at least 10 s. A reading near 0 V means an open probe and near the rail
-a shorted one; either marks that probe invalid and raises a warning. A stale Waveshare or an
+ratio to the 5 V rail on AI3, so rail drift cancels, subtract the 1 kΩ series resistor (§6.2),
+then convert with the probe's published constants. Average over at least 10 s. A reading near 0 V
+means an open probe or a lead shorted to ground, and one near R2 / (R1 + R2), about 0.91 of the
+rail, a shorted probe; either marks that probe invalid and raises a warning. A stale Waveshare or an
 invalid rail (FR-P4) marks all three invalid, without a warning per probe. Target accuracy is
 ±2 °F after calibration (FR-C7).
 
@@ -1124,13 +1130,33 @@ Channel assignment:
 | AI7 | UV chamber temperature | 0–10 V | Same |
 | AI8 | Pipe-air temperature | 0–10 V | Same |
 
-**Thermistor dividers (D33).** Each channel has a waterproof 10 kΩ NTC probe from the 5 V
-transducer rail to AIN+, and a 10 kΩ 1 % resistor from AIN+ to the 5 V common, with AIN− on
-the common. Each resistor is measured before it's fitted, and its value is the channel's starting
-constant. Uncorrected, 1 % would be about 0.4 °F. A typical probe (β 3950) gives about 1.2 V at 32 °F and 2.5 V at 77 °F, or roughly
-0.1 °F per count. The input's own impedance sits in parallel with the fixed resistor, so it
-folds into one effective resistance per channel that FR-C7 calibrates. Each divider draws at
-most 0.5 mA from the rail. The probes must be electrically insulated from the metal they touch.
+**Thermistor dividers (D33).** Each channel has this circuit, on a small input board beside the
+Waveshare. The probes are waterproof 10 kΩ NTCs on 2 m leads.
+
+```
+5 V transducer rail ── R1 1 kΩ ── NTC probe ──┬── AIN+
+  (the node AI3 measures)                     ├── R2 10 kΩ ──┐
+                                              ├── C1 100 nF ─┤
+                                              └── C2 (spare) ┤
+5 V common ──────────────────────────────────────────────────┴── AIN−
+```
+
+- **R1, 1 kΩ 1 %,** protects the rail that feeds P1 and P2. If the probe's 5 V lead shorts to
+  earthed metal, R1 limits the current to 5 mA. Ignored in the conversion, it would make 77 °F read
+  about 4 °F low, so FR-T2 subtracts it.
+- **R2, 10 kΩ 1 %,** stays on the low side. The input's own impedance sits in parallel with it, so
+  it folds into one effective resistance per channel that FR-C7 calibrates.
+- **Measure R1 and R2 before fitting them.** The values are the channel's starting constants.
+  Uncorrected, 1 % on R2 would be about 0.4 °F.
+- **C1, 100 nF X7R ceramic, 16 V or more,** goes close to the AIN+ and AIN− terminals. It handles
+  RF and spikes on the leads. Its cutoff is about 300 Hz, so the FR-T2 average deals with 60 Hz.
+- **C2 is an empty position.** If the bench shows noise, fit 10 µF X7R ceramic (cutoff about 3 Hz).
+  Don't use an electrolytic, whose leakage can shift the reading.
+
+A typical probe (β 3950) gives about 1.1 V at 32 °F and 2.4 V at 77 °F, or roughly 0.1 °F per
+count. An open probe gives 0 V and a shorted one about 4.5 V. Each divider draws at most 0.5 mA
+from the rail. The probes must be electrically insulated from the metal they touch. Ground any
+cable shield at the board end only.
 
 **Commissioning configuration:** write the range codes to `4x1000–1003`, set 115200 baud
 with no parity in `4x2000`, and keep the factory address, 1. The service console's
@@ -1775,8 +1801,8 @@ still need site work that no bench can do: calibration, pump thresholds and base
 ### Phase 0 — Setup
 - PRD agreed.
 - **In hand:** StamPLC, StamPLC AC, Waveshare (B) plus a spare, terminal blocks, branch fuse,
-  enclosure, CCT40-203, and a spare MIPAN for bench work. **On order:** 1 A slow-blow fuses.
-  **To buy:** thermistor probes.
+  enclosure, CCT40-203, thermistor probes, and a spare MIPAN for bench work. **On order:** 1 A
+  slow-blow fuses.
 - **Installed and staying in place:** both MIPANs (on the Mimo2+ today), the Hawkeye H800
   pump current switch (on the Zen17 today), the valve (two
   years in service), the Viqua D4+, and the Droplet (integrated in HA). HA production server
@@ -1876,8 +1902,12 @@ Prices are indicative only. Items marked **verify** have open selection criteria
 | *(Fallback)* 12 V → 5 V linear regulator, DIN carrier | Transducer 5 V | Only if bench step 6 calls for it |
 | Spare Honeywell MIPAN2XX100PSAAX | Bench transducer, then installed spare | On order. Lets §6.2 steps 4 and 6 run on the bench (D28) |
 | Input buffer parts, if needed | FR-DI2 outcome | BSS138/2N7002, 1 kΩ, 100 kΩ per channel, plus a small 24 V supply |
-| 10 kΩ NTC probes, waterproof, insulated ×3, plus a spare | Tank, UV chamber and pipe-air temperature (§5.11) | Fitted after Phase 1B (DP-08). 1 % or better, with published constants. Thermistors, not thermocouples, which the Waveshare can't read |
-| 10 kΩ 1 % resistors ×3, measured | Thermistor dividers (§6.2) | In hand. On the terminal blocks, fitted on the bench (BN-09) |
+| 10 kΩ NTC probes, waterproof, insulated ×3, plus a spare | Tank, UV chamber and pipe-air temperature (§5.11) | In hand 2026-12-24: generic 10 kΩ, β 3950, 5 × 25 mm stainless can, 2 m leads, box label X004L9VZ4R. No datasheet, so the tolerance is unknown and FR-C7 calibrates each one. Fitted after Phase 1B (DP-08). Thermistors, not thermocouples, which the Waveshare can't read |
+| 10 kΩ 1 % resistors ×3, measured | Thermistor dividers, R2 (§6.2) | In hand. On the input board, fitted on the bench (BN-09) |
+| 1 kΩ 1 % resistors ×3, measured | Thermistor dividers, R1 (§6.2) | On the input board. Protects the transducer rail |
+| 100 nF X7R ceramic capacitors ×3, 16 V or more | Thermistor inputs, C1 (§6.2) | On the input board, close to the AIN terminals |
+| *(Fallback)* 10 µF X7R ceramic capacitors ×3, 16 V or more | Thermistor inputs, C2 (§6.2) | Only if the bench shows noise. Not electrolytic |
+| Thermistor input board, with screw terminals | Holds the three dividers (§6.2) | To build |
 
 ### 13.2 Pump monitoring
 
