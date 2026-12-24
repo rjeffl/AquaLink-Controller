@@ -17,6 +17,8 @@ below are not used in this document)
 > - **Outages:** when one ends, and what an unknown DI 3, a reset or a change of the `mains` setting does (FR-PW1, FR-PW4).
 > - **Recovery** in `manual` waits for a command, also when the mode changes during the shutdown (FR-PW5).
 > - **Ride-through:** which outages are recorded (FR-PW6).
+> - **The night leak alert** waits until an unmetered draw has lasted 5 minutes, a new setting (FR-D3). This changes a
+>   requirement. While away, any draw still alerts at once.
 > - **Leaks:** how an unmetered draw is confirmed (FR-D1), what the hydrant toggle does to its timer (FR-D2), and how passive
 >   decay and the away test are measured (FR-D4, FR-D5).
 >
@@ -977,8 +979,10 @@ toggle shall auto-expire after a configurable period (default 4 hours) so it can
 indefinitely. Time under the toggle doesn't count towards FR-D3's duration. A restart of the controller ends it.
 
 **FR-D3. Unmetered draw escalation.** Escalate `unmetered_draw` to an alert when it persists
-beyond a configurable duration without the hydrant toggle set (default 20 min), or when it occurs
-at all during a quiet window or while away.
+beyond a configurable duration without the hydrant toggle set (default 20 min), when it lasts beyond a shorter
+configurable duration during the quiet window, 01:00 to 06:00 local time (default 5 min, built in FW-17), or when it occurs at all
+while away. The pump topping up the tank after someone uses water is an unmetered draw too, so a normal night would
+otherwise raise it. A leak that runs the pump for less than that at a time doesn't raise it at night.
 
 **FR-D4. Passive pressure decay.** While home, monitor decay passively. The conditions are:
 valve open, derived flow below the deadband, no pump running, and pressure falling faster than

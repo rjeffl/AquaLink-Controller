@@ -8,6 +8,7 @@ FW-07 and later comms tasks, HA-01 and later HA tasks
 note here.
 
 > **Revision 20.** From PRD v0.36 (FW-15, FW-16). In firmware, not on hardware yet. No topic or field changes.
+> - **New key `unmetered_quiet_s`** (§4.6): how long a draw lasts before it alerts at night. In firmware from FW-17.
 > - **`auto` to `manual` during a mains-loss shutdown** (§4.0) leaves the UV mode `off`, so UV waits for a command.
 > - **`state/power`** (§3.6): when `mains_absent_s` pauses, and what is `null`.
 > - **`state/anomaly`** (§3.7): `hydrant` is `null` while `droplet` is `off`, and `away_decay` can be from before a restart.
@@ -884,6 +885,7 @@ is `off`. A restart clears the toggle.
 | `uv_chamber_high_f` | °F | unset, alert off | 70–160 | 2 | FR-T4 |
 | `unmetered_debounce_s` | s | 15 | 10–120 | 2 | FR-D1 |
 | `unmetered_alert_s` | s | 1200 | 300–7200 | 2 | FR-D3 |
+| `unmetered_quiet_s` | s | 300 | 60–1800 | 2 | FR-D3, 01:00 to 06:00 only. From FW-17; `unknown_value` before it |
 | `hydrant_expire_s` | s | 14400 | 900–43200 | 2 | FR-D2 |
 | `decay_rate_psi_min` | psi/min | set at commissioning | 0.1–10 | 2 | FR-D4 |
 | `buzzer` | boolean | false | — | 1B | FR-UI2 |
