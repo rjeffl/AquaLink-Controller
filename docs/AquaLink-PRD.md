@@ -1,8 +1,8 @@
 # AquaLink — Water System Controller PRD
 
-**Version:** 0.35
+**Version:** 0.36
 **Date:** 2026-12-24
-**Supersedes:** v0.34 (2026-12-24). Earlier versions are in [`archive/`](./archive/) and git history
+**Supersedes:** v0.35 (2026-12-24). Earlier versions are in [`archive/`](./archive/) and git history
 **Status:** Draft for review
 **Review record:** [`archive/AquaLink-PRD-v0.2-review.md`](./archive/AquaLink-PRD-v0.2-review.md)
 **Hardware selection:** [`Hardware-selection-v0.4.md`](./Hardware-selection-v0.4.md),
@@ -12,6 +12,18 @@ below are not used in this document)
 **Implementation plan:** [`Implementation-plan.md`](./Implementation-plan.md)
 **MQTT and interface contract:** [`mqtt-contract.md`](./mqtt-contract.md)
 
+> **Changes from v0.35.** What building the mains-loss shutdown and leak detection settled (FW-15, FW-16). Neither has
+> run on hardware yet.
+> - **Outages:** when one ends, and what an unknown DI 3, a reset or a change of the `mains` setting does (FR-PW1, FR-PW4).
+> - **Recovery with a fault latched** brings UV back and keeps the valve closed. The PRD said that the fault blocks all of
+>   it. The firmware has always held only the valve (FR-PW5).
+> - **Recovery** in `manual` waits for a command, also when the mode changes during the shutdown (FR-PW5).
+> - **Ride-through:** which outages are recorded (FR-PW6).
+> - **The night leak alert** waits until an unmetered draw has lasted 5 minutes, a new setting (FR-D3). This changes a
+>   requirement. While away, any draw still alerts at once.
+> - **Leaks:** how an unmetered draw is confirmed (FR-D1), what the hydrant toggle does to its timer (FR-D2), and how passive
+>   decay and the away test are measured (FR-D4, FR-D5).
+>
 > **Changes from v0.34.** What building the Droplet, pump and temperature features settled (FW-13, FW-14, FW-24, on
 > FW-33's groundwork). None of it has run on hardware with real signals yet. No protective behavior changes.
 > - **Droplet:** what "pressures stable" means for a qualifying sample (FR-FC2), when flow is known again after a
@@ -907,6 +919,9 @@ module draws from the UPS, so it can't see a utility loss itself.
   generator picks up, which is exactly what FR-PW2 alarms on. An outlet that isn't
   generator-backed would see only utility outages (FR-PW3), and it isn't near the panel.
 - **Adapter.** A 5 V USB adapter or a 12 V adapter. A 5 V adapter passes FR-DI2 on DI 3 (BN-03). Its 0 V ties to the DI common (FR-DI1).
+- **An outage** starts when DI 3 reads absent, and ends once it has read present for 10 s without a break. A shorter
+  return pauses the time absent and doesn't clear it, so mains that flaps can't put off the shutdown.
+- **Unknown** (the DI read fails) is neither absent nor present. It adds no time, and starts and ends nothing.
 
 **FR-PW2.** Because the generator transfers within 15–30 s, mains absence beyond a configurable
 window (default 45 s) means **the generator failed to pick up**, not merely that utility power is
@@ -923,13 +938,23 @@ transfer), command the valve closed and cut UV power so the system reaches a kno
 the UPS is exhausted. Record the reason so recovery is clean. It acts only with the `mains`
 feature at `on` (FR-C8).
 
+- **It holds** until the outage ends or `mains` leaves `on`. It's saved in flash, so a reset doesn't end it. A reset before it
+  fires starts the delay again.
+- **Turning `mains` to `on` during an outage:** from `observe` the time so far counts, so past the delay it acts at once. From
+  `off` it waits the whole delay. Check that `mains` reads present first.
+- **Keep `mains_loss_delay_s` shorter than `uv_min_off_s`,** as the defaults are (45 s and 300 s). Otherwise a power-up
+  with mains out can strike the lamp and then cut it.
+
 **FR-PW5.** On mains restore, run a defined recovery: verify sensors, power UV, await ready, then
-return the valve to `auto`. A latched fault from §5.4 blocks recovery.
+return the valve to `auto`. A latched fault from §5.4 or §5.5 blocks the valve
+only: UV comes back in `auto`, and the valve stays closed until the panel clears the fault. In `manual`, UV and the valve stay off until each gets
+a command. That's also so when the mode changes from `auto` to `manual` during the shutdown.
 
 **FR-PW6. Passive UPS health.** Time every ride-through — how long the UPS carried the load before
 mains returned or the mains-loss shutdown fired — and publish the trend. A declining ride-through is battery aging,
 which gives the advance warning that walking in on a sounding UPS alarm does not. This requires no
-additional hardware.
+additional hardware. The figure is the time absent. An outage whose start wasn't seen, or with an unknown spell in it, isn't recorded: a
+short figure would look like an aging battery.
 
 **FR-PW7.** Publish enclosure temperature (LM75) and **controller supply voltage** (INA226
 bus voltage, which reads VIN). The INA226 doesn't measure controller current on this board.
@@ -948,26 +973,38 @@ present, Droplet is fresh, and derived flow has stayed below the deadband (FR-FL
 debounce (default 15 s, longer than Droplet's 5 s cadence). This is a *state*, not an alarm.
 Its possible causes are yard hydrant use, the drain valve left open, a leak between the pump
 and the filters, or a leaking pump check valve. While Droplet is stale, the state is
-`unknown`, not `true`.
+`unknown`, not `true`. A Droplet message covers only the time before it, so the state turns `true` at the first one after the
+debounce that still shows no flow. An unknown spell of 5 minutes or less doesn't end a draw, and its time isn't counted.
 
 **FR-D2. Hydrant suppression.** Subscribe to a `hydrant_in_use` toggle published by HA (exposed as
 a button in the phone app). While set, `unmetered_draw` is expected and does not escalate. The
 toggle shall auto-expire after a configurable period (default 4 hours) so it cannot be left on
-indefinitely.
+indefinitely. Time under the toggle doesn't count towards FR-D3's duration. A restart of the controller ends it.
 
 **FR-D3. Unmetered draw escalation.** Escalate `unmetered_draw` to an alert when it persists
-beyond a configurable duration without the hydrant toggle set (default 20 min), or when it occurs
-at all during a quiet window or while away.
+beyond a configurable duration without the hydrant toggle set (default 20 min), when it lasts beyond a shorter
+configurable duration during the quiet window, 01:00 to 06:00 local time (default 5 min, built in FW-17), or when it occurs at all
+while away. The pump topping up the tank after someone uses water is an unmetered draw too, so a normal night would
+otherwise raise it. A leak that runs the pump for less than that at a time doesn't raise it at night.
 
 **FR-D4. Passive pressure decay.** While home, monitor decay passively. The conditions are:
 valve open, derived flow below the deadband, no pump running, and pressure falling faster than
 a configurable rate. Together they indicate a leak upstream of Droplet, which includes buried
 yard lines and backflow through the pump check valve. **No active test is run while the house
-is occupied**; the controller never closes the valve at night to test.
+is occupied**; the controller never closes the valve at night to test. P1 is compared over 5 minutes, or sooner after a 2 psi
+fall, starting 30 s or more after the pump stops. There's no alert until the rate (`decay_rate_psi_min`) is set at
+commissioning. Set it above what a draw just under the flow deadband does to the tank.
 
 **FR-D5. Away decay test.** During away shutdown (§5.9) the system is static — valve closed, UV
 off, pump breaker off — which makes decay measurement clean and unambiguous. Record the decay
 curve and alert on decay exceeding a baseline established during commissioning.
+
+- **It starts** once the system has been off for 5 minutes with the pump off, P1 at 10 psi or more and the house `away`.
+  Set `away` before or during the shutdown. It doesn't need `away` after the start. A mains-loss shutdown isn't "system off".
+- **It ends** after 24 hours, below 10 psi, or when the system comes on. A result needs 30 minutes or a 5 psi fall.
+- **The baseline** is the rate of the first test of 30 minutes or more after a reset of it. A later test exceeds it once P1 has
+  fallen 2 psi more than the baseline explains. There's no alert without a baseline.
+- **The curve** is P1 in HA's history. The controller keeps the latest result.
 
 **FR-D6. System health summary.** Publish one roll-up state (`ok`, `attention`, `fault`) with a
 human-readable reason. HA shows the roll-up, and notifies for each alert at that alert's own level (FR-HA11).

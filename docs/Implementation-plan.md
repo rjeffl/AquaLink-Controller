@@ -1348,8 +1348,8 @@ are part of the full build and finish before BN-09.
   decay above baseline.
 - **Result (2026-12-24):** built, with host tests on synthetic inputs. Not on hardware yet. The rules are in the
   header of `logic/leaks.h`.
-  - **Night refills alert:** FR-D3 escalates any unmetered draw from 01:00 to 06:00 or while away. The pump topping
-    up the tank after someone has used water counts as one. The alert is log-only. Settle this before it notifies.
+  - **Night refills alert** for now: any unmetered draw from 01:00 to 06:00 does, and the pump topping up the tank after
+    someone has used water counts as one. FW-17 adds the 5-minute limit that FR-D3 now has. The alert is log-only.
   - **A draw is confirmed by the next Droplet message** after `unmetered_debounce_s`, so it can take 45 s to show.
   - **Away test:** one per shutdown, up to 24 hours. It starts 5 minutes after the system is off with the pump off,
     if HA says `away` by then or later. A result needs 30 minutes, or a fall of 5 psi.

@@ -1,11 +1,19 @@
 # AquaLink — MQTT and module interface contract
 
 **Task:** IF-01
-**Implements:** [PRD v0.35](./AquaLink-PRD.md) §8.1, §8.2, FR-M1 to FR-M4, FR-D6, FR-D7
+**Implements:** [PRD v0.36](./AquaLink-PRD.md) §8.1, §8.2, FR-M1 to FR-M4, FR-D6, FR-D7
 **Consumers:** FW-04 (alert registry), FW-03 (interlock, through the alert interface),
 FW-07 and later comms tasks, HA-01 and later HA tasks
-**Status:** Accepted, revision 19 (2026-12-24). Later changes are numbered revisions with a
+**Status:** Accepted, revision 20 (2026-12-24). Later changes are numbered revisions with a
 note here.
+
+> **Revision 20.** From PRD v0.36 (FW-15, FW-16). In firmware, not on hardware yet. No topic or field changes.
+> - **New key `unmetered_quiet_s`** (§4.6): how long a draw lasts before it alerts at night. In firmware from FW-17.
+> - **`auto` to `manual` during a mains-loss shutdown** (§4.0) leaves the UV mode `off`, so UV waits for a command.
+> - **`state/power`** (§3.6): when `mains_absent_s` pauses, and what is `null`.
+> - **`state/anomaly`** (§3.7): `hydrant` is `null` while `droplet` is `off`, and `away_decay` can be from before a restart.
+> - **`cmd/away`** (§4.3) also decides when an unmetered draw alerts, and which decay check runs.
+> - **`reset_baseline`** (§4.4) works for `away_decay`, and **`cmd/hydrant`** (§4.5) works while `droplet` isn't `off`.
 
 > **Revision 19.** From PRD v0.35 (FW-13, FW-14, FW-24). In firmware, not on hardware yet. No topic or field changes.
 > - **`reset_baseline`** (§4.4) works for `pump_start`, `pump_current` and `dp_offset`. `away_decay` is still
@@ -512,13 +520,13 @@ Phase 2 fills `interval`. In 1B it's `null`.
 | Field | Type | Meaning |
 |---|---|---|
 | `mains` | boolean or `null` | Debounced DI 3 |
-| `mains_absent_s` | integer or `null` | Seconds since mains dropped, `null` while present |
-| `mains_loss_shutdown` | boolean or `null` | FR-PW4 mains-loss shutdown in force |
+| `mains_absent_s` | integer or `null` | Seconds absent in this outage, `null` while present or unknown. A return shorter than 10 s pauses it, and a reset starts it again (FR-PW1) |
+| `mains_loss_shutdown` | boolean or `null` | FR-PW4 mains-loss shutdown in force. Always `false` at `observe` |
 | `last_ride_through_s` | integer or `null` | FR-PW6: duration of the last ride-through |
 | `last_ride_through_end` | `restored` \| `shutdown` \| `null` | How it ended |
-| `ride_throughs` | integer or `null` | Count since commissioning. HA keeps the trend |
+| `ride_throughs` | integer or `null` | Count since commissioning. HA keeps the trend. `null` while flash can't be read |
 | `enclosure_f` | number, 0.1 °F, or `null` | LM75 |
-| `vin_v` | number, 0.01 V, or `null` | INA226 bus voltage (FR-PW7) |
+| `vin_v` | number, 0.01 V, or `null` | INA226 bus voltage (FR-PW7). `null` at 0 V: the board can't report a failed read |
 
 ### 3.6a `state/temperature` — 2
 
@@ -540,10 +548,10 @@ Published while `pressure` or `droplet` isn't `off`.
 | `low_pressure` | `ok` \| `warning` \| `alarm` \| `tripped` \| `null` | 1B | FR-P9. `null` while P1 is invalid |
 | `unmetered_draw` | boolean or `null` | 2 | FR-D1. `null` while Droplet is stale |
 | `unmetered_draw_s` | integer or `null` | 2 | How long it's been true |
-| `hydrant` | boolean or `null` | 2 | FR-D2 toggle in force |
+| `hydrant` | boolean or `null` | 2 | FR-D2 toggle in force. `null` while `droplet` is `off` |
 | `hydrant_expires_s` | integer or `null` | 2 | Seconds until it auto-expires |
 | `decay_psi_min` | number or `null` | 2 | FR-D4 passive decay rate while its conditions hold |
-| `away_decay` | object or `null` | 2 | FR-D5, last away test: `start_ts`, `dur_s`, `drop_psi`, `rate_psi_min`, `baseline_psi_min`, `exceeded` (boolean) |
+| `away_decay` | object or `null` | 2 | FR-D5, last away test: `start_ts`, `dur_s`, `drop_psi`, `rate_psi_min`, `baseline_psi_min`, `exceeded` (boolean, `null` without a baseline). It can be from before a restart |
 | `droplet` | object | 2 | FR-FL5: `fresh` (boolean or `null`), `state_age_s`, `health_age_s` (integers or `null`), `flow_gpm` (derived, deadband applied, or `null`) |
 
 ### 3.8 `state/config` — 1B
@@ -679,7 +687,7 @@ through the Zen17, and the Viqua contact keeps it safe.
 - **`uv_reset` and `valve_reset` (FR-A8)** follow the same rule, reported in `state/health.reset`.
 - **The panel lock applies in both modes** (§4.2b).
 - **A change of mode changes nothing physical.** Going to `manual`, a UV mode of `auto`
-  becomes `on`; a valve mode of `auto` becomes `open_request` if the valve is open, else
+  becomes `on`. While a mains-loss shutdown holds UV off, any UV mode becomes `off` instead. A valve mode of `auto` becomes `open_request` if the valve is open, else
   `closed`. Going to `auto`, the modes stay until HA sends `auto`.
 
 ### 4.0a Feature settings — 1A
@@ -789,6 +797,8 @@ Published by HA (FR-HA1, HA-01).
   `away_stale_s` limit (default 1800 s), and the last `homeassistant/status` was `online`.
   The age is measured from receipt on the monotonic clock, not from any payload time.
 - `away` enables only passive behavior (FR-HA2). Firmware never starts a shutdown from it; HA's guided sequence (FR-HA3) sends `cmd/system`.
+- **What it changes:** while `away`, any unmetered draw alerts (FR-D3), the passive decay check stops (FR-D4), and an
+  away test can start with the system off (FR-D5).
 
 ### 4.4 `cmd/service` — 1A partial, 2
 
@@ -802,7 +812,7 @@ Published by HA (FR-HA1, HA-01).
 | `ack_info_alerts` | — | 1A | Acknowledge every listed informational alert. Safety alerts are untouched |
 | `lamp_replaced` | — | 1A | Reset lamp hours and days and set `lamp_replaced_ts` (FR-UV5). HA resets gallons since lamp change from the `event/command` it produces (FR-HA5) |
 | `filter_replaced` | — | 2 | Re-seed the ΔP offset median (FR-P7). Filter dates and gallons are HA's (FR-HA5, FR-HA8): HA's button records the date in its own helper and sends this action. Firmware keeps no filter date |
-| `reset_baseline` | `target`: `pump_start` \| `pump_current` \| `away_decay` \| `dp_offset` | 2 | Restart learning for that baseline. `accepted` even if the flash write fails: that's logged and tried again. `away_decay` is `rejected` with `unknown_value` until FW-16 |
+| `reset_baseline` | `target`: `pump_start` \| `pump_current` \| `away_decay` \| `dp_offset` | 2 | Restart learning for that baseline. `accepted` even if the flash write fails: that's logged and tried again. |
 
 **No action clears a safety latch, and none ever will.** That includes any future action.
 The only clear is the panel (FR-UV6, FR-UI3).
@@ -810,7 +820,8 @@ The only clear is the panel (FR-UV6, FR-UI3).
 ### 4.5 `cmd/hydrant` — 2
 
 `on` sets the FR-D2 toggle for `hydrant_expire_s` (default 14400 s). `on` while set restarts
-the timer. `off` clears it.
+the timer. `off` clears it, and is `ignored` while it isn't set. Either is `rejected` with `disabled` while `droplet`
+is `off`. A restart clears the toggle.
 
 ### 4.6 `cmd/config` — 1B
 
@@ -874,6 +885,7 @@ the timer. `off` clears it.
 | `uv_chamber_high_f` | °F | unset, alert off | 70–160 | 2 | FR-T4 |
 | `unmetered_debounce_s` | s | 15 | 10–120 | 2 | FR-D1 |
 | `unmetered_alert_s` | s | 1200 | 300–7200 | 2 | FR-D3 |
+| `unmetered_quiet_s` | s | 300 | 60–1800 | 2 | FR-D3, 01:00 to 06:00 only. From FW-17; `unknown_value` before it |
 | `hydrant_expire_s` | s | 14400 | 900–43200 | 2 | FR-D2 |
 | `decay_rate_psi_min` | psi/min | set at commissioning | 0.1–10 | 2 | FR-D4 |
 | `buzzer` | boolean | false | — | 1B | FR-UI2 |
@@ -932,7 +944,7 @@ Every `cmd/*` message is checked in this order, and the first failure rejects it
 | 4 | `cmd/config` schema matches. Before the values, because another schema's keys and ranges may differ | `schema_mismatch` |
 | 5 | Enum values and `cmd/config` keys listed. Unknown JSON fields elsewhere are ignored, not rejected | `unknown_value` |
 | 6 | Numbers in range, and cross-key rules hold | `out_of_range` |
-| 7 | The action isn't forbidden: a safety ack, turning something on while the panel is locked, an open the interlock refuses, an `auto` in `manual` control mode, or a disabled spare relay | `requires_panel`, `panel_locked`, `interlock`, `control_mode`, `disabled` |
+| 7 | The action isn't forbidden: a safety ack, turning something on while the panel is locked, an open the interlock refuses, an `auto` in `manual` control mode, a disabled spare relay, or `cmd/hydrant` while `droplet` is `off` | `requires_panel`, `panel_locked`, `interlock`, `control_mode`, `disabled` |
 
 Before step 1, a retained `cmd/system` or `cmd/setting` is `rejected` with `retained`.
 
@@ -1028,7 +1040,7 @@ with `". Clear at the panel"`.
 | `pump_dry_run` | info | alarm | 2 → 3 | FR-WP8 | |
 | `pump_overload` | info | alarm | 2 → 3 | FR-WP9 | |
 | `generator_fail` | info | alarm | 2 | FR-PW2 | Mains absent past `mains_alert_s` |
-| `mains_loss_shutdown` | info | alarm | 2 | FR-PW4 | Mains absent past `mains_loss_delay_s`: valve closed, UV off |
+| `mains_loss_shutdown` | info | alarm | 2 | FR-PW4 | Mains absent past `mains_loss_delay_s`: valve closed, UV off. At `observe` it's log-only and its `reason` says nothing was closed |
 | `freeze_risk` | info | alarm | 2 | FR-T3 | Tank or pipe-air probe below `freeze_f`. The reason names the probe. Raised after 30 s, resolved after 60 s, 2 °F of hysteresis |
 | `uv_chamber_hot` | info | warning | 2 | FR-T4 | UV chamber above `uv_chamber_high_f`, once that's set. Same delays and hysteresis |
 | `temp_probe` | info | warning | 2 | FR-T2 | A probe reads open or shorted. The reason names it. Same delays |
