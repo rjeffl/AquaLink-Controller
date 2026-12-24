@@ -107,7 +107,8 @@ class Monitor {
   // Without `may_write` what's unsaved waits for flush(), or for the next tick.
   void stop(clock::Now now, bool may_write = true);
   // Writes at once, unless the relays are still to act on a decision or `may_write` is false. Then the next
-  // tick that may does it, and this returns true.
+  // tick that may does it, and this returns true. If `mains` goes `off` before that tick, the write waits for
+  // flush(), and a power cut first would bring the old history back.
   bool forget(clock::Now now, bool may_write = true);
   bool flush(clock::Now now);
   View view() const { return view_; }

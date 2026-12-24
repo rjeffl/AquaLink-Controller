@@ -334,7 +334,7 @@ void test_the_observe_notice_ends_at_on() {
     TEST_ASSERT_TRUE(r.m.shutdown());
     TEST_ASSERT_EQUAL_STRING("Mains is out: valve closed, UV off", r.reason(AlertId::MainsLossShutdown).c_str());
     r.cfg.setFeature(Feature::Mains, FeatureMode::Observe);
-    r.tick(0);
+    r.tick(why - 1);  // whatever DI 3 reads
     TEST_ASSERT_EQUAL_STRING("Mains is out past the delay. Set to observe: nothing closed",
                              r.reason(AlertId::MainsLossShutdown).c_str());
   }
@@ -1314,6 +1314,53 @@ void test_data_reset_as_the_shutdown_fires() {
   }
 }
 
+// The user's change to `on` with the log-only notice listed. The first cases don't shut down, so nothing about
+// a shutdown may be sent or stay listed. The last does, and says so.
+void test_the_observe_notice_is_never_sent() {
+  for (int why = 0; why < 4; ++why) {
+    Device d(ControlMode::Auto, FeatureMode::Observe);
+    d.open();
+    d.fw->cfg.set(Key::MainsAlertS, 300);  // so that the only alert is the shutdown's
+    d.plant.mains = false;
+    d.run_s(60);
+    TEST_ASSERT_TRUE(d.fw->reg.listed(AlertId::MainsLossShutdown));
+    const uint32_t seq = d.fw->reg.notifySeq();
+    if (why == 0) d.plant.mains = true;
+    if (why == 1) d.di3_unknown = true;
+    if (why == 2) d.fw->cfg.set(Key::MainsLossDelayS, 300);
+    d.run_s(3);
+    d.set(FeatureMode::On);
+    TEST_ASSERT_EQUAL(seq, d.fw->reg.notifySeq());
+    TEST_ASSERT_FALSE(d.fw->reg.listed(AlertId::MainsLossShutdown));
+    d.run_s(5);
+    TEST_ASSERT_EQUAL(why == 3 ? seq + 1 : seq, d.fw->reg.notifySeq());
+    TEST_ASSERT_EQUAL(why == 3, d.fw->reg.listed(AlertId::MainsLossShutdown));
+    TEST_ASSERT_EQUAL(why != 3, d.ac && d.k1);
+  }
+}
+
+// FR-C9 in an interlock test waits for the end of it. With `mains` at `off` nothing would, so it's at once.
+void test_data_reset_in_an_interlock_test() {
+  Device d(ControlMode::Auto);
+  d.open();
+  d.plant.mains = false;
+  d.run_s(3);
+  d.plant.mains = true;
+  d.run_s(kRestoreS + 5);
+  d.plant.contact_stuck = true;
+  d.ctl().systemCommand(SystemCmd::Off, d.now());
+  d.run_s(1);
+  TEST_ASSERT_TRUE(d.phase() == Phase::Testing);
+  const int n = d.nvs.writes;
+  TEST_ASSERT_TRUE(d.ctl().benchDataReset(d.now()));
+  TEST_ASSERT_EQUAL(n, d.nvs.writes);
+  d.run_s(20);
+  TEST_ASSERT_EQUAL(n + 1, d.nvs.writes);
+  d.set(FeatureMode::Off);
+  TEST_ASSERT_TRUE(d.ctl().benchDataReset(d.now()));
+  TEST_ASSERT_EQUAL(n + 2, d.nvs.writes);
+}
+
 // The control mode changes while a shutdown holds.
 void test_control_mode_changes_in_a_shutdown() {
   Device d(ControlMode::Manual);
@@ -1397,6 +1444,8 @@ int main(int, char**) {
   RUN_TEST(test_feature_off_in_a_test_writes_nothing);
   RUN_TEST(test_nothing_is_written_in_an_interlock_test);
   RUN_TEST(test_data_reset_as_the_shutdown_fires);
+  RUN_TEST(test_the_observe_notice_is_never_sent);
+  RUN_TEST(test_data_reset_in_an_interlock_test);
   RUN_TEST(test_control_mode_changes_in_a_shutdown);
   RUN_TEST(test_data_reset_and_restart_in_a_shutdown);
   return UNITY_END();

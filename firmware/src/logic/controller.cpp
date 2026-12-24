@@ -758,6 +758,10 @@ void Controller::setFeature(config::Feature f, config::FeatureMode m, Now now) {
   cfg_.setFeature(f, m);
   if (m == config::FeatureMode::Off) stopFeature(f, now);
   if (!rail && railWatched()) analog_.rewatchRail();
+  if (f == config::Feature::Mains && m == config::FeatureMode::On) {
+    // The notice that `observe` listed isn't true at `on`: withdrawn here, or apply() would send it.
+    alerts_.setSuppressed(alerts::AlertId::MainsLossShutdown, true, now);
+  }
   features::apply(cfg_, alerts_, now);
   LOG_I(kTag, "feature %s=%s", config::wire(f), config::wire(m));
 }
