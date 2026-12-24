@@ -4,8 +4,23 @@
 **Implements:** [PRD v0.34](./AquaLink-PRD.md) §8.1, §8.2, FR-M1 to FR-M4, FR-D6, FR-D7
 **Consumers:** FW-04 (alert registry), FW-03 (interlock, through the alert interface),
 FW-07 and later comms tasks, HA-01 and later HA tasks
-**Status:** Accepted, revision 17 (2026-12-24). Later changes are numbered revisions with a
+**Status:** Accepted, revision 18 (2026-12-24). Later changes are numbered revisions with a
 note here.
+
+> **Revision 18.** From FW-33, the groundwork for FW-13 to FW-17 and FW-24. Not on hardware yet.
+> - **Discovery is one message per group of entities** (§6.1), at `homeassistant/device/<device_id>/<group>/config`,
+>   instead of one message for the whole device. Each stays under 16 KB. Every `uniq_id` is unchanged. The
+>   ACL (§1.5) needs one more line, and it must be live before this firmware runs. §6.1a has the move and the way back.
+> - **Revision 10's leftovers are in firmware:** `freeze_risk`, `uv_chamber_hot` and `temp_probe` in the catalog, and the
+>   key `uv_chamber_high_f`. Nothing raises them until FW-24.
+> - **The rest of §6.2's entities are in Discovery,** each offered only while its feature isn't `off`. Until
+>   the feature's task ships they read unknown, and the buttons are `rejected` with `unknown_value`.
+> - **Booleans that nothing measures yet are `null`:** `ct_valid` (§3.4), `mains_loss_shutdown` (§3.6), `hydrant` and
+>   `droplet.fresh` (§3.7). So are the counts and totals.
+> - **`state/pump`** has its phase 2 fields only while `pump` isn't `off` (§4.0a).
+> - **`state/anomaly`** is published while `pressure` or `droplet` isn't `off`.
+> - **`modbus_comm` and `transducer_rail`** (§5.4) are raised for any feature that §5.4 lists for them, not from
+>   `pressure` alone.
 
 > **Revision 17.** From PRD v0.33 (FW-32). In firmware, on the bench since 2026-12-24. No topic or payload changes.
 > - **`save_failed`** (§5.4) resolves once neither record has three failures in a row, and notifies again when its
@@ -252,7 +267,7 @@ Firmware publishes no volume. Gallon totals (`water`, `total_increasing`) are HA
 
   | User | Read | Write |
   |---|---|---|
-  | `aqualink_mqtt_user` | `aqualink/<device_id>/cmd/#`, `homeassistant/status`, `droplet-<id>/#` | `aqualink/<device_id>/#` except `cmd/#`, `homeassistant/device/<device_id>/config` |
+  | `aqualink_mqtt_user` | `aqualink/<device_id>/cmd/#`, `homeassistant/status`, `droplet-<id>/#` | `aqualink/<device_id>/#` except `cmd/#`, `homeassistant/device/<device_id>/config`, `homeassistant/device/<device_id>/+/config` |
   | `homeassistant`, `addons` (HA and its apps) | `#` | `#` |
 
   With this ACL, a compromised or misbehaving AquaLink can't publish a command, and no
@@ -291,7 +306,8 @@ Firmware publishes no volume. Gallon totals (`water`, `total_increasing`) are HA
 | `cmd/service` | sub | no | **1A partial**, 2 | §4.4 |
 | `cmd/hydrant` | sub | no | 2 | §4.5 |
 | `cmd/config` | sub | no | 1B | §4.6 |
-| `homeassistant/device/<device_id>/config` | pub | yes | 1A | §6: HA device Discovery |
+| `homeassistant/device/<device_id>/<group>/config` | pub | yes | 1A | §6.1: HA device Discovery, one message per group |
+| `homeassistant/device/<device_id>/config` | pub | yes | 1A | §6.1a: only the marker that moves entities off this topic |
 | `homeassistant/status` | sub (external) | — | 1A | HA birth and will |
 | `droplet-49B0/state`, `droplet-49B0/health` | sub (external) | — | 2 | FR-FL1. The prefix is configuration |
 
@@ -431,16 +447,16 @@ Deadband: `lamp_h` changes alone don't trigger a publish (a `lamp_starts` change
 | `source` | `di4` \| `ct` | 1A | What `running` comes from |
 | `legacy_switch` | boolean or `null` | 1A | Debounced DI 4, kept through commissioning for cross-checks (FR-WP2) |
 | `current_a` | number, 0.01 A, or `null` | 2 | AI4. `null` while `ct_valid` is false |
-| `ct_valid` | boolean | 2 | FR-WP11 |
-| `cycles_today` | integer | 2 | FR-WP6, local midnight |
-| `cycles_per_h` | number | 2 | Rolling hour |
-| `run_h_total` | number, 0.01 h | 2 | Monotonic total |
-| `starts_total` | integer | 2 | Monotonic total |
+| `ct_valid` | boolean or `null` | 2 | FR-WP11. `null` until it's known |
+| `cycles_today` | integer or `null` | 2 | FR-WP6, local midnight |
+| `cycles_per_h` | number or `null` | 2 | Rolling hour |
+| `run_h_total` | number, 0.01 h, or `null` | 2 | Monotonic total |
+| `starts_total` | integer or `null` | 2 | Monotonic total |
 | `mean_cycle_s` | integer or `null` | 2 | |
-| `duty_pct` | number | 2 | Rolling 24 h |
+| `duty_pct` | number or `null` | 2 | Rolling 24 h |
 | `last_start` | object or `null` | 2 | FR-WP3, the start surge: `surge_peak_a`, `surge_peak_clipped` (boolean), `surge_ms` (start until current falls below `surge_end_ratio` × steady current), `surges` (integer) |
 | `last_cycle` | object or `null` | 2 | FR-WP5, published when the pump stops: `start_ts`, `run_s`, `steady_a`, `steady_dev_a`, `steady_max_a`, `p1_start_psi`, `p1_end_psi`, `rise_psi_s` |
-| `baseline` | object | 2 | FR-WP3, FR-WP4, learned over the first healthy cycles: `surge_peak_a`, `surge_ms`, `steady_a`, `steady_dev_a` (each `null` while learning), `cycles_learned` (integer) |
+| `baseline` | object or `null` | 2 | FR-WP3, FR-WP4, learned over the first healthy cycles: `surge_peak_a`, `surge_ms`, `steady_a`, `steady_dev_a` (each `null` while learning), `cycles_learned` (integer) |
 | `ext` | object | 3 | Reserved for extended metrics, such as Phase 3 fast-path surge shape (§6.4). `{}` until then; readers ignore what they don't know |
 
 **Pump health metrics.** These four, per start or cycle, are what gauge the pump and its
@@ -483,12 +499,12 @@ Phase 2 fills `interval`. In 1B it's `null`.
 |---|---|---|
 | `mains` | boolean or `null` | Debounced DI 3 |
 | `mains_absent_s` | integer or `null` | Seconds since mains dropped, `null` while present |
-| `mains_loss_shutdown` | boolean | FR-PW4 mains-loss shutdown in force |
+| `mains_loss_shutdown` | boolean or `null` | FR-PW4 mains-loss shutdown in force |
 | `last_ride_through_s` | integer or `null` | FR-PW6: duration of the last ride-through |
 | `last_ride_through_end` | `restored` \| `shutdown` \| `null` | How it ended |
-| `ride_throughs` | integer | Count since commissioning. HA keeps the trend |
-| `enclosure_f` | number, 0.1 °F | LM75 |
-| `vin_v` | number, 0.01 V | INA226 bus voltage (FR-PW7) |
+| `ride_throughs` | integer or `null` | Count since commissioning. HA keeps the trend |
+| `enclosure_f` | number, 0.1 °F, or `null` | LM75 |
+| `vin_v` | number, 0.01 V, or `null` | INA226 bus voltage (FR-PW7) |
 
 ### 3.6a `state/temperature` — 2
 
@@ -497,24 +513,24 @@ Phase 2 fills `interval`. In 1B it's `null`.
 | `tank_f` | number, 0.1 °F, or `null` | Pressure tank shell, AI6 |
 | `uv_chamber_f` | number, 0.1 °F, or `null` | Viqua chamber body, AI7 |
 | `pipe_air_f` | number, 0.1 °F, or `null` | Air beside the most exposed pipe, AI8 |
-| `faults` | object | `tank`, `uv_chamber`, `pipe_air`: each `open` \| `short` \| `rail` \| `modbus` \| `null`. The temperature is `null` while its fault is set |
+| `faults` | object | `tank`, `uv_chamber`, `pipe_air`: each `open` \| `short` \| `rail` \| `modbus` \| `null`. The temperature is `null` while its fault is set, and with `fault` `null` too before the first reading |
 
 Deadband: 0.5 °F.
 
 ### 3.7 `state/anomaly` — 1B partial, 2
 
-Published while a feature that fills one of its fields isn't `off`. In 1B that's `pressure`.
+Published while `pressure` or `droplet` isn't `off`.
 
 | Field | Type | Phase | Meaning |
 |---|---|---|---|
 | `low_pressure` | `ok` \| `warning` \| `alarm` \| `tripped` \| `null` | 1B | FR-P9. `null` while P1 is invalid |
 | `unmetered_draw` | boolean or `null` | 2 | FR-D1. `null` while Droplet is stale |
 | `unmetered_draw_s` | integer or `null` | 2 | How long it's been true |
-| `hydrant` | boolean | 2 | FR-D2 toggle in force |
+| `hydrant` | boolean or `null` | 2 | FR-D2 toggle in force |
 | `hydrant_expires_s` | integer or `null` | 2 | Seconds until it auto-expires |
 | `decay_psi_min` | number or `null` | 2 | FR-D4 passive decay rate while its conditions hold |
 | `away_decay` | object or `null` | 2 | FR-D5, last away test: `start_ts`, `dur_s`, `drop_psi`, `rate_psi_min`, `baseline_psi_min`, `exceeded` (boolean) |
-| `droplet` | object | 2 | FR-FL5: `fresh` (boolean), `state_age_s`, `health_age_s` (integers or `null`), `flow_gpm` (derived, deadband applied, or `null`) |
+| `droplet` | object | 2 | FR-FL5: `fresh` (boolean or `null`), `state_age_s`, `health_age_s` (integers or `null`), `flow_gpm` (derived, deadband applied, or `null`) |
 
 ### 3.8 `state/config` — 1B
 
@@ -667,7 +683,8 @@ FR-C8. Five features, each `off`, `observe` or `on`: `pressure`, `pump` (the CT)
   one. They're reported in `state/health.features`.
 - **A missing or unreadable setting is `off`.** The unreadable one also raises `config_reset`.
 - **A topic shared with something always active** keeps publishing with a feature `off`:
-  `state/pump` carries DI 4's fields. A feature's own fields are then `null`.
+  `state/pump` carries DI 4's fields. The feature's own fields are left out while it's `off`, and it has no
+  entities then to read them.
 - **`cmd/config` still accepts a feature's keys while it's `off`**, so it can be set up first.
 
 ### 4.1 `cmd/uv` — 1A
@@ -860,7 +877,7 @@ site result that needs a different range changes it through a numbered contract 
 recorded in the `docs/bench/` or `docs/commissioning/` file that found it. Calibration
 constants (FR-C3, FR-C7), the device ID and network and broker credentials have no MQTT command at all:
 they're set from the service console. The operating settings have their own command (§4.6a).
-`uv_chamber_high_f` arrives in firmware with FW-24.
+`uv_chamber_high_f` has no default, and FW-24's alert stays off until it's set.
 
 ### 4.6a `cmd/setting` — 1A (FW-27)
 
@@ -1048,7 +1065,7 @@ enum class AlertId : uint8_t {
   LowPressure, PressureSwitchTripped,
   // 2
   CtFault, PumpStartDegraded, PumpShortCycle, PumpDryRun, PumpOverload,
-  GeneratorFail, MainsLossShutdown, EnclosureFreeze, UnmeteredDraw, PressureDecay, AwayDecay,
+  GeneratorFail, MainsLossShutdown, FreezeRisk, UnmeteredDraw, PressureDecay, AwayDecay,
   Count
 };
 
@@ -1121,11 +1138,23 @@ record.
 
 ### 6.1 Payload
 
-One **device-based Discovery** message, retained, at
-`homeassistant/device/<device_id>/config` (HA 2024.11 and later; production runs 2026.12).
-It holds the device, the origin, shared availability, and every component in `cmps`, so all
-entities group under one device (§8.1). A later phase republishes the same message with more
-components. HA adds them and keeps the existing ones.
+**Device-based Discovery**, retained, in one message per group of entities, at
+`homeassistant/device/<device_id>/<group>/config` (HA 2024.11 and later; production runs 2026.12). Each
+message holds the device, the origin, shared availability, and its group's components in `cmps`. All carry the same
+`dev`, so every entity is under one device (§8.1).
+
+| Group | Entities | Offered |
+|---|---|---|
+| `system` | Health, water system, features, memory, link, spare relays and inputs | Always; a spare while it's enabled |
+| `water` | UV, lamp, valve, pump on/off | Always |
+| `settings` | `set_*`, and the `cfg_*` keys of no feature | Always |
+| `pressure`, `pump`, `mains`, `droplet`, `temperature` | The feature's own, and its `cfg_*` keys (§4.6) | While the feature isn't `off` |
+
+- **Size.** Each message is under 16 KB with the longest device ID and everything offered; a host test checks it.
+- **Pace.** Firmware sends the next message when the broker has acknowledged the last, so only one is in memory. It
+  republishes every state once the last is acknowledged, for the entities that are new.
+- **An entity stays in its group.** Its group is part of how HA identifies the message it came from, so moving it to
+  another needs §6.1a's steps again.
 
 ```json
 {
@@ -1159,9 +1188,50 @@ components. HA adds them and keeps the existing ones.
   a `binary_sensor`, the template returns `None` for `null` so HA shows unknown, not off.
 - To remove a component, republish with it reduced to `{"p": "<platform>"}`, per HA's
   device Discovery rules.
+- **Grouping doesn't change an entity.** `uniq_id` has no group in it, so entity IDs, names and history carry over.
 - **Feature entities** (§4.0a). While a feature is `off`, each of its components is sent in that
   reduced form, which removes any HA had and is harmless if it had none. Firmware republishes
   Discovery whenever a feature setting changes.
+
+### 6.1a Moving from the single message, and back
+
+Before revision 18 every component was in one message at `homeassistant/device/<device_id>/config`. HA refuses a
+second entity with the same `uniq_id`, so an entity has to leave its old topic before the new one offers it. An
+empty payload would do that but also delete its registry entry, with any rename. HA's marker
+`{"migrate_discovery": true}` unloads the entities and keeps their entries.
+
+**HA documents the marker for moves between single-component and device messages,** not between two device
+messages. That it works here is read from the source of 2026.12.3 (`components/mqtt/discovery.py` and `entity.py`),
+and hasn't been tried on a live HA.
+
+**On every connection** firmware:
+
+1. Publishes the marker, retained, to the old topic. It replaces the old message there. HA ignores it when it has no
+   entities from that topic, so repeating it is harmless, and it's left in place.
+2. Waits 5 s after the broker's acknowledgment, because HA unloads the entities in the background.
+3. Publishes the groups in order, then every state.
+
+On an HA birth or a changed setting it publishes only the groups and the states.
+
+| Case | Result |
+|---|---|
+| First connection after the update | The entities are unavailable for about 6 s, then return with the same entity IDs. The first `event/outage` can come before `last_outage` is back, so that sensor may miss it |
+| The link drops after the marker, or partway through the groups | What was sent stays. The rest are unavailable until the next connection, which starts again at step 1 |
+| HA restarts at any point | It reads the retained marker, which does nothing, and the groups that were sent |
+| HA was down during the update | The same: it never sees the old message |
+| The ACL line is missing | The broker drops the groups without an error, so the entities stay unavailable. Their registry entries are kept. Add the line, restart the broker app, and they return on the reconnect |
+
+**Going back to firmware from before revision 18** (`70ac761` or older). It publishes the single message and knows
+nothing of the groups, so take the groups away first:
+
+1. Just before restarting into the old firmware, publish `{"migrate_discovery": true}`, retained, to all eight
+   `homeassistant/device/<device_id>/<group>/config` topics, as an HA user. Don't restart HA in between: the current
+   firmware would publish the groups again.
+2. Start the old firmware. It replaces the marker on the old topic with its full message, and the entities return.
+3. Publish an empty retained payload to the same eight topics, to clear them from the broker.
+
+If the old firmware connected before step 1, HA has refused its duplicates. Do steps 1 and 3, then restart HA. A failed
+trial boot (FR-C5) needs none of this: that image never reached the broker, so it published nothing.
 
 ### 6.2 Entity list
 
