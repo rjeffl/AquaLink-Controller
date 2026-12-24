@@ -6,8 +6,8 @@
 //
 // Effective `away` needs all three: a `cmd/away` since boot, the last one within
 // `away_stale_s` on the monotonic clock, and the last `homeassistant/status` `online`.
-// Anything less is `home`. Away enables only passive behavior; nothing in Phase 1A acts
-// on it yet.
+// Anything less is `home`. Away enables only passive behavior: logic/leaks reads it, and
+// nothing else does.
 
 #pragma once
 
