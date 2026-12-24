@@ -1498,7 +1498,7 @@ are part of the full build and finish before BN-09.
 
 #### [ ] FW-24 Water temperature
 
-- **Depends on:** FW-12, FW-25. The probes aren't needed for the firmware or the soak, FW-33
+- **Depends on:** FW-12, FW-25, FW-33. The probes aren't needed for the firmware or the soak
 - **Covers:** §5.11, FR-T1 to FR-T4, FR-C7, D33; contract revision 10 (`state/temperature`)
 - **Work:** `sensors/temperature.cpp`, Arduino-free: ratio to AI3, thermistor conversion
   less the 1 kΩ series resistor, averaging, open and short detection, calibration per channel. The alerts, topic, Discovery
