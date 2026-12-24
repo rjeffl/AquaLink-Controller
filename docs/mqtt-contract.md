@@ -7,13 +7,13 @@ FW-07 and later comms tasks, HA-01 and later HA tasks
 **Status:** Accepted, revision 17 (2026-12-24). Later changes are numbered revisions with a
 note here.
 
-> **Revision 17.** From PRD v0.33 (FW-32). In firmware, not yet run on hardware. No topic or payload changes.
+> **Revision 17.** From PRD v0.33 (FW-32). In firmware, on the bench since 2026-12-24. No topic or payload changes.
 > - **`save_failed`** (§5.4) resolves once neither record has three failures in a row, and notifies again when its
 >   `reason` changes.
 > - **`config_reset`** (§5.4) also covers settings that flash couldn't read.
 > - **All five safety alerts at once,** with no raised time, can mean that flash couldn't read the latches (FR-UV7).
 
-> **Revision 16.** From PRD v0.31 (FW-31). In firmware, not yet run on hardware.
+> **Revision 16.** From PRD v0.31 (FW-31). In firmware, on the bench since 2026-12-24.
 > - **`save_failed`** (§5.4) also covers a safety latch, or a panel clear, that couldn't be saved. Its `reason` says
 >   which. No topic or payload changes.
 

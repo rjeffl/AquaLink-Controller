@@ -1362,7 +1362,7 @@ are part of the full build and finish before BN-09.
     a level for it (Normal).
   - **The Lock screen** goes by the valve's relay and the countdown.
 
-#### [ ] FW-31 Retry of a fault latch that couldn't be saved
+#### [x] FW-31 Retry of a fault latch that couldn't be saved
 
 - **Depends on:** FW-30. **Gates BN-09.** **Safety path: review before merge, as for FW-03**
 - **Covers:** FR-UV7, FR-A6, FR-A8
@@ -1373,8 +1373,8 @@ are part of the full build and finish before BN-09.
 - **Done when:** the host tests pass for a write that fails and then succeeds, a power cut before and after the retry, a
   failed panel clear and a warm reset in between, and the steps in [`docs/bench/FW-31.md`](./bench/FW-31.md) pass. A
   failing flash can't be made safely on the bench, so the host tests are the main evidence.
-- **Built and merged 2026-12-24 (PR 43). Reviewed, with findings that FW-32 fixes. Not on hardware:** it goes on the bench
-  with FW-32.
+- **Built and merged 2026-12-24 (PR 43). Reviewed, with findings that FW-32 fixes.** Passed on the bench with FW-32,
+  2026-12-24.
   - **Retries** from 5 s up to every 5 min, at once with a new latch or clear, and before a planned restart. None falls
     inside an interlock test. A latch keeps its first raised time.
   - **`save_failed`** covers latches too, from the third failure in a row. Its reason says which is at stake.
@@ -1384,13 +1384,13 @@ are part of the full build and finish before BN-09.
     cleared one. A warm reset also brings back a clear that flash missed, on purpose.
   - **HA** still titles `save_failed` "On/off or lock not saved". Reword it in `mc-home-assistant`.
 
-#### [ ] FW-32 Fixes from the review of FW-31
+#### [x] FW-32 Fixes from the review of FW-31
 
 - **Depends on:** FW-31. **Gates BN-09.** **Safety path: review before merge, as for FW-03**
 - **Covers:** FR-UV7, FR-A8, FR-C2
 - **Done when:** the host tests cover each fix, and the steps in [`docs/bench/FW-31.md`](./bench/FW-31.md) pass on this
   firmware. They cover both tasks.
-- **Built 2026-12-24. Not on hardware:**
+- **Built 2026-12-24. All 10 bench steps passed the same day** ([`docs/bench/FW-31.md`](./bench/FW-31.md)):
   - **A flash read error sets every latch.** It used to read as no latch, older than FW-31, so after a power cut the valve
     could open in `auto`. It's saved at once, because a fault that came later would already count as set. The device
     backend now calls ESP-IDF's NVS directly: Arduino Preferences doesn't tell an error from a missing record.
