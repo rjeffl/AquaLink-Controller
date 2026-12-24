@@ -169,7 +169,7 @@ struct Start {
   bool    hold_valve = false;  // Relay 1 is on and stays on. Only with hold_uv
   bool    resume     = false;  // an open request stays in force. Only with hold_uv
   bool    crash_loop = false;  // both modes go off until a command or a panel enable
-  uint8_t latches    = 0;      // safety latches in force before a warm reset
+  uint8_t latches    = 0;      // safety latches in force before the reset, if its record survived
   Carry   carry;
 };
 

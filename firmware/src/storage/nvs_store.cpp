@@ -499,7 +499,8 @@ bool latch_index(alerts::AlertId id, size_t* out) {
 LatchLoad LatchStore::load() {
   uint8_t buf[kLatchLen];
   size_t  len = 0;
-  mask_       = 0;
+  mask_ = saved_mask_ = 0;
+  unsaved_            = false;
   std::memset(raised_, 0, sizeof raised_);
   if (!be_.read(kKey, buf, sizeof buf, &len)) {
     if (len == 0) {
@@ -511,7 +512,7 @@ LatchLoad LatchStore::load() {
     if (len == latch_len(n) && std::memcmp(buf, kMagicLatch, 4) == 0 &&
         (buf[4] == 1 || buf[4] == kLatchVersion) && get32(buf + len - 4) == crc32(buf, len - 4) &&
         (buf[5] >> n) == 0) {
-      mask_ = buf[5];
+      mask_ = saved_mask_ = buf[5];
       for (size_t i = 0; i < n; ++i) {
         raised_[i] = (mask_ >> i) & 1 ? static_cast<int64_t>(get64(buf + 6 + 8 * i)) : 0;
       }
@@ -520,7 +521,7 @@ LatchLoad LatchStore::load() {
     }
   }
   // Present but unreadable: fail closed (FR-UV7).
-  mask_ = (1u << kLatchCount) - 1;
+  mask_ = saved_mask_ = (1u << kLatchCount) - 1;
   LOG_E(kTag, "latch record unreadable len=%u: every latch set", static_cast<unsigned>(len));
   return LatchLoad::Corrupt;
 }
@@ -532,7 +533,13 @@ bool LatchStore::write() {
   buf[5] = mask_;
   for (size_t i = 0; i < kLatchCount; ++i) put64(buf + 6 + 8 * i, static_cast<uint64_t>(raised_[i]));
   put32(buf + kLatchLen - 4, crc32(buf, kLatchLen - 4));
-  if (be_.write(kKey, buf, sizeof buf)) return true;
+  if (be_.write(kKey, buf, sizeof buf)) {
+    if (unsaved_) LOG_I(kTag, "latch saved after a failure mask=0x%02x", mask_);
+    saved_mask_ = mask_;
+    unsaved_    = false;
+    return true;
+  }
+  unsaved_ = true;
   ++write_failures_;
   LOG_E(kTag, "latch write failed mask=0x%02x", mask_);
   return false;
@@ -541,7 +548,7 @@ bool LatchStore::write() {
 bool LatchStore::set(alerts::AlertId id, int64_t raised_unix_s) {
   size_t i;
   if (!latch_index(id, &i)) return false;
-  if ((mask_ >> i) & 1) return true;
+  if ((mask_ >> i) & 1) return !unsaved_;
   mask_ |= static_cast<uint8_t>(1u << i);
   raised_[i] = raised_unix_s;
   return write();
@@ -550,7 +557,7 @@ bool LatchStore::set(alerts::AlertId id, int64_t raised_unix_s) {
 bool LatchStore::clear(alerts::AlertId id) {
   size_t i;
   if (!latch_index(id, &i)) return false;
-  if (!((mask_ >> i) & 1)) return true;
+  if (!((mask_ >> i) & 1)) return !unsaved_;
   mask_ &= static_cast<uint8_t>(~(1u << i));
   raised_[i] = 0;
   return write();

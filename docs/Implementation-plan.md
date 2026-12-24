@@ -108,15 +108,17 @@ Activation (no new firmware planned)
 
 **Build order:** FW-25, FW-26, FW-09, FW-12, FW-13, FW-14, FW-15, FW-16, FW-24, FW-17. FW-25 goes
 first because every later task registers its feature with it. FW-27 and then FW-28 fit
-anywhere before BN-09. FW-29, the console app, gates nothing. FW-30, the panel lock, also comes before BN-09.
+anywhere before BN-09. FW-29, the console app, gates nothing. FW-30, the panel lock, also comes before BN-09,
+and so does FW-31, the retry of a fault latch that couldn't be saved.
 
 **MQTT contract:** FW-25 starts with the next contract revision, for the feature settings, the
 memory fields and FW-26's spare I/O, before any code. Later tasks build to it and revise it only
 if they must.
 
-**FW-15, FW-26, FW-27 and FW-30 are the only firmware tasks after FW-25 on the safety path.** FW-15 can close the
+**FW-15, FW-26, FW-27, FW-30 and FW-31 are the only firmware tasks after FW-25 on the safety path.** FW-15 can close the
 valve and cut UV. FW-26 shares the valve relay's register and changes the warm-reset code.
-FW-27 changes when the valve relay opens on a planned UV-off. FW-30 changes who may turn UV and the valve on. All get the same review as FW-03.
+FW-27 changes when the valve relay opens on a planned UV-off. FW-30 changes who may turn UV and the valve on. FW-31 changes
+how the safety latches are saved. All get the same review as FW-03.
 
 ### What can run in parallel
 
@@ -836,7 +838,7 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
 
 #### [ ] BN-09 Full-build bench test
 
-- **Depends on:** FW-09, FW-12 to FW-17, FW-24 to FW-28, FW-30, BN-04, BN-08
+- **Depends on:** FW-09, FW-12 to FW-17, FW-24 to FW-28, FW-30, FW-31, BN-04, BN-08
 - **Covers:** FR-A1, FR-A4, FR-C8, FR-C9, FR-UI3, FR-UI4, FR-PW1 to FR-PW5, FR-P6, FR-WP2
 - **Work:** The first run of the complete image, on the bench panel. Update the bench state in
   `docs/bench/README.md` first. Attended:
@@ -1360,6 +1362,27 @@ are part of the full build and finish before BN-09.
     a level for it (Normal).
   - **The Lock screen** goes by the valve's relay and the countdown.
 
+#### [ ] FW-31 Retry of a fault latch that couldn't be saved
+
+- **Depends on:** FW-30. **Gates BN-09.** **Safety path: review before merge, as for FW-03**
+- **Covers:** FR-UV7, FR-A6, FR-A8
+- **Problem:** found in FW-30's review, and older than it. A safety latch was written to flash once. If that write
+  failed, nothing tried again, so a power cut lost the latch, and in `auto` the valve could reopen. A failed write of a
+  panel clear brought the latch back after a power cut, however long ago the clear was.
+- **Work:** Retry both the way FW-30 retries the modes. Add no way to set or clear a latch.
+- **Done when:** the host tests pass for a write that fails and then succeeds, a power cut before and after the retry, a
+  failed panel clear and a warm reset in between, and the steps in [`docs/bench/FW-31.md`](./bench/FW-31.md) pass. A
+  failing flash can't be made safely on the bench, so the host tests are the main evidence.
+- **Built 2026-12-24. Not reviewed, and not on hardware:**
+  - **Retries** from 5 s up to every 5 min, at once with a new latch or clear, and before a planned restart. None falls
+    inside an interlock test. A latch keeps its first raised time.
+  - **`save_failed`** covers latches too, from the third failure in a row. Its reason says which is at stake.
+  - **A brownout or another chip reset** that leaves the reset's record readable now restores its latches. They used to
+    be dropped there, on the assumption that flash had them.
+  - **What's left:** a real power cut before the first successful write still loses a latch, and still brings back a
+    cleared one. A warm reset also brings back a clear that flash missed, on purpose.
+  - **HA** still titles `save_failed` "On/off or lock not saved". Reword it in `mc-home-assistant`.
+
 #### [x] BN-07 CT loading on AI4
 
 - **Depends on:** BN-06, CCT40-203 received
@@ -1553,6 +1576,7 @@ NUT; WellLink correlation in HA; leak sensors on DI 6–8.
 | Build | FW-28 | Panel screens | Bench |
 | — | FW-29 | Console app | Bench |
 | Build | FW-30 | Panel lock | Bench |
+| Build | FW-31 | Retry of an unsaved fault latch | Bench |
 | Build | BN-09 | Full-build bench test | Bench |
 | Build | HA-09 | Bench activity driver (gates BN-05) | Bench |
 | Build | BN-05 | Release soak (gates DP-02) | Bench |

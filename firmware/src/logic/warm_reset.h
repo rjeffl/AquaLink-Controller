@@ -23,6 +23,8 @@
 // The panel lock (FR-A10) is carried too, in case flash didn't keep it. So are an off and a close in
 // force (Carry::uv_kept_off, valve_kept_shut), whether or not UV holds, through every case above that
 // has a valid record. A record made without one never claims either: there, flash decides.
+// The safety latches are carried the same way (FR-UV7), a chip reset that leaves the record valid
+// included. The record can only add a latch to what flash has, never remove one.
 // The spare relays K2-K4 (FR-A9, FW-26) have no setting: a record that passes all that holds them
 // as they were, whatever happens to UV and the valve, and every case above turns them off.
 // The Viqua's contact stays in series with the valve whatever this code does (R-LEGACY-1).

@@ -52,7 +52,9 @@ class FakeNvs : public storage::Backend {
  public:
   std::map<std::string, std::vector<uint8_t>> data;
   bool     fail_writes = false;
+  const char* fail_key = nullptr;  // only this record's writes fail
   uint32_t tried       = 0;  // writes of "modes", failed ones too
+  uint32_t tried_latch = 0;  // the same for "latch"
   bool read(const char* key, uint8_t* buf, size_t cap, size_t* len) override {
     auto it = data.find(key);
     *len    = it == data.end() ? 0 : it->second.size();
@@ -62,7 +64,8 @@ class FakeNvs : public storage::Backend {
   }
   bool write(const char* key, const uint8_t* d, size_t len) override {
     tried += std::strcmp(key, Controller::kModesKey) == 0;
-    if (fail_writes) return false;
+    tried_latch += std::strcmp(key, storage::LatchStore::kKey) == 0;
+    if (fail_writes || (fail_key != nullptr && std::strcmp(key, fail_key) == 0)) return false;
     data[key].assign(d, d + len);
     return true;
   }
@@ -1050,6 +1053,201 @@ void test_failed_saves_alert_and_back_off() {
   TEST_ASSERT_EQUAL(1, e.nvs.data.count(Controller::kModesKey));
 }
 
+// --- FW-31: latches and flash that can't be written ---------------------------------------------
+
+// The system on, then a UV fault that latches and passes.
+void latch_uv(Device& d) {
+  d.open();
+  d.plant.lamp_ok = false;
+  d.until([&] { return d.latched(AlertId::UvFault); }, 60, "no latch");
+  d.plant.lamp_ok = true;
+  d.tick();
+}
+
+// The latch's write fails. Every reset keeps it, whether the retry has come or not, except a power
+// cut that comes before the retry and takes the reset's record too.
+void test_unsaved_latch_through_resets() {
+  for (ControlMode m : kModes) {
+    for (Kind k : kResets) {
+      for (bool keep : {false, true}) {
+        for (bool retried : {false, true}) {
+          Device d(m);
+          d.open();
+          d.nvs.fail_writes = true;
+          latch_uv(d);
+          d.run_s(60);
+          TEST_ASSERT_TRUE(d.ctl().latchesUnsaved());
+          if (retried) {
+            d.nvs.fail_writes = false;
+            d.run_s(301);
+            TEST_ASSERT_FALSE(d.ctl().latchesUnsaved());
+          }
+          const bool lost = k == Kind::Cold && !keep && !retried;
+          d.boot(k, keep);
+          TEST_ASSERT_EQUAL(!lost, d.latched(AlertId::UvFault));
+          TEST_ASSERT_EQUAL(!lost, d.fw->reg.listed(AlertId::UvFault));
+          if (lost) continue;
+          d.run_s(300);
+          TEST_ASSERT_FALSE(d.k1);
+          // Flash is written after the reset at the latest: a power cut finds it there.
+          d.nvs.fail_writes = false;
+          d.run_s(301);
+          TEST_ASSERT_FALSE(d.ctl().latchesUnsaved());
+          d.boot(Kind::Cold);
+          TEST_ASSERT_TRUE(d.latched(AlertId::UvFault));
+          d.run_s(300);
+          TEST_ASSERT_FALSE(d.k1);
+        }
+      }
+    }
+  }
+}
+
+// The record alone carries the latch over any number of resets before the first tick.
+void test_unsaved_latch_through_resets_in_a_row() {
+  for (Kind a : kResets) {
+    for (Kind b : kResets) {
+      Device d(ControlMode::Auto);
+      d.open();
+      d.nvs.fail_writes = true;
+      latch_uv(d);
+      d.boot(a, true);
+      d.boot(b, true);
+      d.boot(a, true);
+      TEST_ASSERT_TRUE(d.latched(AlertId::UvFault));
+    }
+  }
+}
+
+// A panel clear's write fails. Until the retry, any reset brings the latch back. After it, none does.
+void test_unsaved_clear_through_resets() {
+  for (ControlMode m : kModes) {
+    for (Kind k : kResets) {
+      for (bool keep : {false, true}) {
+        for (bool retried : {false, true}) {
+          Device d(m);
+          latch_uv(d);
+          TEST_ASSERT_FALSE(d.ctl().latchesUnsaved());
+          d.run_s(60);
+          d.nvs.fail_writes = true;
+          d.ctl().panelClear(d.now());
+          TEST_ASSERT_FALSE(d.latched(AlertId::UvFault));
+          d.run_s(60);
+          TEST_ASSERT_FALSE(d.latched(AlertId::UvFault));  // a retry sets nothing
+          TEST_ASSERT_TRUE(d.ctl().latchesUnsaved());
+          if (retried) {
+            d.nvs.fail_writes = false;
+            d.run_s(301);
+            TEST_ASSERT_FALSE(d.ctl().latchesUnsaved());
+          }
+          d.boot(k, keep);
+          TEST_ASSERT_EQUAL(!retried, d.latched(AlertId::UvFault));
+          if (retried) continue;
+          d.run_s(300);
+          TEST_ASSERT_FALSE(d.k1);
+          // The panel still clears it, for good this time.
+          d.nvs.fail_writes = false;
+          d.ctl().panelClear(d.now());
+          d.boot(Kind::Cold);
+          TEST_ASSERT_FALSE(d.latched(AlertId::UvFault));
+        }
+      }
+    }
+  }
+}
+
+void test_failed_latch_saves_alert_and_back_off() {
+  auto reason = [](Device& d) -> std::string {
+    alerts::AlertRecord r[alerts::kAlertCount];
+    const size_t n = d.fw->reg.snapshot(r, alerts::kAlertCount);
+    for (size_t i = 0; i < n; ++i) {
+      if (r[i].id == AlertId::SaveFailed && r[i].active) return std::string(r[i].reason).substr(0, 11);
+    }
+    return "";
+  };
+  Device d(ControlMode::Manual);
+  d.open();
+  d.nvs.tried_latch = 0;
+  d.nvs.fail_writes = true;
+  d.plant.lamp_ok   = false;
+  d.until([&] { return d.latched(AlertId::UvFault); }, 60, "no latch");
+  d.plant.lamp_ok = true;
+  TEST_ASSERT_EQUAL_UINT32(1, d.nvs.tried_latch);  // at once, by the interlock
+  d.run_s(12);
+  TEST_ASSERT_EQUAL_UINT32(2, d.nvs.tried_latch);  // at 5 s
+  TEST_ASSERT_EQUAL_STRING("", reason(d).c_str());
+  d.run_s(6);
+  TEST_ASSERT_EQUAL_UINT32(3, d.nvs.tried_latch);  // at 15 s
+  TEST_ASSERT_EQUAL_STRING("Fault latch", reason(d).c_str());
+  d.run_s(3600);
+  TEST_ASSERT_LESS_OR_EQUAL_UINT32(20, d.nvs.tried_latch);
+  TEST_ASSERT_GREATER_OR_EQUAL_UINT32(14, d.nvs.tried_latch);
+
+  // The clear is tried at once. The alert says what a power cut would do now.
+  const uint32_t before = d.nvs.tried_latch;
+  d.ctl().panelClear(d.now());
+  TEST_ASSERT_EQUAL_UINT32(before + 1, d.nvs.tried_latch);
+  d.tick();
+  TEST_ASSERT_EQUAL_UINT32(before + 1, d.nvs.tried_latch);
+  TEST_ASSERT_EQUAL_STRING("Fault clear", reason(d).c_str());
+
+  // The modes fail too. One record that recovers doesn't hide the other.
+  d.ctl().panelLock(true);
+  d.run_s(20);
+  TEST_ASSERT_TRUE(d.ctl().modesUnsaved());
+  d.nvs.fail_writes = false;
+  d.nvs.fail_key    = Controller::kModesKey;
+  d.run_s(301);
+  TEST_ASSERT_TRUE(!d.ctl().latchesUnsaved() && d.ctl().modesUnsaved());
+  TEST_ASSERT_EQUAL_STRING("On/off and ", reason(d).c_str());
+  d.nvs.fail_key = nullptr;
+  d.run_s(301);
+  TEST_ASSERT_FALSE(d.ctl().modesUnsaved());
+  TEST_ASSERT_EQUAL_STRING("", reason(d).c_str());
+  const uint32_t done = d.nvs.tried_latch;
+  d.run_s(600);
+  TEST_ASSERT_EQUAL_UINT32(done, d.nvs.tried_latch);  // nothing owed, no wear
+}
+
+// Before a planned restart, whatever the retry interval says. It reports what's still owed.
+void test_flush_saves_a_latch() {
+  Device d(ControlMode::Manual);
+  d.open();
+  d.nvs.fail_writes = true;
+  latch_uv(d);
+  d.run_s(600);
+  TEST_ASSERT_FALSE(d.ctl().flush(d.now()));
+  d.nvs.fail_writes = false;
+  TEST_ASSERT_TRUE(d.ctl().flush(d.now()));
+  TEST_ASSERT_FALSE(d.ctl().latchesUnsaved());
+}
+
+// A retry that falls due during an interlock test waits for its end (FR-UV9).
+void test_no_latch_retry_during_a_test() {
+  Device d(ControlMode::Auto);
+  latch_uv(d);
+  d.nvs.fail_writes = true;
+  d.ctl().panelClear(d.now());
+  d.until_phase(Phase::On);
+  d.run_s(1200);  // a retry every 5 min by now
+  const uint32_t n = d.nvs.tried_latch;
+  d.until([&] { return d.nvs.tried_latch != n; }, 301, "no retry");
+  d.run_s(298);
+  d.plant.contact_stuck = true;  // the test runs its full 10 s, and fails
+  d.off();
+  d.until_phase(Phase::Testing, 2);
+  const uint32_t at_start = d.nvs.tried_latch;
+  uint32_t       ticks    = 0;
+  while (d.phase() == Phase::Testing) {
+    TEST_ASSERT_EQUAL_UINT32(at_start, d.nvs.tried_latch);
+    d.step();
+    ++ticks;
+  }
+  TEST_ASSERT_GREATER_THAN_UINT32(5 * 25, ticks);  // past the time the retry was due
+  TEST_ASSERT_TRUE(d.latched(AlertId::InterlockFault));
+  TEST_ASSERT_GREATER_THAN_UINT32(at_start, d.nvs.tried_latch);
+}
+
 // Written on the first boot, so once it's missing later, it was lost.
 void test_missing_modes_record() {
   auto alert = [](Device& d) { return d.fw->reg.listed(AlertId::ConfigReset); };
@@ -1225,13 +1423,13 @@ void fuzz(bool guard, uint32_t seed_base) {
     d.use_guard = guard;
     d.valve_set = static_cast<ValveReset>(pick(3));
     TestRecord last;
-    bool       lost_writes = false;  // a latch may not be in flash
     for (int i = 0; i < 400; ++i) {
       const uint8_t latches = d.ctl().interlock().latchMask();
       const bool    locked  = d.sys().locked;
       const PersistedModes before = d.ctl().interlock().persistedModes();
       const bool    wanted  = d.ctl().interlock().openWanted();
       const bool    unsaved = d.ctl().modesUnsaved();
+      const bool    latch_unsaved = d.ctl().latchesUnsaved();
       Kind          kind    = Kind::Cold;
       bool          panel = false, clear = false, lock = false, booted = false;
       const Source  src = pick(4) == 0 ? Source::Panel : Source::Remote;
@@ -1262,10 +1460,11 @@ void fuzz(bool guard, uint32_t seed_base) {
         case 20: d.ctl().panelLock(pick(2) == 0); lock = true; break;
         case 21: d.nvs.fail_writes = pick(3) == 0; break;
       }
-      lost_writes = lost_writes || d.nvs.fail_writes;
       if (!booted) d.tick();  // as the logic task does, right after the commands
       const bool cut = booted && kind == Kind::Cold;
-      if (!clear && !(cut && lost_writes)) TEST_ASSERT_EQUAL_HEX8(latches, d.ctl().interlock().latchMask() & latches);
+      if (!clear && !(cut && latch_unsaved)) TEST_ASSERT_EQUAL_HEX8(latches, d.ctl().interlock().latchMask() & latches);
+      // Nor does a reset bring back one whose clear was saved.
+      if (booted && !latch_unsaved) TEST_ASSERT_EQUAL_HEX8(latches, d.ctl().interlock().latchMask());
       // A reset right after an unlock may find it locked still, never the reverse.
       if (!lock && !booted) TEST_ASSERT_EQUAL(locked, d.sys().locked);
       if (booted && !(cut && unsaved)) {
@@ -1345,6 +1544,12 @@ int main(int, char**) {
   RUN_TEST(test_which_offs_count);
   RUN_TEST(test_off_before_the_inputs_settle);
   RUN_TEST(test_failed_saves_alert_and_back_off);
+  RUN_TEST(test_unsaved_latch_through_resets);
+  RUN_TEST(test_unsaved_latch_through_resets_in_a_row);
+  RUN_TEST(test_unsaved_clear_through_resets);
+  RUN_TEST(test_failed_latch_saves_alert_and_back_off);
+  RUN_TEST(test_flush_saves_a_latch);
+  RUN_TEST(test_no_latch_retry_during_a_test);
   RUN_TEST(test_missing_modes_record);
   RUN_TEST(test_system_answers);
   RUN_TEST(test_planned_flag);
