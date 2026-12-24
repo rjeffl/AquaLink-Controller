@@ -184,7 +184,8 @@ class Controller {
   interlock::CmdResult settingCommand(const config::SettingChange& c, Now now);
   interlock::CmdResult spareCommand(config::Spare relay, bool on);  // §4.2a
   bool                 lampReplaced(Now now);
-  // Contract §4.4, §4.5. `rejected` with `unknown_value` until their tasks ship (FW-16, FW-17).
+  // Contract §4.4, §4.5. `rejected` with `unknown_value` until their tasks ship (FW-16, FW-17),
+  // `away_decay` included.
   interlock::CmdResult hydrantCommand(bool on, Now now);
   interlock::CmdResult filterReplaced(Now now);
   interlock::CmdResult resetBaseline(Baseline b, Now now);

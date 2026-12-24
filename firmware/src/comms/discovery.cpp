@@ -54,6 +54,7 @@ struct Spec {
   const char* attr_tpl;
   // Offered only while this spare is enabled (FR-A9, FR-DI4). Count: always.
   config::Spare   spare   = config::Spare::Count;
+  bool            cfg_cat = false;  // ent_cat: config
 };
 
 // Contract §6.2, one table per group. A new row goes in its feature's table, and an entity never
@@ -200,11 +201,12 @@ constexpr Spec kPressure[] = {
      nullptr, "cmd/service", "{\"action\":\"filter_replaced\"}", nullptr, false, nullptr, nullptr},
     {"reset_baseline_dp_offset", P::Button, "Reset pressure drop offset", nullptr, nullptr,
      nullptr, nullptr, nullptr, nullptr, "cmd/service",
-     "{\"action\":\"reset_baseline\",\"target\":\"dp_offset\"}", nullptr, false, nullptr, nullptr},
+     "{\"action\":\"reset_baseline\",\"target\":\"dp_offset\"}", nullptr, false, nullptr, nullptr,
+     config::Spare::Count, true},
     {"reset_baseline_away_decay", P::Button, "Reset away decay baseline", nullptr, nullptr,
      nullptr, nullptr, nullptr, nullptr, "cmd/service",
      "{\"action\":\"reset_baseline\",\"target\":\"away_decay\"}", nullptr, false, nullptr,
-     nullptr},
+     nullptr, config::Spare::Count, true},
 };
 constexpr Spec kPump[] = {
     {"pump_current", P::Sensor, "Pump current", "state/pump", VAL_TPL("current_a"), "current",
@@ -242,11 +244,11 @@ constexpr Spec kPump[] = {
     {"reset_baseline_pump_start", P::Button, "Reset pump start baseline", nullptr, nullptr,
      nullptr, nullptr, nullptr, nullptr, "cmd/service",
      "{\"action\":\"reset_baseline\",\"target\":\"pump_start\"}", nullptr, false, nullptr,
-     nullptr},
+     nullptr, config::Spare::Count, true},
     {"reset_baseline_pump_current", P::Button, "Reset pump current baseline", nullptr, nullptr,
      nullptr, nullptr, nullptr, nullptr, "cmd/service",
      "{\"action\":\"reset_baseline\",\"target\":\"pump_current\"}", nullptr, false, nullptr,
-     nullptr},
+     nullptr, config::Spare::Count, true},
 };
 constexpr Spec kMains[] = {
     {"mains", P::Binary, "Mains", "state/power", BOOL_TPL("mains"), "power", nullptr, nullptr,
@@ -539,6 +541,7 @@ size_t build_discovery(Group group, const char* device_id, const char* fw,
     }
     if (s.p == P::Button) c["pl_prs"] = s.pl_on;
     if (s.diag) c["ent_cat"] = "diagnostic";
+    if (s.cfg_cat) c["ent_cat"] = "config";
     if (s.attr != nullptr) c["json_attr_t"] = base + s.attr;
     if (s.attr_tpl != nullptr) c["json_attr_tpl"] = s.attr_tpl;
     w.component(s.key, c);
