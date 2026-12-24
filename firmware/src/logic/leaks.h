@@ -40,15 +40,17 @@
 // - **Away test** (FR-D5): one per shutdown. It starts kSettleS after the system is off, the pump is off
 //   and P1 reads, if the house is away then. It doesn't need `away` after that, so HA going offline
 //   doesn't end it. It's done after kTestMaxS, or when P1 is below kFloorPsi, where the tank is empty
-//   and the rate would only fall. The pump running, the system coming on or P1 being unknown for more
-//   than kGapS cuts it short; the first and last let another start.
+//   and the rate would only fall. The pump running, the system coming on, or P1 being unknown for more
+//   than kGapS or moving kGapStepPsi over a shorter gap cuts it short. Unless the system is on, another
+//   can start.
 //   - **It counts** once it has run kTestMinS or P1 has fallen kTestDropPsi. Until then the result
 //     before it stands. The result is refreshed every kStepS.
 //   - **The baseline** is the rate of the first test of kTestMinS or more after a reset, taken when it
-//     ends. A later one is exceeded once P1 has fallen kMarginPsi further than the baseline rate
+//     ends, unless the tank ran empty: that's a leak, not a baseline. A later one is exceeded once P1 has fallen kMarginPsi further than the baseline rate
 //     explains. The margin covers noise and the tank's temperature.
 // - **A restart** ends the test, the toggle and the draw's timer. The test's result is kept as of the last
-//   write, sets no baseline, and another test starts if the system is still off.
+//   write, sets no baseline, and another test starts if the system is still off. That one replaces the
+//   result once it counts, even if it's shorter.
 // - **Flash.** One record, with the baseline and the latest result, written at most every
 //   kCommitIntervalS, and at once when the baseline is set or reset. A failed write waits for the next.
 //   A record that can't be read isn't overwritten, and no baseline is learned until it has been. A
@@ -113,7 +115,7 @@ inline constexpr uint32_t kStepS        = 300;
 inline constexpr float    kTestDropPsi  = 5.0f;
 inline constexpr float    kMarginPsi    = 2.0f;
 inline constexpr float    kFloorPsi     = 10.0f;
-inline constexpr float    kGapRisePsi   = 1.0f;   // P1 up by this over a gap: the pump ran in it
+inline constexpr float    kGapStepPsi   = 1.0f;   // P1 moved by this over a gap: the pump ran, or a new calibration
 
 class Monitor {
  public:

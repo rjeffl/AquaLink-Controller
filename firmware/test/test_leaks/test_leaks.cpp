@@ -460,6 +460,17 @@ void test_away_test_ends_when_the_tank_is_empty_or_a_day_is_over() {
   TEST_ASSERT_EQUAL(writes, be.writes);
 }
 
+void test_an_emptied_tank_is_no_baseline() {
+  FakeNvs be;
+  Bench   b(be);
+  b.pressureValid(true);
+  b.shutdown(1).run(5000);
+  TEST_ASSERT_FLOAT_WITHIN(0.05f, 1, b.v().away.rate_psi_min);
+  b.start();
+  TEST_ASSERT_EQUAL(-1, b.v().away.exceeded);
+  TEST_ASSERT_TRUE(std::isnan(b.v().away.baseline_psi_min));
+}
+
 void test_away_test_cut_short() {
   FakeNvs be;
   Bench   b(be);
@@ -511,6 +522,23 @@ void test_away_test_cut_short() {
   b.in.pump_on = 0;
   b.run(1000);
   TEST_ASSERT_INT_WITHIN(2, 3000, b.v().away.dur_s);
+}
+
+// A new P1 calibration looks like a short gap with a step in it.
+void test_a_calibration_change_is_no_fall() {
+  FakeNvs be;
+  Bench   b(be);
+  b.pressureValid(true);
+  b.shutdown(0.01).run(3000);
+  b.start();
+  b.shutdown(0.01).run(3900);
+  b.in.pressure.p[0].slope = NAN;
+  b.run(5);
+  b.in.pressure.p[0].slope = 0;
+  b.p1 -= 4;
+  b.run(3000);
+  TEST_ASSERT_EQUAL(0, b.v().away.exceeded);
+  TEST_ASSERT_FALSE(b.reg.listed(AlertId::AwayDecay));
 }
 
 void test_away_test_needs_away_only_to_start() {
@@ -807,7 +835,9 @@ int main(int, char**) {
   RUN_TEST(test_passive_decay_conditions);
   RUN_TEST(test_away_test_sets_then_uses_the_baseline);
   RUN_TEST(test_away_test_ends_when_the_tank_is_empty_or_a_day_is_over);
+  RUN_TEST(test_an_emptied_tank_is_no_baseline);
   RUN_TEST(test_away_test_cut_short);
+  RUN_TEST(test_a_calibration_change_is_no_fall);
   RUN_TEST(test_away_test_needs_away_only_to_start);
   RUN_TEST(test_restart_in_the_middle);
   RUN_TEST(test_flash_failures);

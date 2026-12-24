@@ -253,7 +253,7 @@ void Monitor::endTest(clock::Now now, Test next) {
     report(now);
     LOG_I(kTag, "away test ended dur_s=%u drop=%.2f psi", static_cast<unsigned>(test_dur_),
           static_cast<double>(test_psi_ - test_last_psi_));
-    if (std::isnan(baseline_) && !unread_ && test_dur_ >= kTestMinS) {
+    if (std::isnan(baseline_) && !unread_ && test_dur_ >= kTestMinS && test_last_psi_ >= kFloorPsi) {
       baseline_                   = std::max(0.0f, view_.away.rate_psi_min);
       view_.away.baseline_psi_min = baseline_;
       view_.away.exceeded         = 0;
@@ -284,7 +284,7 @@ void Monitor::tickTest(const Inputs& in, clock::Now now) {
     if (test_gap_ && now.mono_s - test_gap_since_ > kGapS) endTest(now, Test::Idle);
   } else {
     const float psi = p1.mean;
-    if (test_gap_ && psi - test_last_psi_ > kGapRisePsi) endTest(now, Test::Idle);
+    if (test_gap_ && std::fabs(psi - test_last_psi_) > kGapStepPsi) endTest(now, Test::Idle);
     test_gap_ = false;
     switch (test_) {
       case Test::Idle:
