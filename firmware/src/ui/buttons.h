@@ -73,7 +73,7 @@ enum class Beep : uint8_t { None, Chirp, Alarm };
 inline constexpr uint32_t kConfirmWindowMs = 5000;
 inline constexpr uint32_t kIdleReturnMs    = 60000;
 inline constexpr uint32_t kAlarmRepeatMs   = 10000;
-inline constexpr uint32_t kRemindMs        = 300000;  // "Open the ball valve"
+inline constexpr uint32_t kRemindMs        = 300000;  // "Open the ball valve", or until flow
 inline constexpr uint32_t kNoteMs          = 6000;
 
 class Panel {
@@ -119,6 +119,7 @@ class Panel {
   bool        off_seen_      = false;  // UV or the system was turned off, and hasn't reopened since
   bool        remind_        = false;
   uint32_t    remind_since_  = 0;
+  uint32_t    remind_seq_    = 0;      // Droplet's last interval when the valve opened
   bool        lock_hint_     = false;
   uint32_t    lock_hint_since_ = 0;
   const char* note_          = nullptr;

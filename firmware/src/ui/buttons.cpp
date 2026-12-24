@@ -29,6 +29,15 @@ bool has(const Items& items, Item want) {
   return false;
 }
 
+// Droplet shows flow in an interval that began after its interval `seq` ended: the one in progress then
+// can hold flow from before. Only at `on`, because `observe` acts on nothing (FR-C8). The flow
+// is a number only while Droplet is fresh.
+bool flow_since(const controller::Snapshot& s, uint32_t seq) {
+  const droplet::View& d = s.droplet;
+  return s.features[static_cast<size_t>(config::Feature::Droplet)] == config::FeatureMode::On &&
+         d.fresh == 1 && d.flow_gpm > 0 && static_cast<int32_t>(d.interval.seq - seq) >= 2;
+}
+
 }  // namespace
 
 const char* name(Action a) {
@@ -180,7 +189,9 @@ Beep Panel::poll(uint32_t now_ms, const controller::Snapshot* s) {
     off_seen_     = false;
     remind_       = true;
     remind_since_ = now_ms;
+    remind_seq_   = s->droplet.interval.seq;
   }
+  if (remind_ && flow_since(*s, remind_seq_)) remind_ = false;
 
   // FR-A10. The countdown can outlast the hint's own time.
   if (s->system.locked) lock_hint_ = false;

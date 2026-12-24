@@ -557,6 +557,47 @@ void test_ball_valve_reminder_only_after_an_off() {
   TEST_ASSERT_FALSE(p.remind());
 }
 
+// FW-13: Droplet's flow says that the ball valve is open.
+void test_flow_ends_the_reminder() {
+  const Snapshot off = water_off();
+  Snapshot       s   = water_on();
+  uint32_t       t   = 0;
+  Panel          p;
+  auto droplet = [&s](config::FeatureMode m, int8_t fresh, uint32_t seq, float gpm) {
+    s.features[static_cast<size_t>(config::Feature::Droplet)] = m;
+    s.droplet.fresh        = fresh;
+    s.droplet.interval.seq = seq;
+    s.droplet.flow_gpm     = gpm;
+  };
+  auto reopen = [&](config::FeatureMode m) {
+    droplet(m, 1, 7, 2.0f);  // the last draw before the off
+    p.poll(t += 100, &off);
+    p.poll(t += 100, &s);
+    TEST_ASSERT_TRUE(p.remind());
+  };
+  using config::FeatureMode;
+  auto after = [&](FeatureMode m, int8_t fresh, uint32_t seq, float gpm) {
+    droplet(m, fresh, seq, gpm);
+    p.poll(t += 100, &s);
+    return p.remind();
+  };
+  reopen(FeatureMode::On);
+  TEST_ASSERT_TRUE(after(FeatureMode::On, 1, 8, 2.0f));  // began before the valve opened
+  TEST_ASSERT_TRUE(after(FeatureMode::On, 1, 9, 0.0f));
+  TEST_ASSERT_TRUE(after(FeatureMode::On, 0, 10, 2.0f));
+  TEST_ASSERT_TRUE(after(FeatureMode::On, 1, 10, NAN));
+  TEST_ASSERT_TRUE(after(FeatureMode::On, -1, 0, NAN));
+  TEST_ASSERT_TRUE(after(FeatureMode::Observe, 1, 11, 2.0f));
+  TEST_ASSERT_FALSE(after(FeatureMode::On, 1, 11, 0.3f));
+  TEST_ASSERT_FALSE(after(FeatureMode::On, 1, 12, 0.0f));  // and it stays away
+  // Without Droplet, the time still ends it.
+  reopen(FeatureMode::Observe);
+  p.poll(t + ui::kRemindMs - 1, &s);
+  TEST_ASSERT_TRUE(p.remind());
+  p.poll(t + ui::kRemindMs, &s);
+  TEST_ASSERT_FALSE(p.remind());
+}
+
 void test_refusal_shows_until_a_press_or_time() {
   const Snapshot s = water_off();
   Panel          p;
@@ -1285,6 +1326,7 @@ int main(int, char**) {
   RUN_TEST(test_warning_does_not_take_the_screen);
   RUN_TEST(test_idle_returns_to_the_overview);
   RUN_TEST(test_ball_valve_reminder_only_after_an_off);
+  RUN_TEST(test_flow_ends_the_reminder);
   RUN_TEST(test_refusal_shows_until_a_press_or_time);
   RUN_TEST(test_buzzer);
   RUN_TEST(test_banner_for_every_phase);
