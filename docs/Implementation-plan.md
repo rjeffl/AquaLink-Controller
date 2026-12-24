@@ -1260,7 +1260,7 @@ are part of the full build and finish before BN-09.
   - **For FW-15:** the slot is inert. Nothing calls `requestMainsLoss()`.
   - **For FW-16:** home and away are known only to `comms/away`, and have to be brought to the logic task.
 
-#### [ ] FW-13 Droplet ingest
+#### [x] FW-13 Droplet ingest
 
 - **Depends on:** FW-07, FW-25, FW-33
 - **Covers:** FR-FL1 to FR-FL5, FR-FC1, FR-FC2
@@ -1272,6 +1272,18 @@ are part of the full build and finish before BN-09.
   the valve opens, since that means the ball valve is open. Keep the 5 minutes as the fallback.
 - **Done when:** native tests pass on the fixtures, including FR-FL3's 4.91 → 0.00 L/min
   case and negative idle deltas.
+- **Result (2026-12-24):** built, with host tests on made-up payloads of Droplet's shapes. Not on hardware yet.
+  - **Needs before it's switched on:** the broker user needs read access to Droplet's `state` and `health`.
+    The prefix is a build setting, `AQUALINK_DROPLET_PREFIX`, default `droplet-49B0`. There's no runtime setting for it yet.
+  - **Subscribed only while `droplet` measures.** The first message after a start, a reconnect, a lapse of
+    freshness or an unreadable message gives no flow, because nothing says when its volume began.
+  - **FR-FC2's stability rule:** throughout the interval, P1 and P2 each move at 0.5 psi/s or less and ΔP at
+    0.1 psi/s or less, over the FR-P5 window. DP-05's `observe` data should show that steady draws qualify.
+  - **`interval.flow_gpm` has no deadband applied,** so a night of idle data can set it. `droplet.flow_gpm` has.
+  - **Panel reminder:** ends only with `droplet` at `on`, at the first flow in an interval that began after the
+    valve opened. The 5 minutes stay as the fallback.
+  - **Known limit:** a message that the network delays gives one interval a wrong flow, and it can qualify.
+    Droplet's payload has no timestamp to correct it with.
 
 #### [ ] FW-14 Pump analytics
 

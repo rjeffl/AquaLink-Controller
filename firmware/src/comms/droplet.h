@@ -110,7 +110,7 @@ class Monitor {
   explicit Monitor(const config::Config& cfg) : cfg_(cfg) {}
 
   // The current subscription's number, which goes up with each one. A new one forgets every
-  // message before it, and a message from an older one is ignored.
+  // message before it but keeps the last interval, and a message from an older one is ignored.
   void link(uint32_t n);
   void message(const Message& m, clock::Now now);
   void tick(const Inputs& in, clock::Now now);

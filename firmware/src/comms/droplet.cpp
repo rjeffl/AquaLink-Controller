@@ -104,7 +104,9 @@ void Monitor::stop(clock::Now) {
 void Monitor::link(uint32_t n) {
   if (n == link_) return;
   link_ = n;
+  const Interval last = view_.interval;  // it was measured: only what comes next is unknown
   forget();
+  view_.interval = last;
 }
 
 // --- messages ---------------------------------------------------------------------------

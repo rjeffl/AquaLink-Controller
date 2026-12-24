@@ -329,7 +329,7 @@ void test_reconnect() {
   r.tick();
   expect_unknown(r.v(), -1);
   TEST_ASSERT_EQUAL(-1, r.v().state_age_s);
-  TEST_ASSERT_EQUAL(0, r.v().interval.seq);
+  TEST_ASSERT_EQUAL(1, r.v().interval.seq);  // the last interval stays
   // One still queued from the old connection.
   Message m;
   read(kState, payload(600, 7.5).c_str(), &m);
