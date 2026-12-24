@@ -23,8 +23,10 @@
 //   write is tried again at growing intervals, and at once with the next change, and raises
 //   `save_failed` from the third in a row until one succeeds.
 // - **Latches** are written by the interlock as they change. A write that failed, of a latch or of a
-//   panel clear, is tried again here in the same way (FR-UV7), except during an interlock test. A
-//   retry only writes what's in force: it can't set or clear a latch.
+//   panel clear, is tried again here in the same way (FR-UV7). A retry only writes what's in force: it
+//   can't set or clear a latch.
+// - **No retry falls in an interlock test,** or in a tick where Relay 1 changes: the write would come
+//   before the relay (FW-32). A new change is still written at once.
 // - **The latest interlock test** (FR-UV9) persists in its own record, "iltest", written on the
 //   tick after it ends, so that no flash write comes between the test and the relay.
 // - **Alerts at boot:** `unexpected_reset` for a watchdog, panic or brownout reset (FR-A4),
@@ -203,9 +205,11 @@ class Controller {
   // this boot's state replaces the one saved at its start, and the backstop timer stops.
   bool         validated() const { return started_ || !holding_; }
   // Whether warmRecord() should replace the saved one: once validated, or once a command has
-  // changed a mode or the lock before that, which flash may not have.
+  // changed a mode or the lock before that, which flash may not have, or the panel has cleared a
+  // latch, which the saved record would bring back.
   bool         warmRecordDue() const {
-    return validated() || ilk_.modesRevision() != begin_modes_rev_;
+    return validated() || ilk_.modesRevision() != begin_modes_rev_ ||
+           ilk_.latchMask() != begin_latches_;
   }
   warm::Record warmRecord(Now now) const;
 
@@ -238,6 +242,7 @@ class Controller {
   void              saveModes(Now now, bool at_once = false);
   bool              persistModes(Now now);
   void              saveLatches(Now now, bool at_once = false);
+  bool              retryAllowed() const;
   void              updateSaveAlert(Now now);
   bool              anyOtherRecord() const;
   void              loadTest();
@@ -272,6 +277,8 @@ class Controller {
   DiFrame    di_{0, 0};
   Now        now_{0, 0};  // the last tick's, for what the panel changes between two
   uint32_t   begin_modes_rev_ = 0;
+  uint8_t    begin_latches_   = 0;      // Interlock::latchMask() after begin()
+  bool       driven_valve_    = false;  // Relay 1 as the last tick left it
   uint32_t   saved_modes_rev_ = 0;
   uint32_t   tried_modes_rev_ = 0;
   bool       modes_dirty_     = false;  // flash doesn't have what begin() started with

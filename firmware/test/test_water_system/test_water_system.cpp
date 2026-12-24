@@ -55,7 +55,14 @@ class FakeNvs : public storage::Backend {
   const char* fail_key = nullptr;  // only this record's writes fail
   uint32_t tried       = 0;  // writes of "modes", failed ones too
   uint32_t tried_latch = 0;  // the same for "latch"
+  const char* read_error = nullptr;  // this record can't be read, whether it's there or not
+  bool        dead       = false;    // NVS didn't open
+  std::function<void()> on_write;
   bool read(const char* key, uint8_t* buf, size_t cap, size_t* len) override {
+    if (dead || (read_error != nullptr && std::strcmp(key, read_error) == 0)) {
+      *len = kReadError;
+      return false;
+    }
     auto it = data.find(key);
     *len    = it == data.end() ? 0 : it->second.size();
     if (*len == 0 || *len > cap) return false;
@@ -65,7 +72,8 @@ class FakeNvs : public storage::Backend {
   bool write(const char* key, const uint8_t* d, size_t len) override {
     tried += std::strcmp(key, Controller::kModesKey) == 0;
     tried_latch += std::strcmp(key, storage::LatchStore::kKey) == 0;
-    if (fail_writes || (fail_key != nullptr && std::strcmp(key, fail_key) == 0)) return false;
+    if (on_write) on_write();
+    if (dead || fail_writes || (fail_key != nullptr && std::strcmp(key, fail_key) == 0)) return false;
     data[key].assign(d, d + len);
     return true;
   }
@@ -1248,6 +1256,277 @@ void test_no_latch_retry_during_a_test() {
   TEST_ASSERT_GREATER_THAN_UINT32(at_start, d.nvs.tried_latch);
 }
 
+// --- FW-32: the findings of FW-31's review -------------------------------------------------------
+
+alerts::AlertRecord save_failed(Device& d) {
+  alerts::AlertRecord r[alerts::kAlertCount];
+  const size_t        n = d.fw->reg.snapshot(r, alerts::kAlertCount);
+  for (size_t i = 0; i < n; ++i) {
+    if (r[i].id == AlertId::SaveFailed) return r[i];
+  }
+  return alerts::AlertRecord{};
+}
+
+// Acknowledged for the lock, it notifies again once a fault latch is at stake.
+void test_save_failed_notifies_again_when_its_reason_changes() {
+  Device d(ControlMode::Manual);
+  d.open();
+  d.nvs.fail_writes = true;
+  d.ctl().panelLock(true);
+  d.run_s(30);
+  TEST_ASSERT_TRUE(save_failed(d).active);
+  d.ctl().ack(AlertId::SaveFailed, alerts::AckSource::Remote, d.now());
+  uint32_t seq = d.fw->reg.notifySeq();
+  d.run_s(600);
+  TEST_ASSERT_EQUAL_UINT32(seq, d.fw->reg.notifySeq());  // the same reason stays quiet
+  d.plant.lamp_ok = false;
+  d.until([&] { return d.latched(AlertId::UvFault); }, 60, "no latch");
+  d.plant.lamp_ok = true;
+  seq = d.fw->reg.notifySeq();
+  d.run_s(60);
+  alerts::AlertRecord r = save_failed(d);
+  TEST_ASSERT_TRUE(r.active && !r.acked);
+  TEST_ASSERT_EQUAL_STRING_LEN("Fault latch", r.reason, 11);
+  TEST_ASSERT_EQUAL_UINT32(seq + 1, d.fw->reg.notifySeq());
+
+  // Button C acknowledges it along with the clear. The clear isn't saved either.
+  seq = d.fw->reg.notifySeq();
+  TEST_ASSERT_TRUE(d.ctl().panelClearShown(seq, d.now()));
+  d.run_s(600);
+  r = save_failed(d);
+  TEST_ASSERT_TRUE(r.active && !r.acked);
+  TEST_ASSERT_EQUAL_STRING_LEN("Fault clear", r.reason, 11);
+  TEST_ASSERT_EQUAL_UINT32(seq + 1, d.fw->reg.notifySeq());
+}
+
+// The same fault again, with the clear before it still unsaved.
+void test_relatch_after_an_unsaved_clear_says_latch() {
+  Device d(ControlMode::Auto);
+  latch_uv(d);
+  d.run_s(1);
+  d.nvs.fail_writes = true;
+  d.ctl().panelClear(d.now());
+  d.until_phase(Phase::On);
+  d.run_s(100);
+  TEST_ASSERT_EQUAL_STRING_LEN("Fault clear", save_failed(d).reason, 11);
+  d.plant.lamp_ok = false;
+  d.until([&] { return d.latched(AlertId::UvFault); }, 60, "no latch");
+  d.tick();
+  TEST_ASSERT_EQUAL_STRING_LEN("Fault latch", save_failed(d).reason, 11);
+}
+
+// Every way to close the valve, swept across the moment a retry falls due. No retry may be written
+// while Relay 1 is on and the logic wants it off. A first write of a new change may.
+void test_no_retry_ahead_of_a_close() {
+  enum class Close { Mains, SystemOff, Panel, Valve };
+  uint32_t retries = 0;
+  for (const char* key : {storage::LatchStore::kKey, Controller::kModesKey, Controller::kTestKey}) {
+    for (Close how : {Close::Mains, Close::SystemOff, Close::Panel, Close::Valve}) {
+      Device d(ControlMode::Auto);
+      if (key == storage::LatchStore::kKey) latch_uv(d);
+      d.run_s(1);
+      d.nvs.fail_key = key;
+      if (key == storage::LatchStore::kKey) {
+        d.ctl().panelClear(d.now());
+        d.until_phase(Phase::On);
+      } else if (key == Controller::kModesKey) {
+        d.open();
+        d.ctl().panelLock(true);
+      } else {
+        d.open();
+        d.off();
+        d.until([&] { return !d.k1; }, 60, "no test");
+        d.ctl().systemCommand(SystemCmd::On, d.now());
+        d.until_phase(Phase::On);
+      }
+      d.run_s(1200);  // a retry every 5 min by now
+      uint32_t writes = 0;
+      d.nvs.on_write  = [&] { ++writes; };
+      d.until([&] { return writes != 0; }, 302, "no retry");
+      for (uint32_t ms = 297000; ms < 300600; ms += 200) {  // finer than a tick
+        d.nvs.on_write = nullptr;
+        d.run_ms(ms);
+        uint32_t early = 0;
+        const uint32_t rev = d.ctl().interlock().modesRevision();
+        d.nvs.on_write = [&] {
+          const auto& i = d.ctl().interlock();
+          if (d.k1 && !i.outputs().valve_relay && i.modesRevision() == rev) ++early;
+        };
+        switch (how) {
+          case Close::Mains:     d.mains_lost = true; break;
+          case Close::SystemOff: d.off(); break;
+          case Close::Panel:     d.ctl().panelShutdown(d.now()); break;
+          case Close::Valve:     d.ctl().valveCommand(interlock::ValveCmd::Closed, d.now()); break;
+        }
+        // Up to the relay only: what's written after that holds nothing up.
+        d.until([&] { return !d.k1; }, 60, "not closed");
+        TEST_ASSERT_EQUAL_UINT32(0, early);
+        d.mains_lost   = false;
+        d.nvs.on_write = nullptr;
+        d.ctl().systemCommand(SystemCmd::On, d.now(), Source::Panel);
+        d.until_phase(Phase::On);
+        d.run_s(1200);
+        writes         = 0;
+        d.nvs.on_write = [&] { ++writes; };
+        d.until([&] { return writes != 0; }, 302, "retries stopped");
+        ++retries;
+      }
+      d.nvs.on_write = nullptr;
+      d.nvs.fail_key = nullptr;
+      d.run_s(301);
+      TEST_ASSERT_FALSE(d.ctl().latchesUnsaved() || d.ctl().modesUnsaved());
+    }
+  }
+  TEST_ASSERT_EQUAL_UINT32(3 * 4 * 18, retries);
+}
+
+// A saved latch, a power cut, and flash that can't be read: closed, and only the panel ends it.
+void test_latch_read_error_fails_closed() {
+  for (ControlMode m : kModes) {
+    for (Kind k : kResets) {
+      for (bool had_latch : {false, true}) {
+        Device d(m);
+        if (had_latch) {
+          latch_uv(d);
+        } else {
+          d.open();
+        }
+        d.run_s(5);
+        d.nvs.read_error = storage::LatchStore::kKey;
+        d.boot(k);
+        for (AlertId id : kLatches) TEST_ASSERT_TRUE(d.latched(id));
+        TEST_ASSERT_FALSE(d.k1);  // a warm reset may still hold UV
+        // Written at once: the next boot reads the same, whatever it read this time.
+        TEST_ASSERT_FALSE(d.ctl().latchesUnsaved());
+        d.nvs.read_error = nullptr;
+        d.boot(Kind::Cold);
+        for (AlertId id : kLatches) TEST_ASSERT_TRUE(d.latched(id));
+        d.run_s(300);
+        TEST_ASSERT_FALSE(d.k1);
+        expect(Result::Rejected, "interlock: uv_fault",
+               d.ctl().systemCommand(SystemCmd::On, d.now()));
+        d.ctl().panelClear(d.now());
+        d.boot(Kind::Cold);
+        TEST_ASSERT_FALSE(d.ctl().interlock().anyLatch());
+        d.open();
+      }
+    }
+  }
+}
+
+// NVS that never opened: every latch set, off and unlocked, and it says so.
+void test_nvs_that_does_not_open() {
+  Device d(ControlMode::Auto);
+  d.open();
+  d.nvs.dead = true;
+  d.boot(Kind::Cold);
+  for (AlertId id : kLatches) TEST_ASSERT_TRUE(d.latched(id));
+  TEST_ASSERT_TRUE(d.fw->reg.listed(AlertId::ConfigReset));
+  d.run_s(300);
+  d.expect_off();
+  TEST_ASSERT_TRUE(d.ctl().latchesUnsaved());
+  TEST_ASSERT_TRUE(save_failed(d).active);
+  TEST_ASSERT_EQUAL_STRING_LEN("Fault latch", save_failed(d).reason, 11);
+}
+
+// "Not found" is still no latch.
+void test_brand_new_unit_has_no_latch() {
+  Device d(ControlMode::Auto);
+  TEST_ASSERT_FALSE(d.ctl().interlock().anyLatch());
+  TEST_ASSERT_EQUAL(0, d.nvs.data.count(storage::LatchStore::kKey));
+}
+
+// The other records: a read error counts as unreadable, never as missing.
+void test_read_errors_of_other_records() {
+  Device d(ControlMode::Auto);
+  d.open();
+  d.nvs.read_error = Controller::kModesKey;
+  d.boot(Kind::Cold);
+  TEST_ASSERT_TRUE(d.fw->reg.listed(AlertId::ConfigReset));
+  d.run_s(300);
+  d.expect_off();
+
+  // A test record that can't be read reads as never run, and isn't written over.
+  Device t(ControlMode::Auto);
+  t.open();
+  t.off();
+  t.run_s(10);
+  TEST_ASSERT_TRUE(t.result() == TestResult::Passed);
+  const auto stored = t.nvs.data[Controller::kTestKey];
+  t.nvs.read_error  = Controller::kTestKey;
+  t.boot(Kind::Cold);
+  t.run_s(10);
+  TEST_ASSERT_TRUE(t.result() == TestResult::None);
+  TEST_ASSERT_TRUE(stored == t.nvs.data[Controller::kTestKey]);
+}
+
+// A clear made before the inputs settle reaches the reset's record, so a second reset can't undo it.
+void test_clear_before_the_inputs_settle() {
+  for (ControlMode m : kModes) {
+    for (Kind k : {Kind::Planned, Kind::Crash}) {
+      Device d(m);
+      latch_uv(d);
+      d.run_s(5);
+      d.bus_dead = true;
+      d.boot(k);
+      d.run_s(2);
+      TEST_ASSERT_TRUE(d.latched(AlertId::UvFault));
+      d.ctl().panelClear(d.now());
+      d.run_s(1);
+      TEST_ASSERT_FALSE(d.ctl().latchesUnsaved());
+      d.boot(k);
+      TEST_ASSERT_FALSE(d.ctl().interlock().anyLatch());
+
+      // Without flash the latch still comes back: there it's on the safe side.
+      Device f(m);
+      latch_uv(f);
+      f.run_s(5);
+      f.bus_dead = true;
+      f.boot(k);
+      f.nvs.fail_writes = true;
+      f.ctl().panelClear(f.now());
+      f.run_s(1);
+      f.boot(k);
+      TEST_ASSERT_TRUE(f.latched(AlertId::UvFault));
+    }
+  }
+}
+
+// The retries run before the interlock does, too.
+void test_retry_before_the_inputs_settle() {
+  Device d(ControlMode::Auto);
+  d.open();
+  d.nvs.fail_writes = true;
+  latch_uv(d);
+  d.bus_dead = true;
+  d.boot(Kind::Crash);
+  TEST_ASSERT_TRUE(d.latched(AlertId::UvFault));
+  d.run_s(20);
+  TEST_ASSERT_TRUE(d.ctl().latchesUnsaved());
+  TEST_ASSERT_FALSE(d.snap().started);
+  TEST_ASSERT_TRUE(save_failed(d).active);
+  d.nvs.fail_writes = false;
+  d.run_s(60);
+  TEST_ASSERT_FALSE(d.snap().started);
+  TEST_ASSERT_FALSE(d.ctl().latchesUnsaved());
+  TEST_ASSERT_FALSE(save_failed(d).active);
+  d.boot(Kind::Cold);
+  TEST_ASSERT_TRUE(d.latched(AlertId::UvFault));
+}
+
+// flush() with only a latch owed.
+void test_flush_reports_an_unsaved_latch() {
+  Device d(ControlMode::Manual);
+  latch_uv(d);
+  d.run_s(5);
+  d.nvs.fail_key = storage::LatchStore::kKey;
+  d.ctl().panelClear(d.now());
+  TEST_ASSERT_FALSE(d.ctl().modesUnsaved());
+  TEST_ASSERT_FALSE(d.ctl().flush(d.now()));
+  d.nvs.fail_key = nullptr;
+  TEST_ASSERT_TRUE(d.ctl().flush(d.now()));
+}
+
 // Written on the first boot, so once it's missing later, it was lost.
 void test_missing_modes_record() {
   auto alert = [](Device& d) { return d.fw->reg.listed(AlertId::ConfigReset); };
@@ -1550,6 +1829,16 @@ int main(int, char**) {
   RUN_TEST(test_failed_latch_saves_alert_and_back_off);
   RUN_TEST(test_flush_saves_a_latch);
   RUN_TEST(test_no_latch_retry_during_a_test);
+  RUN_TEST(test_save_failed_notifies_again_when_its_reason_changes);
+  RUN_TEST(test_relatch_after_an_unsaved_clear_says_latch);
+  RUN_TEST(test_no_retry_ahead_of_a_close);
+  RUN_TEST(test_latch_read_error_fails_closed);
+  RUN_TEST(test_nvs_that_does_not_open);
+  RUN_TEST(test_brand_new_unit_has_no_latch);
+  RUN_TEST(test_read_errors_of_other_records);
+  RUN_TEST(test_clear_before_the_inputs_settle);
+  RUN_TEST(test_retry_before_the_inputs_settle);
+  RUN_TEST(test_flush_reports_an_unsaved_latch);
   RUN_TEST(test_missing_modes_record);
   RUN_TEST(test_system_answers);
   RUN_TEST(test_planned_flag);

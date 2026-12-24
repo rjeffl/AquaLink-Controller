@@ -1,8 +1,8 @@
 # AquaLink — Water System Controller PRD
 
-**Version:** 0.32
+**Version:** 0.33
 **Date:** 2026-12-24
-**Supersedes:** v0.31 (2026-12-24). Earlier versions are in [`archive/`](./archive/) and git history
+**Supersedes:** v0.32 (2026-12-24). Earlier versions are in [`archive/`](./archive/) and git history
 **Status:** Draft for review
 **Review record:** [`archive/AquaLink-PRD-v0.2-review.md`](./archive/AquaLink-PRD-v0.2-review.md)
 **Hardware selection:** [`Hardware-selection-v0.4.md`](./Hardware-selection-v0.4.md),
@@ -12,6 +12,10 @@ below are not used in this document)
 **Implementation plan:** [`Implementation-plan.md`](./Implementation-plan.md)
 **MQTT and interface contract:** [`mqtt-contract.md`](./mqtt-contract.md)
 
+> **Changes from v0.32.** From the review of FW-31 (FW-32, FR-UV7). If flash gives an error when the latches are read,
+> every latch is set. That used to read as no latch, and in `auto` the valve could open. No retry of a failed save
+> comes ahead of a valve change.
+>
 > **Changes from v0.31.** The thermistor input circuit is settled (§6.2, D33). Each channel gains a 1 kΩ
 > series resistor, so a probe lead shorted to earthed metal can't pull down the transducers' 5 V, and a
 > 100 nF capacitor at the input. FR-T2 allows for the series resistor in the conversion and in the
@@ -686,9 +690,13 @@ closed and the fault remains displayed.
   to 5 min, and at once with each new latch or clear. It tries a last time before a planned restart. After three failed
   writes in a row, about 15 s, `save_failed` is raised until one succeeds. FR-A8's record also keeps the latch through a
   warm reset. Only a power cut before a write succeeds can lose it.
+- **If flash can't be read at boot,** or the record is damaged, every latch is set, with its raised time unknown. After a
+  read error that is saved too, so a later boot that can read flash doesn't undo it. Only "no such record" counts as no
+  latch, as on a new unit.
 - **A panel clear is saved the same way.** Until a write succeeds, any reset brings the fault back, and it needs another
   clear at the panel. That's deliberate: a fault that comes back is safer than one that's lost.
-- **A retry changes no latch.** It only writes what's in force.
+- **A retry changes no latch.** It only writes what's in force. It waits while an interlock test runs, and while a valve
+  change hasn't reached the relay yet. The first write of a new latch doesn't wait.
 
 **FR-UV8. UV sense plausibility.** With UV power off, the Viqua relay is unenergized, so NC
 is closed and DI 2 must read not-ready. **If DI 2 reads ready while UV power has been off for
@@ -1675,7 +1683,8 @@ and viewable in HA or the console. Thresholds and intervals are settable over MQ
 - **Console only** (FR-DX6): calibration constants, the device ID, network and broker credentials, passwords,
   Modbus commissioning and the bench data reset.
 
-**FR-C2.** Config schema versioned, with defined migration or reset-with-warning on mismatch.
+**FR-C2.** Config schema versioned, with defined migration or reset-with-warning on mismatch. If flash gives a read
+error, the defaults apply with the same warning, and the stored settings stay for the next boot unless one is changed first.
 
 **FR-C3. Pressure calibration.** Two-point offset and span per channel against a reference
 gauge. Two points are enough for the Waveshare: BN-06 left at most 0.16 psi of error across

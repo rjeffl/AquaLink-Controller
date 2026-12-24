@@ -12,7 +12,9 @@
 // - **"latch"**: the safety latches the interlock owns (FR-UV7). Written through on every
 //   change, never throttled. A write that failed is owed: unsaved() says so, and the
 //   controller calls save() until one succeeds (FW-31). A latch record that can't be read back sets every latch:
-//   a lost latch would reopen the valve after a fault, so the store fails closed.
+//   a lost latch would reopen the valve after a fault, so the store fails closed. After a read
+//   error (FW-32) that is owed to flash too: the record there may be sound and hold less, and a
+//   fault that comes now is already set, so nothing else would write it.
 
 #pragma once
 
@@ -27,7 +29,11 @@ namespace aqualink::storage {
 class Backend {
  public:
   virtual ~Backend() = default;
-  // Reads the record into buf. False if absent or larger than cap; *len is its size.
+  // What read() puts in *len when it can't tell whether there's a record, or what's in it.
+  // Not 0, so a caller that only looks for "absent" takes the record as there and unreadable.
+  static constexpr size_t kReadError = SIZE_MAX;
+  // Reads the record into buf, and its size into *len. False with *len 0 only if there's certainly no
+  // record, with *len above cap if it's too large, and with kReadError on any other failure.
   virtual bool read(const char* key, uint8_t* buf, size_t cap, size_t* len) = 0;
   // Writes and commits the whole record. False on any failure.
   virtual bool write(const char* key, const uint8_t* data, size_t len) = 0;
@@ -60,6 +66,7 @@ enum class LoadStatus : uint8_t {
   Loaded,     // current schema
   Migrated,   // older schema, migrated forward
   Reset,      // unreadable, newer than this firmware, or no migration path: defaults
+  ReadError,  // flash gave an error, so the record may be sound: defaults, and it's left alone
 };
 const char* wire(LoadStatus s);
 
@@ -101,8 +108,11 @@ class ConfigStore {
               size_t n_steps = kMigrationCount);
 
   // Reads "cfg" into the config. After a migration, reset or defaulted setting the record
-  // is left dirty, so it's rewritten in the current schema.
+  // is left dirty, so it's rewritten in the current schema. After a read error it isn't: the next
+  // boot may read it. A setting changed before then does replace it.
   LoadReport load(uint32_t mono_ms);
+  // What's in force now needs no commit. For start-up's own changes after a read error.
+  void       leaveStored();
 
   // Commits when due. Call from the `store` task, and more often is harmless.
   void service(uint32_t mono_ms);
@@ -148,7 +158,7 @@ bool latch_index(alerts::AlertId id, size_t* out);
 enum class LatchLoad : uint8_t {
   Empty,    // no record: nothing latched
   Loaded,
-  Corrupt,  // unreadable: every latch set, raised time unknown
+  Corrupt,  // unreadable, or a read error: every latch set, raised time unknown
 };
 
 class LatchStore {
@@ -169,8 +179,9 @@ class LatchStore {
   // never changes a latch. True if nothing is owed any more.
   bool unsaved() const { return unsaved_; }
   bool save() { return !unsaved_ || write(); }
-  // A latch is set that flash isn't known to have: a power cut would lose it.
-  bool latchUnsaved() const { return (mask_ & ~saved_mask_) != 0; }
+  // A latch has been set since the last good write: a power cut could lose it. If the same fault was
+  // cleared and that clear is owed too, flash still has the older one.
+  bool latchUnsaved() const { return owed_mask_ != 0; }
 
   bool    isSet(alerts::AlertId id) const;
   int64_t raisedUnix(alerts::AlertId id) const;  // 0 if unknown or not set
@@ -182,7 +193,7 @@ class LatchStore {
 
   Backend& be_;
   uint8_t  mask_ = 0;
-  uint8_t  saved_mask_ = 0;  // as last read or written
+  uint8_t  owed_mask_  = 0;  // latches set since the last good write
   bool     unsaved_    = false;
   int64_t  raised_[kLatchCount] = {};
   uint32_t write_failures_      = 0;

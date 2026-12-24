@@ -8,11 +8,12 @@ One file per bench task: `<task-id>.md`, such as `BN-03.md`. Tasks are defined i
 Update this section whenever the bench wiring or the image on it changes, so the next
 session starts from what's actually on the bench.
 
-**As of 2026-12-24, after all 18 FW-30 bench steps:**
+**As of 2026-12-24, after the FW-31 and FW-32 bench steps:**
 
-- **Image (2026-12-24):** `env:stamplc` from `fw-30-panel-lock` (`784efb7`), running from
-  `ota_1`. `ota_0` has `7243ed9`, from before the review's fixes. `pressure` is at `observe`; every other feature is `off`. `buzzer` is on, and
-  stays on for the install (Jeff, 2026-12-22).
+- **Image (2026-12-24):** `env:stamplc` from `fw-32-latch-cleanup` (`70ac761`), running from
+  `ota_0`. `ota_1` has `784efb7` (FW-30). `pressure` is at `observe`; every other feature is `off`. `buzzer` is on, and
+  stays on for the install (Jeff, 2026-12-22). It was found off on 2026-12-24 and turned on again
+  ([`FW-31.md`](./FW-31.md)).
   Reset options: hold UV, and **close** the valve (changed at the panel, 2026-12-20; the default is
   reopen). Spare `relay4` is enabled. P1 and P2 hold the spare MIPAN's calibration, against an
   unverified gauge. USB is unplugged; WiFi at 192.168.2.50 (DHCP; it was .162), TCP console on port 2323 (password set
@@ -23,7 +24,7 @@ session starts from what's actually on the bench.
   Turn UV on before K4: ready with UV off latches `uv_sense_fault`. With UV on and ready, turning K4 off
   latches `uv_fault`; turn UV off before clearing it, or it latches again. To shut down, turn the water system off,
   then K4 off within `uv_sense_settle_s` (5 s).
-  Last checked 2026-12-24 17:12 UTC. DI 3 (mains) read on 2026-12-22.
+  Last checked 2026-12-24 18:35 UTC. DI 3 (mains) read on 2026-12-22.
 - **Power:**
   - Controller: the StamPLC AC module, through its 120 V breaker. 12.22 V on the DC terminal
     (2026-12-11). The box powers down only as a whole, because the AC module can't be unplugged.
@@ -47,7 +48,7 @@ session starts from what's actually on the bench.
 - **Not fitted:** a second transducer, an SD card (D29).
 - **K4 follower:** `firmware/scripts/viqua_follow.py <host> <log file>` turns K4 off about 1 s after UV power goes off, and
   logs `status`. `--run '<command>'` sends console commands. Turn K4 on from HA.
-- **Next:** [`FW-31.md`](./FW-31.md), after its review.
+- **Next:** BN-09, once its other dependencies are done.
 - **Bench tool:** `firmware/scripts/mbpoll.py <seconds> <interval> <out.csv>` logs AI1–AI4
   over the TCP console.
 

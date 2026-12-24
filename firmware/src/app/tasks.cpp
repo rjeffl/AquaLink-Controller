@@ -1834,7 +1834,7 @@ void start(controller::BootReason reason, int64_t rtc_unix, const char* fw,
     LOG_W("app", "wall unknown: rtc unset");
   }
 
-  if (!g_nvs.begin()) LOG_E("app", "nvs open failed: defaults, latches in RAM only");
+  if (!g_nvs.begin()) LOG_E("app", "nvs open failed: defaults, every latch set");
   const storage::LoadReport rep = g_cfg_store.load(millis());
 #if AQUALINK_HAVE_SECRETS
   if (!config::net_configured(g_cfg.net())) {
@@ -1855,6 +1855,8 @@ void start(controller::BootReason reason, int64_t rtc_unix, const char* fw,
   }
 #endif
 #endif
+  // The seeds above must not replace a record that may be sound.
+  if (rep.status == storage::LoadStatus::ReadError) g_cfg_store.leaveStored();
   g_trial = ota::running_pending();
   LOG_I("app", "slot=%s trial=%d", ota::running_label(), g_trial);
   LOG_I("app", "config %s schema=%u", storage::wire(rep.status),
