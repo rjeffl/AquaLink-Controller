@@ -476,7 +476,8 @@ void Controller::pumpTick(uint32_t t_ms, Now now) {
   pump::Inputs in;
   in.t_ms = t_ms;
   in.di4  = pumpDi4();
-  if (measures(config::Feature::Pressure)) {
+  in.pressure = measures(config::Feature::Pressure);
+  if (in.pressure) {
     const pressure::Channel p1 = pressure_.view().p[0];
     if (p1.valid) in.p1_psi = p1.psi;
   }
@@ -717,8 +718,16 @@ interlock::CmdResult Controller::hydrantCommand(bool, Now) {
 interlock::CmdResult Controller::filterReplaced(Now) {
   return {interlock::Result::Rejected, "unknown_value"};
 }
-interlock::CmdResult Controller::resetBaseline(Baseline, Now) {
-  return {interlock::Result::Rejected, "unknown_value"};
+// Reset at once, even if the write fails: that's logged and tried again, as for the lamp.
+interlock::CmdResult Controller::resetBaseline(Baseline b, Now now) {
+  switch (b) {
+    case Baseline::PumpStart:   pump_.resetStart(now);   break;
+    case Baseline::PumpCurrent: pump_.resetCurrent(now); break;
+    case Baseline::DpOffset:    pressure_.forget(now);   break;
+    case Baseline::AwayDecay:  // FW-16
+    case Baseline::Count:       return {interlock::Result::Rejected, "unknown_value"};
+  }
+  return {interlock::Result::Accepted, ""};
 }
 
 alerts::AckResult Controller::ack(alerts::AlertId id, alerts::AckSource src, Now now) {

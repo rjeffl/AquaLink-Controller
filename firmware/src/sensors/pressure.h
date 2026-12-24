@@ -111,7 +111,8 @@ class Pipeline {
   // Resolves its alerts and forgets readings and timers. The auto-zero history stays.
   void stop(clock::Now now);
 
-  // FR-C9 clears the history. Persists at once; returns the write's result.
+  // FR-C9 and `reset_baseline` `dp_offset` (contract §4.4) clear the history. Persists at once;
+  // returns the write's result.
   bool forget(clock::Now now);
   // Before a planned restart. True if nothing was pending or the write succeeded.
   bool flush(clock::Now now);

@@ -12,7 +12,8 @@
 // - **Operating settings** (D40): `control_mode`, the FR-A8 reset settings, the feature settings
 //   (FR-C8), the spare I/O enables (FR-A9, FR-DI4) and the per-alert log-only settings. Set one at
 //   a time with `cmd/setting` (contract §4.6a), or from the console.
-// - **Local settings**: `device_id`, the Droplet's topic prefix, calibration and credentials. Set only from the service console
+// - **Local settings**: `device_id`, the Droplet's topic prefix, calibration (the CT gain
+//   included) and credentials. Set only from the service console
 //   (FR-C1, FR-DX6).
 // No key in the tunable table reaches the last two.
 
@@ -136,6 +137,13 @@ inline constexpr size_t kDropletPrefixMax       = 32;
 inline constexpr char   kDefaultDropletPrefix[] = "droplet-49B0";
 bool valid_droplet_prefix(const char* p);
 
+// The CT's output at the Waveshare, in volts per amp (FR-WP1, BN-07). Calibration: compare `current_a`
+// with a clamp meter after replacing the CT or the Waveshare.
+inline constexpr float kCtGainDefault = 0.473f;
+inline constexpr float kCtGainMin     = 0.30f;
+inline constexpr float kCtGainMax     = 0.70f;
+bool valid_ct_gain(float v_per_a);  // false for NaN
+
 // Network credentials (contract §1.5, FW-07). Local settings: set from the panel or the
 // service console, never over MQTT, never published. Printable ASCII only, no spaces in
 // the console's form, so a value is one console word.
@@ -234,6 +242,8 @@ class Config {
   bool        setDeviceId(const char* id);
   const char* dropletPrefix() const { return droplet_prefix_; }
   bool        setDropletPrefix(const char* p);
+  float       ctGain() const { return ct_gain_; }
+  bool        setCtGain(float v_per_a);
   const ChannelCal& calibration(size_t ch) const { return cal_[ch < kCalChannels ? ch : 0]; }
   bool              setCalibration(size_t ch, const ChannelCal& cal);
   ProbeCal probeCal(size_t i) const;          // nominal while uncalibrated
@@ -267,6 +277,7 @@ class Config {
   AlertNotify notify_[alerts::kAlertCount];
   char        device_id_[kDeviceIdMax + 1];
   char        droplet_prefix_[kDropletPrefixMax + 1];
+  float       ct_gain_;
   ChannelCal  cal_[kCalChannels];
   ProbeCal    probe_cal_[kProbeCals];
   NetSettings net_;

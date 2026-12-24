@@ -62,6 +62,7 @@ struct Unit {
   // Bus and transducers.
   bool   bus = true;
   double p1 = 50, p2 = 48, rail = 5000;
+  double amps = 0;       // AI4
   bool   noise = false;  // garbage on every channel
 
   explicit Unit(FeatureMode m = FeatureMode::Off) {
@@ -80,6 +81,7 @@ struct Unit {
       f.mv[0] = static_cast<uint16_t>((0.1 + 0.8 * p1 / 100) * rail + pass % 3);
       f.mv[1] = static_cast<uint16_t>((0.1 + 0.8 * p2 / 100) * rail + pass % 2);
       f.mv[2] = static_cast<uint16_t>(rail);
+      f.mv[3] = static_cast<uint16_t>(amps * 473);
       if (noise) {
         for (int i = 0; i < 8; ++i) f.mv[i] = static_cast<uint16_t>((pass * 7919u + i * 104729u) % 11000);
       }
@@ -303,7 +305,7 @@ void test_rail_alert_returns_with_its_feature() {
   TEST_ASSERT_TRUE(u.rec(AlertId::TransducerRail)->active);
 }
 
-// Until their tasks ship, a slot reads unknown at every setting, and the pump stays on DI 4.
+// Until their tasks ship, a slot reads unknown at every setting.
 void test_slots_measure_nothing() {
   Unit u;
   for (size_t f = 0; f < config::kFeatureCount; ++f) {
@@ -312,34 +314,77 @@ void test_slots_measure_nothing() {
   u.plant.pump = true;
   u.run_s(60);
   auto s = u.snap();
-  TEST_ASSERT_EQUAL(1, s.pump_on);
-  TEST_ASSERT_TRUE(s.pump.source == pump::Source::Di4);
+  // `pump` reads the CT, and with no thresholds set it can't say (FW-14).
+  TEST_ASSERT_EQUAL(-1, s.pump_on);
+  TEST_ASSERT_TRUE(s.pump.source == pump::Source::Ct);
   TEST_ASSERT_EQUAL(-1, s.droplet.fresh);
   TEST_ASSERT_EQUAL(-1, s.power.mains);
   TEST_ASSERT_EQUAL(-1, s.leaks.unmetered_draw);
   TEST_ASSERT_TRUE(s.temperature.p[0].f != s.temperature.p[0].f);
-  u.plant.pump = false;
-  u.run_s(3);
-  TEST_ASSERT_EQUAL(0, u.snap().pump_on);
   TEST_ASSERT_TRUE(u.ctl.flush(u.now()));
   TEST_ASSERT_TRUE(u.ctl.benchDataReset(u.now()));
   // The commands of later tasks do nothing (contract §4.7).
   for (const interlock::CmdResult& r :
        {u.ctl.hydrantCommand(true, u.now()), u.ctl.filterReplaced(u.now()),
-        u.ctl.resetBaseline(controller::Baseline::PumpStart, u.now())}) {
+        u.ctl.resetBaseline(controller::Baseline::AwayDecay, u.now())}) {
     TEST_ASSERT_TRUE(r.result == interlock::Result::Rejected);
     TEST_ASSERT_EQUAL_STRING("unknown_value", r.reason);
   }
 }
 
+// FW-14: AI4 decides `pump_on` once `pump` is `on` and commissioned, DI 4 until then, and a dead CT is
+// unknown, which stops the tripped-state detection. The three resets work and `away_decay` is FW-16's.
+void test_pump_on_follows_the_ct() {
+  Unit u(FeatureMode::On);
+  const config::Change c[] = {{config::Key::PumpOnA, 3.0}, {config::Key::PumpOffA, 2.0}};
+  TEST_ASSERT_TRUE(u.ctl.configCommand(c, 2).result == interlock::Result::Accepted);
+  u.plant.pump = true;
+  u.ctl.setFeature(Feature::Pump, FeatureMode::Observe, u.now());
+  u.run_s(5);
+  TEST_ASSERT_EQUAL(1, u.snap().pump_on);
+  TEST_ASSERT_EQUAL(0, u.snap().pump.running);
+  u.ctl.setFeature(Feature::Pump, FeatureMode::On, u.now());
+  TEST_ASSERT_EQUAL(0, u.snap().pump_on);
+  u.amps = 8;
+  u.run_s(5);
+  TEST_ASSERT_EQUAL(1, u.snap().pump_on);
+  TEST_ASSERT_TRUE(u.snap().pressure.draw);
+  // The pump runs on and AI4 goes dead.
+  u.amps = 0;
+  for (int i = 0; i < 40; ++i) {
+    u.p1 += 0.6;
+    u.run_s(2);
+  }
+  TEST_ASSERT_EQUAL(-1, u.snap().pump_on);
+  TEST_ASSERT_TRUE(u.rec(AlertId::CtFault)->active);
+  u.p1 = u.p2 = 5;
+  u.run_s(200);
+  TEST_ASSERT_TRUE(u.snap().pressure.low == Low::Alarm);  // never `tripped`
+  u.ctl.setFeature(Feature::Pump, FeatureMode::Off, u.now());
+  TEST_ASSERT_EQUAL(1, u.snap().pump_on);
+  TEST_ASSERT_NULL(u.rec(AlertId::CtFault));
+
+  using controller::Baseline;
+  for (Baseline b : {Baseline::PumpStart, Baseline::PumpCurrent, Baseline::DpOffset}) {
+    TEST_ASSERT_TRUE(u.ctl.resetBaseline(b, u.now()).result == interlock::Result::Accepted);
+  }
+  Unit o(FeatureMode::Observe);
+  o.run_s(200);
+  TEST_ASSERT_TRUE(o.snap().pressure.have_offset);
+  o.ctl.resetBaseline(Baseline::DpOffset, o.now());
+  TEST_ASSERT_FALSE(o.snap().pressure.have_offset);
+}
+
 // One unit has every feature off and the other has every feature at `on`. Through an opening,
 // a long mains outage, a UV fault, a clear and a panel shutdown, the relays, the states, the latches
-// and the warm-reset record agree at every pass: no module has a way to the interlock yet.
+// and the warm-reset record agree at every pass, pump starts that never settle included: no module has a way to the interlock.
 void test_no_slot_moves_a_relay() {
   Unit u[2];
   for (size_t f = 0; f < config::kFeatureCount; ++f) {
     u[1].ctl.setFeature(static_cast<Feature>(f), FeatureMode::On, u[1].now());
   }
+  const config::Change set[] = {{config::Key::PumpOnA, 3.0}, {config::Key::PumpOffA, 2.0}};
+  for (Unit& x : u) x.ctl.configCommand(set, 2);
   bool opened = false, latched = false, open_without_mains = false;
   for (uint32_t i = 0; i < 25 * 1800; ++i) {
     const uint32_t s = i / 25;
@@ -347,6 +392,7 @@ void test_no_slot_moves_a_relay() {
       if (i == 25 * 2) x.ctl.uvCommand(interlock::UvCmd::On, x.now());
       if (i == 25 * 3) x.ctl.valveCommand(interlock::ValveCmd::OpenRequest, x.now());
       x.plant.pump    = s % 150 < 60;
+      x.amps          = s % 150 >= 60 ? 0 : s % 300 < 150 && s % 150 < 5 ? 21 : 8;
       x.plant.mains   = s < 300 || s > 700;
       x.plant.lamp_ok = s < 900 || s > 950;
       if (i == 25 * 1000) x.ctl.panelClear(x.now());
@@ -388,6 +434,7 @@ int main(int, char**) {
   RUN_TEST(test_front_end_runs_for_each_feature);
   RUN_TEST(test_rail_alert_returns_with_its_feature);
   RUN_TEST(test_slots_measure_nothing);
+  RUN_TEST(test_pump_on_follows_the_ct);
   RUN_TEST(test_no_slot_moves_a_relay);
   return UNITY_END();
 }

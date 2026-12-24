@@ -18,6 +18,7 @@
 //   107      spare I/O enables (FW-26); data = u8, bit n = config::Spare n. Absent or
 //            unreadable = all off
 //   108      the Droplet's topic prefix (FW-13); data = the characters, no NUL. Absent = the default
+//   109      the CT gain (FW-14); data = V per A f32. Absent = the default
 //   110 + ch calibration for channel ch; data = n u8, then n × (volts f32, psi f32)
 //   120 + f  feature setting (FW-25), f = config::Feature; data = u8 (0 off, 1 observe, 2 on).
 //            Absent or unreadable = off
@@ -65,6 +66,7 @@ constexpr uint8_t kIdValveReset  = 105;
 constexpr uint8_t kIdAlertNotify = 106;
 constexpr uint8_t kIdSpares      = 107;
 constexpr uint8_t kIdDropletPrefix = 108;
+constexpr uint8_t kIdCtGain      = 109;
 constexpr uint8_t kIdCalBase     = 110;
 constexpr uint8_t kIdFeatureBase = 120;
 constexpr uint8_t kIdProbeCal    = 130;
@@ -200,6 +202,9 @@ size_t encode_config(const Config& cfg, uint8_t* out, size_t cap) {
   if (!put_record(out, cap, &pos, kIdDropletPrefix, reinterpret_cast<const uint8_t*>(prefix),
                   std::strlen(prefix)))
     return 0;
+  uint8_t gain[4];
+  putf32(gain, cfg.ctGain());
+  if (!put_record(out, cap, &pos, kIdCtGain, gain, sizeof gain)) return 0;
   {
     const config::NetSettings& n = cfg.net();
     uint8_t net[5 * (1 + 64) + 2];
@@ -365,6 +370,8 @@ LoadReport decode_config(const uint8_t* data, size_t len, Config& cfg, const Mig
       const bool fits = n <= config::kDropletPrefixMax;
       if (fits) std::memcpy(s, d, n);
       if (!fits || std::strlen(s) != n || !cfg.setDropletPrefix(s)) ++r.defaulted;
+    } else if (id == kIdCtGain) {
+      if (n != 4 || !cfg.setCtGain(getf32(d))) ++r.defaulted;
     } else if (id == kIdNet) {
       config::NetSettings net{};
       char* fields[] = {net.wifi_ssid, net.wifi_pass, net.mqtt_host, net.mqtt_user,

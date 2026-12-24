@@ -232,6 +232,8 @@ bool valid_droplet_prefix(const char* p) {
   return n >= 1;
 }
 
+bool valid_ct_gain(float v_per_a) { return v_per_a >= kCtGainMin && v_per_a <= kCtGainMax; }
+
 bool valid_cal(const ChannelCal& cal) {
   if (cal.n > kCalMaxPoints) return false;
   for (size_t i = 0; i < cal.n; ++i) {
@@ -292,6 +294,7 @@ void Config::reset() {
   for (AlertNotify& n : notify_) n = AlertNotify::Default;
   std::snprintf(device_id_, sizeof device_id_, "%s", kDefaultDeviceId);
   std::snprintf(droplet_prefix_, sizeof droplet_prefix_, "%s", kDefaultDropletPrefix);
+  ct_gain_ = kCtGainDefault;
   std::memset(cal_, 0, sizeof cal_);
   std::memset(probe_cal_, 0, sizeof probe_cal_);
   std::memset(&net_, 0, sizeof net_);
@@ -449,6 +452,14 @@ bool Config::setDropletPrefix(const char* p) {
   if (!valid_droplet_prefix(p)) return false;
   if (std::strcmp(p, droplet_prefix_) == 0) return true;
   std::snprintf(droplet_prefix_, sizeof droplet_prefix_, "%s", p);
+  ++revision_;
+  return true;
+}
+
+bool Config::setCtGain(float v_per_a) {
+  if (!valid_ct_gain(v_per_a)) return false;
+  if (v_per_a == ct_gain_) return true;
+  ct_gain_ = v_per_a;
   ++revision_;
   return true;
 }

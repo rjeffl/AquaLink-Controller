@@ -576,6 +576,18 @@ void test_discovery_follows_the_features() {
   }
 }
 
+// §6.2: the four baseline resets are settings, so HA lists them apart from the readings.
+void test_baseline_resets_are_config_entities() {
+  Modes modes;
+  fill(modes, config::FeatureMode::On);
+  const JsonDocument doc = all_groups("aqualink", "v", modes, kNoSpares);
+  for (const char* k : {"reset_baseline_pump_start", "reset_baseline_pump_current",
+                        "reset_baseline_away_decay", "reset_baseline_dp_offset"}) {
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("config", doc["cmps"][k]["ent_cat"], k);
+  }
+  TEST_ASSERT_TRUE(doc["cmps"]["filter_replaced"]["ent_cat"].isNull());
+}
+
 // FR-A9, FR-DI4: each spare's entity is offered only while it's enabled.
 void test_discovery_follows_the_spares() {
   Modes modes;
@@ -1144,6 +1156,7 @@ int main(int, char**) {
   RUN_TEST(test_discovery_run);
   RUN_TEST(test_unbuilt_features_read_null);
   RUN_TEST(test_feature_payloads_carry_values);
+  RUN_TEST(test_baseline_resets_are_config_entities);
   RUN_TEST(test_discovery_follows_the_spares);
   RUN_TEST(test_spare_payload);
   RUN_TEST(test_pressure_payload);

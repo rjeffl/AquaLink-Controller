@@ -197,6 +197,21 @@ void test_droplet_prefix_validation() {
   TEST_ASSERT_EQUAL_UINT32(rev + 1, c.revision());
 }
 
+void test_ct_gain() {
+  Config c;
+  TEST_ASSERT_EQUAL_FLOAT(0.473f, c.ctGain());
+  const uint32_t rev = c.revision();
+  for (float bad : {NAN, INFINITY, -INFINITY, 0.0f, -0.473f, 0.299f, 0.701f}) {
+    TEST_ASSERT_FALSE(c.setCtGain(bad));
+  }
+  TEST_ASSERT_TRUE(c.setCtGain(0.473f));
+  TEST_ASSERT_EQUAL_UINT32(rev, c.revision());
+  TEST_ASSERT_TRUE(c.setCtGain(0.30f) && c.setCtGain(0.70f));
+  TEST_ASSERT_EQUAL_UINT32(rev + 2, c.revision());
+  c.reset();
+  TEST_ASSERT_EQUAL_FLOAT(0.473f, c.ctGain());
+}
+
 void test_calibration_table() {
   Config     c;
   ChannelCal cal{};
@@ -224,7 +239,7 @@ void test_calibration_table() {
 void test_tunable_table_has_no_local_settings() {
   // FR-C1: control_mode, device_id and calibration aren't reachable as cmd/config keys.
   Key k;
-  for (const char* name : {"control_mode", "device_id", "droplet_prefix", "calibration", "cal_p1"}) {
+  for (const char* name : {"control_mode", "device_id", "droplet_prefix", "calibration", "cal_p1", "pump_gain", "ct_gain"}) {
     TEST_ASSERT_FALSE_MESSAGE(parse_key(name, &k), name);
   }
 }
@@ -244,6 +259,7 @@ int main(int, char**) {
   RUN_TEST(test_reset_settings);
   RUN_TEST(test_device_id_validation);
   RUN_TEST(test_droplet_prefix_validation);
+  RUN_TEST(test_ct_gain);
   RUN_TEST(test_calibration_table);
   RUN_TEST(test_tunable_table_has_no_local_settings);
   return UNITY_END();

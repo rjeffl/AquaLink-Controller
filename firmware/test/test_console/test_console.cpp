@@ -119,7 +119,7 @@ void test_net_commands() {
 // FW-19: credentials, device ID and the console password need `confirm` (FR-DX6).
 void test_guarded_commands_need_confirm() {
   const char* unguarded[] = {"net wifi home-net s3cret!", "net mqtt h 1883 aqualink pw",
-                             "device id well-2", "droplet prefix droplet-12CD", "console password longenough1",
+                             "device id well-2", "droplet prefix droplet-12CD", "pump gain 0.5", "console password longenough1",
                              "cal p1 0.5:0 4.5:100", "cal p1 clear"};
   for (const char* t : unguarded) TEST_ASSERT_TRUE_MESSAGE(parse(t).kind == Kind::Unknown, t);
 }
@@ -144,6 +144,17 @@ void test_droplet_prefix() {
   for (const char* t : {"droplet prefix confirm", "droplet prefix a/b confirm",
                         "droplet prefix # confirm", "droplet prefix + confirm",
                         "droplet prefix a b confirm", over.c_str()}) {
+    TEST_ASSERT_TRUE_MESSAGE(parse(t).kind == Kind::Unknown, t);
+  }
+}
+
+void test_pump_gain() {
+  const auto c = parse("pump gain 0.4812 confirm");
+  TEST_ASSERT_EQUAL(Kind::PumpGain, c.kind);
+  TEST_ASSERT_EQUAL_FLOAT(0.4812f, c.value);
+  for (const char* t : {"pump gain confirm", "pump gain nan confirm", "pump gain inf confirm",
+                        "pump gain 0.29 confirm", "pump gain 0.71 confirm", "pump gain 0.5x confirm",
+                        "pump gain -0.5 confirm", "pump gain 0.5 0.5 confirm"}) {
     TEST_ASSERT_TRUE_MESSAGE(parse(t).kind == Kind::Unknown, t);
   }
 }
@@ -294,6 +305,7 @@ int main(int, char**) {
   RUN_TEST(test_guarded_commands_need_confirm);
   RUN_TEST(test_device_and_console_password);
   RUN_TEST(test_droplet_prefix);
+  RUN_TEST(test_pump_gain);
   RUN_TEST(test_calibration);
   RUN_TEST(test_log_and_quit);
   RUN_TEST(test_ota_begin);
