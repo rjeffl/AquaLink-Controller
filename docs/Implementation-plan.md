@@ -1299,6 +1299,18 @@ are part of the full build and finish before BN-09.
   the DI 4 cross-check alongside.
 - **Done when:** native tests run synthetic current traces through each rule, including a
   dead CT during a pressure rise.
+- **Result (2026-12-24):** built, with host tests on synthetic traces. Not on hardware yet. **Not ticked:** the CT gain
+  is still a constant, 0.473 V per amp, because making it a setting (FR-WP1) needs a new key.
+  - **Before `pump` goes to `on`:** set `pump_on_a` and `pump_off_a` in `observe`, where `current_a` reads without
+    them. With `pump` at `on` and no thresholds, `pump_on` is unknown and FR-P9's tripped state isn't detected.
+    `pump_off_a` has to be below `dry_run_pct` of the normal current, or a dry run reads as a stop.
+  - **Baseline:** the mean of the first 10 healthy cycles. Until then only a repeated or steadily lengthening
+    surge, a long run, short cycling and a CT fault can alert.
+  - **Trend rule:** over 10 starts the surge never gets shorter, and gets longer at 3 of them or more.
+  - **Short cycle:** counted over the last hour, whatever the draw. The mean run needs 3 cycles in that hour.
+  - **`cycles_today`** turns over at midnight US Eastern, a constant. The firmware has no time zone setting.
+  - **A dead CT is forgotten at a restart** until P1 next rises without current.
+  - **Rolling figures start again at a boot:** `cycles_per_h` needs 50 minutes and `duty_pct` an hour.
 
 #### [ ] FW-15 Power and UPS
 
