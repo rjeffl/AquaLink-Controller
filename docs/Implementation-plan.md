@@ -38,8 +38,8 @@ pressure data only drives that alert today. Pressures do show in HA from cutover
 
 **What's on hand and where it is.**
 
-- Every component is in hand except the 1 A slow-blow fuses (on order) and the temperature
-  probes (not yet bought, FW-24).
+- Every component is in hand except the 1 A slow-blow fuses (on order) and the parts for the
+  thermistor input board (FW-24, PRD §13.1).
 - The legacy pump current switch is a Hawkeye H800 wired to the Zen17. The Mimo2+ carries
   only the two pressure signals.
 - The panel is built and running on the bench (BN-01, `docs/bench/README.md`).
@@ -1427,21 +1427,24 @@ are part of the full build and finish before BN-09.
 
 - **Depends on:** FW-12, FW-25. The probes aren't needed for the firmware or the soak
 - **Covers:** §5.11, FR-T1 to FR-T4, FR-C7, D33; contract revision 10 (`state/temperature`)
-- **Work:** `sensors/temperature.cpp`, Arduino-free: ratio to AI3, thermistor conversion,
-  averaging, open and short detection, calibration per channel. The alerts, topic, Discovery
+- **Work:** `sensors/temperature.cpp`, Arduino-free: ratio to AI3, thermistor conversion
+  less the 1 kΩ series resistor, averaging, open and short detection, calibration per channel. The alerts, topic, Discovery
   entities and a console calibration command. No new driver: the Modbus poll already reads
   AI6–AI8. The `temperature` feature stays `off` until DP-08. Bring the alert catalog in
   `logic/alerts` and the config keys up to contract revision 10 (`freeze_risk`, `uv_chamber_hot`,
   `temp_probe`, `uv_chamber_high_f`).
-- **Resistors, two separate jobs:**
-  - **Divider:** one 10 kΩ per channel, from AIN+ to 0 V. It's permanent and stays when the real
-    probe is fitted. The 1 % parts on hand are fine: measure each with a DMM, label it with its
-    channel, and enter the value as that channel's starting constant. FR-C7 refines it.
+- **Input board (PRD §6.2), and the bench stand-ins:**
+  - **Divider:** per channel, R1 1 kΩ from 5 V to the probe, R2 10 kΩ from AIN+ to 0 V, C1 100 nF
+    across AIN+ and AIN−, and an empty position for C2. It's permanent and stays when the real
+    probe is fitted. Use 1 % resistors: measure each with a DMM, label it with its channel, and
+    enter R1 and R2 as that channel's starting constants. FR-C7 refines R2.
+  - **Fault levels:** 0 V is an open probe or a lead shorted to ground. R2 / (R1 + R2), about 0.91
+    of the rail, is a shorted probe, so don't test for a reading at the rail.
   - **Probe stand-in:** one per channel in place of the thermistor, for the bench only. 10 kΩ
     reads as 77 °F and about 33 kΩ as about 32 °F with a β 3950 probe.
-- **To buy:** three insulated, waterproof 10 kΩ NTC thermistor probes plus a spare (PRD §13.1).
-  **Not thermocouples:** their millivolt output can't be read by the Waveshare's 0–10 V inputs.
-  They can come after cutover.
+- **Probes:** 10 kΩ NTC thermistors on 2 m leads, in hand 2026-12-24 (PRD §13.1). **Still needed:**
+  the part number, or its β or resistance table, for the conversion constants. Before use, check
+  that each reads about 10 kΩ at 77 °F and is open circuit from both leads to its metal sleeve.
 - **Done when:** native tests cover the conversion, each probe fault, a bad rail and each alert,
   and on the bench fixed resistors on AI6–AI8 read as the temperatures they stand for.
 
