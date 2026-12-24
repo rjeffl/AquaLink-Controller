@@ -1521,6 +1521,13 @@ are part of the full build and finish before BN-09.
   FR-C7 ice-bath point corrects. Before use, check that each reads about 10 kΩ at 77 °F and is open circuit from both leads to its metal sleeve.
 - **Done when:** native tests cover the conversion, each probe fault, a bad rail and each alert,
   and on the bench fixed resistors on AI6–AI8 read as the temperatures they stand for.
+- **Result** (2026-12-24): firmware in, tested on the host only. **Still to do:** the fixed-resistor
+  bench check on AI6–AI8.
+  - Readings average 10 s. A probe fault takes 1 s to set and 1 s of good readings to end. Open is a
+    ratio below 0.01, short a thermistor below 300 Ω.
+  - Alerts start after 30 s and end after 60 s, 2 °F past the threshold. An unknown reading leaves them.
+  - Calibration: `cal tank|uv_chamber|pipe_air <r1> <r2> [<offset °F>] confirm`. `temperature show`
+    gives the R2 that would read 32 °F, for the ice bath.
 
 #### [ ] DP-08 Temperature probes in place
 

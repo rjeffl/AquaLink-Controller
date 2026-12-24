@@ -18,10 +18,10 @@
 //   107      spare I/O enables (FW-26); data = u8, bit n = config::Spare n. Absent or
 //            unreadable = all off
 //   110 + ch calibration for channel ch; data = n u8, then n × (volts f32, psi f32)
-//   130 + i  temperature calibration for probe i (FW-24); data = r1 f32, r2 f32, offset f32.
-//            Absent = uncalibrated
 //   120 + f  feature setting (FW-25), f = config::Feature; data = u8 (0 off, 1 observe, 2 on).
 //            Absent or unreadable = off
+//   130 + i  temperature calibration for probe i (FW-24); data = r1 f32, r2 f32, offset f32.
+//            Absent = uncalibrated
 // A reader skips IDs it doesn't know, so a dropped setting needs no migration step.
 //
 // "latch" layout: magic "AQLT" | version u8 | mask u8 | n × raised unix s i64 | CRC-32 u32
