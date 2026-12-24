@@ -1403,7 +1403,7 @@ void test_a_shutdown_starts_no_away_test() {
       d.run_s(3600);
       d.expect_off();
       TEST_ASSERT_FALSE(d.snap().leaks.away.have);
-      if (reset > 0) continue;
+      if (reset > 0) continue;  // off since a boot counts as off, once the shutdown is over
       d.plant.mains = true;
       d.run_s(3600);
       TEST_ASSERT_EQUAL(m == ControlMode::Auto, d.ac && d.k1);
@@ -1497,6 +1497,26 @@ void test_auto_to_manual_in_a_shutdown() {
     if (then >= 2) d.boot(kKinds[then - 2]);
     d.run_s(5);
     d.expect_off();
+    d.plant.mains = true;
+    expect_waits_for_a_command(d);
+  }
+}
+
+// The same from a UV mode of `on`: turned on in `manual`, and `auto` left it (contract §4.0).
+void test_auto_to_manual_with_uv_mode_on() {
+  for (int reset = 0; reset < 4; ++reset) {
+    Device d(ControlMode::Manual);
+    d.open();
+    d.control(ControlMode::Auto);
+    d.run_s(5);
+    TEST_ASSERT_TRUE(d.snap().uv.mode == interlock::UvMode::On);
+    d.lose();
+    d.run_s(5);
+    if (reset > 0) d.boot(kKinds[reset - 1]);
+    d.run_s(5);
+    d.control(ControlMode::Manual);
+    d.run_s(1);
+    TEST_ASSERT_TRUE(d.snap().uv.mode == interlock::UvMode::Off);
     d.plant.mains = true;
     expect_waits_for_a_command(d);
   }
@@ -1687,6 +1707,7 @@ int main(int, char**) {
   RUN_TEST(test_data_reset_in_an_interlock_test);
   RUN_TEST(test_control_mode_changes_in_a_shutdown);
   RUN_TEST(test_auto_to_manual_in_a_shutdown);
+  RUN_TEST(test_auto_to_manual_with_uv_mode_on);
   RUN_TEST(test_auto_to_manual_at_any_instant);
   RUN_TEST(test_auto_to_manual_in_a_shutdown_with_a_latch);
   RUN_TEST(test_auto_to_manual_keeps_what_was_off);

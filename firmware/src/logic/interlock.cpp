@@ -583,8 +583,13 @@ void Interlock::applyControlMode() {
   last_control_ = m;
   // Contract §4.0: a mode change changes nothing physical.
   if (m == ControlMode::Manual) {
-    // In a mains-loss shutdown UV is off, and in manual it waits for a command (FR-PW5).
-    if (uv_mode_ == UvMode::Auto) setUvMode(mains_loss_ ? UvMode::Off : UvMode::On);
+    // In a mains-loss shutdown UV is off, and in manual it waits for a command (FR-PW5). That goes for a
+    // mode of `on` too, which a change to auto leaves as it is.
+    if (mains_loss_) {
+      setUvMode(UvMode::Off);
+    } else if (uv_mode_ == UvMode::Auto) {
+      setUvMode(UvMode::On);
+    }
     if (valve_mode_ == ValveMode::Auto) {
       if (valve_relay_) {
         setValveMode(ValveMode::OpenRequest, false);

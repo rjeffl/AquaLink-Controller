@@ -524,7 +524,9 @@ void Controller::leaksTick(uint32_t t_ms, Now now) {
   const interlock::Outputs o = outputs();
   in.away       = away_;
   // A mains-loss shutdown sets the UV mode to off in `manual`, but nobody turned the system off. After a
-  // reset the reason is the boot, so the shutdown itself has to say so.
+  // reset the reason is the boot, so the shutdown itself has to say so. That can't tell a user's off from before
+  // the reset: a shutdown then cuts its away test short. And once the shutdown is over, a system that's off
+  // since a boot counts as turned off, as after any boot.
   const interlock::UvOffReason why = ilk_.uvView(now).off_reason;
   const bool by_shutdown = why == interlock::UvOffReason::MainsLoss ||
                            (why == interlock::UvOffReason::Boot && power_.shutdown());
