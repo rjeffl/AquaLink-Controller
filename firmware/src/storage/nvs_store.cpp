@@ -18,6 +18,8 @@
 //   107      spare I/O enables (FW-26); data = u8, bit n = config::Spare n. Absent or
 //            unreadable = all off
 //   110 + ch calibration for channel ch; data = n u8, then n × (volts f32, psi f32)
+//   130 + i  temperature calibration for probe i (FW-24); data = r1 f32, r2 f32, offset f32.
+//            Absent = uncalibrated
 //   120 + f  feature setting (FW-25), f = config::Feature; data = u8 (0 off, 1 observe, 2 on).
 //            Absent or unreadable = off
 // A reader skips IDs it doesn't know, so a dropped setting needs no migration step.
@@ -63,6 +65,7 @@ constexpr uint8_t kIdAlertNotify = 106;
 constexpr uint8_t kIdSpares      = 107;
 constexpr uint8_t kIdCalBase     = 110;
 constexpr uint8_t kIdFeatureBase = 120;
+constexpr uint8_t kIdProbeCal    = 130;
 
 void put16(uint8_t* p, uint16_t v) {
   p[0] = static_cast<uint8_t>(v);
@@ -222,6 +225,15 @@ size_t encode_config(const Config& cfg, uint8_t* out, size_t cap) {
       return 0;
   }
 
+  for (size_t i = 0; i < config::kProbeCals; ++i) {
+    if (!cfg.probeCalibrated(i)) continue;
+    const config::ProbeCal c = cfg.probeCal(i);
+    putf32(buf, c.r1);
+    putf32(buf + 4, c.r2);
+    putf32(buf + 8, c.offset_f);
+    if (!put_record(out, cap, &pos, static_cast<uint8_t>(kIdProbeCal + i), buf, 12)) return 0;
+  }
+
   size_t payload = pos - kCfgHeader;
   if (payload > UINT16_MAX) return 0;
   std::memcpy(out, kMagicCfg, 4);
@@ -378,6 +390,10 @@ LoadReport decode_config(const uint8_t* data, size_t len, Config& cfg, const Mig
         }
         ok = cfg.setCalibration(id - kIdCalBase, c);
       }
+      if (!ok) ++r.defaulted;
+    } else if (id >= kIdProbeCal && id < kIdProbeCal + config::kProbeCals) {
+      const bool ok = n == 12 && cfg.setProbeCal(id - kIdProbeCal, {getf32(d), getf32(d + 4),
+                                                                   getf32(d + 8)});
       if (!ok) ++r.defaulted;
     }
   }
