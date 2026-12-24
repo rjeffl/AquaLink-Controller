@@ -84,13 +84,21 @@ void add_alert(JsonArray arr, const alerts::AlertRecord& r) {
 // 1, 0, or -1 for null.
 template <typename V>
 void tri_or_null(V v, int8_t value) {
-  set_or_null(v, value >= 0, value == 1);
+  if (value >= 0) {
+    v = value == 1;
+  } else {
+    v = nullptr;
+  }
 }
 
 // Negative: null.
 template <typename V>
 void count_or_null(V v, int32_t value) {
-  set_or_null(v, value >= 0, value);
+  if (value >= 0) {
+    v = value;
+  } else {
+    v = nullptr;
+  }
 }
 
 template <typename V>

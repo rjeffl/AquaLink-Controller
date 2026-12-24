@@ -677,7 +677,9 @@ void test_anomaly_payload() {
   auto s = base_snapshot();
   char b[kStateMaxBytes];
   build_anomaly(s, b, sizeof b, true);
-  TEST_ASSERT_EQUAL_STRING("{\"low_pressure\":null}", b);
+  TEST_ASSERT_EQUAL_STRING("{\"low_pressure\":null,\"unmetered_draw\":null,\"hydrant\":null,"
+                           "\"decay_psi_min\":null,\"away_decay\":null,"
+                           "\"droplet\":{\"fresh\":null,\"flow_gpm\":null}}", b);
   s.pressure.low = pressure::Low::Tripped;
   const size_t n = build_anomaly(s, b, sizeof b, false);
   TEST_ASSERT_EQUAL_STRING("tripped", parse(b, n)["low_pressure"]);

@@ -1433,8 +1433,9 @@ void on_disconnect(espMqttClientTypes::DisconnectReason reason) {
   link_lost("mqtt");
 }
 
-// For Discovery, the next message can go. For the outage summary, the broker has it: the outage is closed in the ring. Until then a dropped
-// connection or a reset leaves it open, and the next summary covers it too.
+// For Discovery, the next message can go. For the outage summary, the broker has it: the outage is
+// closed in the ring. Until then a dropped connection or a reset leaves it open, and the next
+// summary covers it too.
 void on_publish_ack(uint16_t packet) {
   g_link.disc.acked(packet, millis());
   if (packet == 0 || packet != g_link.outage_packet) return;

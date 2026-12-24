@@ -213,6 +213,13 @@ void test_feature_commands() {
   TEST_ASSERT_EQUAL(Kind::AlertShow, parse("alert show").kind);
   TEST_ASSERT_EQUAL(Kind::MemoryShow, parse("memory show").kind);
   TEST_ASSERT_EQUAL(Kind::PressureShow, parse("pressure show").kind);
+  TEST_ASSERT_EQUAL(Kind::DropletShow, parse("droplet show").kind);
+  TEST_ASSERT_EQUAL(Kind::PumpShow, parse("pump show").kind);
+  TEST_ASSERT_EQUAL(Kind::MainsShow, parse("mains show").kind);
+  TEST_ASSERT_EQUAL(Kind::TemperatureShow, parse("temperature show").kind);
+  TEST_ASSERT_EQUAL(Kind::LeaksShow, parse("leaks show").kind);
+  TEST_ASSERT_EQUAL(Kind::CaptureShow, parse("capture show").kind);
+  TEST_ASSERT_EQUAL(Kind::Unknown, parse("pump").kind);
   TEST_ASSERT_EQUAL(Kind::Unknown, parse("pressure").kind);
   TEST_ASSERT_EQUAL(Kind::Unknown, parse("pressure show p1").kind);
   for (const char* bad :

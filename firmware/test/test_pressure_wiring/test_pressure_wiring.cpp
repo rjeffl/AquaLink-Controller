@@ -259,6 +259,124 @@ void test_no_pressure_input_moves_a_relay() {
   TEST_ASSERT_GREATER_THAN(3, u[2].reg.notifySeq());
 }
 
+// FW-33: the Waveshare runs while any of its three features measures, and stops with the last.
+void test_front_end_runs_for_each_feature() {
+  for (Feature f : {Feature::Pump, Feature::Temperature}) {
+    Unit u;
+    u.ctl.setFeature(f, FeatureMode::On, u.now());
+    u.bus = false;
+    u.run_s(10);
+    TEST_ASSERT_TRUE(u.rec(AlertId::ModbusComm)->active);
+    const pressure::View none{};  // `pressure` is off, and stays unmeasured
+    const auto           s = u.snap();
+    TEST_ASSERT_EQUAL_MEMORY(&none, &s.pressure, sizeof none);
+    u.set(FeatureMode::On);
+    u.set(FeatureMode::Off);  // one user stops, the other keeps it running
+    u.run_s(3);
+    TEST_ASSERT_TRUE(u.rec(AlertId::ModbusComm)->active);
+    u.ctl.setFeature(f, FeatureMode::Off, u.now());
+    u.run_s(3);
+    TEST_ASSERT_EQUAL(0, u.reg.listedCount());
+  }
+  for (Feature f : {Feature::Mains, Feature::Droplet}) {
+    Unit u;
+    u.ctl.setFeature(f, FeatureMode::On, u.now());
+    u.bus = false;
+    u.run_s(10);
+    TEST_ASSERT_EQUAL(0, u.reg.listedCount());
+  }
+}
+
+// `transducer_rail` belongs to pressure and temperature. If `pump` keeps the front end running
+// while both are off, a rail that's still bad is raised again when one comes back.
+void test_rail_alert_returns_with_its_feature() {
+  Unit u(FeatureMode::On);
+  u.ctl.setFeature(Feature::Pump, FeatureMode::On, u.now());
+  u.rail = 3000;
+  u.run_s(20);
+  TEST_ASSERT_TRUE(u.rec(AlertId::TransducerRail)->active);
+  u.set(FeatureMode::Off);
+  u.run_s(20);
+  TEST_ASSERT_NULL(u.rec(AlertId::TransducerRail));
+  u.ctl.setFeature(Feature::Temperature, FeatureMode::On, u.now());
+  u.run_s(3);
+  TEST_ASSERT_TRUE(u.rec(AlertId::TransducerRail)->active);
+}
+
+// Until their tasks ship, a slot reads unknown at every setting, and the pump stays on DI 4.
+void test_slots_measure_nothing() {
+  Unit u;
+  for (size_t f = 0; f < config::kFeatureCount; ++f) {
+    u.ctl.setFeature(static_cast<Feature>(f), FeatureMode::On, u.now());
+  }
+  u.plant.pump = true;
+  u.run_s(60);
+  auto s = u.snap();
+  TEST_ASSERT_EQUAL(1, s.pump_on);
+  TEST_ASSERT_TRUE(s.pump.source == pump::Source::Di4);
+  TEST_ASSERT_EQUAL(-1, s.droplet.fresh);
+  TEST_ASSERT_EQUAL(-1, s.power.mains);
+  TEST_ASSERT_EQUAL(-1, s.leaks.unmetered_draw);
+  TEST_ASSERT_TRUE(s.temperature.p[0].f != s.temperature.p[0].f);
+  u.plant.pump = false;
+  u.run_s(3);
+  TEST_ASSERT_EQUAL(0, u.snap().pump_on);
+  TEST_ASSERT_TRUE(u.ctl.flush(u.now()));
+  TEST_ASSERT_TRUE(u.ctl.benchDataReset(u.now()));
+  // The commands of later tasks do nothing (contract §4.7).
+  for (const interlock::CmdResult& r :
+       {u.ctl.hydrantCommand(true, u.now()), u.ctl.filterReplaced(u.now()),
+        u.ctl.resetBaseline(controller::Baseline::PumpStart, u.now())}) {
+    TEST_ASSERT_TRUE(r.result == interlock::Result::Rejected);
+    TEST_ASSERT_EQUAL_STRING("unknown_value", r.reason);
+  }
+}
+
+// One unit has every feature off and the other has every feature at `on`. Through an opening,
+// a long mains outage, a UV fault, a clear and a panel shutdown, the relays, the states, the latches
+// and the warm-reset record agree at every pass: no module has a way to the interlock yet.
+void test_no_slot_moves_a_relay() {
+  Unit u[2];
+  for (size_t f = 0; f < config::kFeatureCount; ++f) {
+    u[1].ctl.setFeature(static_cast<Feature>(f), FeatureMode::On, u[1].now());
+  }
+  bool opened = false, latched = false, open_without_mains = false;
+  for (uint32_t i = 0; i < 25 * 1800; ++i) {
+    const uint32_t s = i / 25;
+    for (Unit& x : u) {
+      if (i == 25 * 2) x.ctl.uvCommand(interlock::UvCmd::On, x.now());
+      if (i == 25 * 3) x.ctl.valveCommand(interlock::ValveCmd::OpenRequest, x.now());
+      x.plant.pump    = s % 150 < 60;
+      x.plant.mains   = s < 300 || s > 700;
+      x.plant.lamp_ok = s < 900 || s > 950;
+      if (i == 25 * 1000) x.ctl.panelClear(x.now());
+      if (i == 25 * 1001) x.ctl.valveCommand(interlock::ValveCmd::OpenRequest, x.now());
+      if (i == 25 * 1600) x.ctl.panelShutdown(x.now());
+      x.step();
+    }
+    const auto a = u[0].snap();
+    const auto c = u[1].snap();
+    opened       = opened || a.valve.state == interlock::ValveState::Open;
+    latched      = latched || u[0].ctl.interlock().anyLatch();
+    open_without_mains =
+        open_without_mains || (s > 690 && s < 700 && a.valve.state == interlock::ValveState::Open);
+    TEST_ASSERT_EQUAL(u[0].ctl.drive().safety.valve_relay, u[1].ctl.drive().safety.valve_relay);
+    TEST_ASSERT_EQUAL(u[0].ctl.drive().safety.uv_power, u[1].ctl.drive().safety.uv_power);
+    TEST_ASSERT_EQUAL(u[0].ctl.interlock().latchMask(), u[1].ctl.interlock().latchMask());
+    TEST_ASSERT_TRUE(a.valve.state == c.valve.state && a.valve.mode == c.valve.mode &&
+                     a.valve.closed_reason == c.valve.closed_reason);
+    TEST_ASSERT_TRUE(a.uv.state == c.uv.state && a.uv.mode == c.uv.mode);
+    const warm::Record wa = u[0].ctl.warmRecord(u[0].now()), wc = u[1].ctl.warmRecord(u[1].now());
+    TEST_ASSERT_EQUAL(wa.latches, wc.latches);
+    TEST_ASSERT_EQUAL(wa.spares, wc.spares);
+    TEST_ASSERT_EQUAL(wa.force_off, wc.force_off);
+    TEST_ASSERT_TRUE(wa.uv_reset == wc.uv_reset && wa.valve_reset == wc.valve_reset);
+  }
+  TEST_ASSERT_TRUE(opened);
+  TEST_ASSERT_TRUE(latched);
+  TEST_ASSERT_TRUE(open_without_mains);  // the mains slot is inert
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_off_does_nothing);
@@ -267,5 +385,9 @@ int main(int, char**) {
   RUN_TEST(test_tripped_follows_di4);
   RUN_TEST(test_history_is_saved_and_reset);
   RUN_TEST(test_no_pressure_input_moves_a_relay);
+  RUN_TEST(test_front_end_runs_for_each_feature);
+  RUN_TEST(test_rail_alert_returns_with_its_feature);
+  RUN_TEST(test_slots_measure_nothing);
+  RUN_TEST(test_no_slot_moves_a_relay);
   return UNITY_END();
 }
