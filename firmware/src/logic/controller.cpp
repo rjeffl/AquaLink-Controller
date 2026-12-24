@@ -145,7 +145,10 @@ interlock::PersistedModes Controller::loadModes(bool* unreadable) {
 // `at_once`: whatever the retry interval says. A new change is always tried at once.
 void Controller::saveModes(Now now, bool at_once) {
   if (!modesUnsaved()) return;
-  if (!at_once && ilk_.modesRevision() == tried_modes_rev_ && modes_retry_.wait(now.mono_s)) return;
+  if (!at_once && ilk_.modesRevision() == tried_modes_rev_ &&
+      (!retryAllowed() || modes_retry_.wait(now.mono_s))) {
+    return;
+  }
   persistModes(now);
 }
 
@@ -175,14 +178,20 @@ bool Controller::persistModes(Now now) {
   return false;
 }
 
+// No flash write between an interlock test and the relay, or ahead of a valve change that the io task
+// doesn't have yet: a retry can wait for the next tick, and the relay can't. The change may have come
+// from a command, before this tick.
+bool Controller::retryAllowed() const {
+  return !ilk_.testing() && ilk_.outputs().valve_relay == driven_valve_;
+}
+
 // The interlock has already tried each change once, as it made it: a failure of that counts here,
 // and the retries follow.
 void Controller::saveLatches(Now now, bool at_once) {
   if (latches_.unsaved() && latches_.writeFailures() != seen_latch_fails_) {
     latch_retry_.failed(now.mono_s);
   }
-  // No flash write between an interlock test and the relay.
-  if (latches_.unsaved() && (at_once || (!ilk_.testing() && !latch_retry_.wait(now.mono_s))) &&
+  if (latches_.unsaved() && (at_once || (retryAllowed() && !latch_retry_.wait(now.mono_s))) &&
       !latches_.save()) {
     latch_retry_.failed(now.mono_s);
   }
@@ -200,6 +209,8 @@ void Controller::updateSaveAlert(Now now) {
     why = kModesNotSaved;
   }
   if (why == save_alert_) return;
+  // Something else is at stake now, so it notifies again, even if the last one was acknowledged.
+  if (save_alert_ != nullptr && why != nullptr) alerts_.resolve(alerts::AlertId::SaveFailed, now);
   save_alert_ = why;
   if (why != nullptr) {
     alerts_.raise(alerts::AlertId::SaveFailed, alerts::Severity::Warning, why, now);
@@ -211,7 +222,10 @@ void Controller::updateSaveAlert(Now now) {
 void Controller::loadTest() {
   uint8_t buf[kTestLen];
   size_t  len = 0;
-  if (!be_.read(kTestKey, buf, sizeof buf, &len)) return;
+  if (!be_.read(kTestKey, buf, sizeof buf, &len)) {
+    if (len != 0) LOG_W(kTag, "interlock test record unreadable: forgotten");
+    return;
+  }
   if (len != kTestLen || std::memcmp(buf, kTestMagic, 4) != 0 || buf[4] != kTestVersion ||
       get32(buf + kTestLen - 4) != storage::crc32(buf, kTestLen - 4) ||
       buf[5] > static_cast<uint8_t>(interlock::TestResult::Inconclusive)) {
@@ -268,6 +282,8 @@ void Controller::begin(BootReason reason, const storage::LoadReport& cfg_report,
   ilk_.begin(stored, now, boot.start);  // may write a latch that only the reset's record had
   // begin() may change the modes (manual control, contract §4.0): store what's in force.
   saved_modes_rev_ = begin_modes_rev_ = ilk_.modesRevision();
+  begin_latches_   = ilk_.latchMask();
+  driven_valve_    = ilk_.outputs().valve_relay;
   const interlock::PersistedModes in_force = ilk_.persistedModes();
   modes_dirty_ =
       stored.uv != in_force.uv || stored.valve != in_force.valve ||
@@ -361,21 +377,23 @@ void Controller::tick(const DiFrame& di, Now now) {
       }
       saveModes(now);  // an off can come before the inputs do, or without them
       saveLatches(now);
+      driven_valve_ = ilk_.outputs().valve_relay;
       return;  // relays stay off, or as held
     }
     started_ = true;
     holding_ = false;
     LOG_I(kTag, "inputs settled levels=0x%02x", di.levels);
   }
-  // Last tick's result, if any: a tick that ends a test writes nothing first.
-  if (ilk_.testRevision() != saved_test_rev_ && !ilk_.testing() && !test_retry_.wait(now.mono_s)) {
-    persistTest();
-  }
   ilk_.tick(mapInputs(di), now);
   lamp_.tick(ilk_.outputs().uv_power, now);
   followReopen();
   saveLatches(now);
   saveModes(now);
+  // The end of a test closes the valve, so its result waits for the next tick.
+  if (ilk_.testRevision() != saved_test_rev_ && retryAllowed() && !test_retry_.wait(now.mono_s)) {
+    persistTest();
+  }
+  driven_valve_ = ilk_.outputs().valve_relay;
 }
 
 // FW-14 and FW-24 also need analog_. They then have to run it, and stop it, by whether any of

@@ -47,7 +47,7 @@ session starts from what's actually on the bench.
 - **Not fitted:** a second transducer, an SD card (D29).
 - **K4 follower:** `firmware/scripts/viqua_follow.py <host> <log file>` turns K4 off about 1 s after UV power goes off, and
   logs `status`. `--run '<command>'` sends console commands. Turn K4 on from HA.
-- **Next:** [`FW-31.md`](./FW-31.md), after its review.
+- **Next:** [`FW-31.md`](./FW-31.md), on FW-32's firmware.
 - **Bench tool:** `firmware/scripts/mbpoll.py <seconds> <interval> <out.csv>` logs AI1–AI4
   over the TCP console.
 

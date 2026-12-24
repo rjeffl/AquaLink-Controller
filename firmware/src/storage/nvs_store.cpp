@@ -139,6 +139,7 @@ const char* wire(LoadStatus s) {
     case LoadStatus::FirstBoot: return "first_boot";
     case LoadStatus::Loaded: return "loaded";
     case LoadStatus::Migrated: return "migrated";
+    case LoadStatus::ReadError: return "read_error";
     default: return "reset";
   }
 }
@@ -411,7 +412,14 @@ LoadReport ConfigStore::load(uint32_t mono_ms) {
   size_t         len = 0;
   bool           got = be_.read(kKey, buf, sizeof buf, &len);
   LoadReport     r;
-  if (!got && len > sizeof buf) {
+  // A record that's there and fits but didn't arrive is an error too.
+  const bool failed = !got && len != 0 && (len == Backend::kReadError || len <= sizeof buf);
+  if (failed) {
+    r        = decode_config(nullptr, 0, cfg_, steps_, n_steps_);
+    r.status = LoadStatus::ReadError;
+    r.warn   = true;
+    std::snprintf(r.reason, sizeof r.reason, "Settings unreadable: defaults until a restart");
+  } else if (!got && len > sizeof buf) {
     r = decode_config(buf, 1, cfg_, steps_, n_steps_);  // too large: unreadable
   } else {
     r = decode_config(got ? buf : nullptr, got ? len : 0, cfg_, steps_, n_steps_);
@@ -420,7 +428,7 @@ LoadReport ConfigStore::load(uint32_t mono_ms) {
   pending_  = false;
   if (r.status == LoadStatus::Loaded && !r.warn) {
     saved_rev_ = seen_rev_;
-  } else if (r.status == LoadStatus::FirstBoot) {
+  } else if (r.status == LoadStatus::FirstBoot || r.status == LoadStatus::ReadError) {
     saved_rev_ = seen_rev_;  // defaults need no write until something changes
   } else {
     saved_rev_      = seen_rev_ - 1;  // rewrite in the current schema
@@ -435,6 +443,11 @@ LoadReport ConfigStore::load(uint32_t mono_ms) {
     LOG_I(kTag, "config %s schema=%u", wire(r.status), r.stored_schema);
   }
   return r;
+}
+
+void ConfigStore::leaveStored() {
+  saved_rev_ = seen_rev_ = cfg_.revision();
+  pending_   = false;
 }
 
 void ConfigStore::service(uint32_t mono_ms) {
@@ -499,8 +512,8 @@ bool latch_index(alerts::AlertId id, size_t* out) {
 LatchLoad LatchStore::load() {
   uint8_t buf[kLatchLen];
   size_t  len = 0;
-  mask_ = saved_mask_ = 0;
-  unsaved_            = false;
+  mask_ = owed_mask_ = 0;
+  unsaved_          = false;
   std::memset(raised_, 0, sizeof raised_);
   if (!be_.read(kKey, buf, sizeof buf, &len)) {
     if (len == 0) {
@@ -512,7 +525,7 @@ LatchLoad LatchStore::load() {
     if (len == latch_len(n) && std::memcmp(buf, kMagicLatch, 4) == 0 &&
         (buf[4] == 1 || buf[4] == kLatchVersion) && get32(buf + len - 4) == crc32(buf, len - 4) &&
         (buf[5] >> n) == 0) {
-      mask_ = saved_mask_ = buf[5];
+      mask_ = buf[5];
       for (size_t i = 0; i < n; ++i) {
         raised_[i] = (mask_ >> i) & 1 ? static_cast<int64_t>(get64(buf + 6 + 8 * i)) : 0;
       }
@@ -520,8 +533,14 @@ LatchLoad LatchStore::load() {
       return LatchLoad::Loaded;
     }
   }
-  // Present but unreadable: fail closed (FR-UV7).
-  mask_ = saved_mask_ = (1u << kLatchCount) - 1;
+  // Present but unreadable, or nothing can be said about it: fail closed (FR-UV7).
+  mask_ = (1u << kLatchCount) - 1;
+  if (len == Backend::kReadError) {
+    unsaved_   = true;
+    owed_mask_ = mask_;
+    LOG_E(kTag, "latch read error: every latch set");
+    return LatchLoad::Corrupt;
+  }
   LOG_E(kTag, "latch record unreadable len=%u: every latch set", static_cast<unsigned>(len));
   return LatchLoad::Corrupt;
 }
@@ -535,8 +554,8 @@ bool LatchStore::write() {
   put32(buf + kLatchLen - 4, crc32(buf, kLatchLen - 4));
   if (be_.write(kKey, buf, sizeof buf)) {
     if (unsaved_) LOG_I(kTag, "latch saved after a failure mask=0x%02x", mask_);
-    saved_mask_ = mask_;
-    unsaved_    = false;
+    owed_mask_ = 0;
+    unsaved_   = false;
     return true;
   }
   unsaved_ = true;
@@ -550,6 +569,7 @@ bool LatchStore::set(alerts::AlertId id, int64_t raised_unix_s) {
   if (!latch_index(id, &i)) return false;
   if ((mask_ >> i) & 1) return !unsaved_;
   mask_ |= static_cast<uint8_t>(1u << i);
+  owed_mask_ |= static_cast<uint8_t>(1u << i);
   raised_[i] = raised_unix_s;
   return write();
 }
@@ -559,6 +579,7 @@ bool LatchStore::clear(alerts::AlertId id) {
   if (!latch_index(id, &i)) return false;
   if (!((mask_ >> i) & 1)) return !unsaved_;
   mask_ &= static_cast<uint8_t>(~(1u << i));
+  owed_mask_ &= static_cast<uint8_t>(~(1u << i));
   raised_[i] = 0;
   return write();
 }

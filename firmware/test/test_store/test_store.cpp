@@ -27,8 +27,13 @@ class FakeNvs : public storage::Backend {
   std::map<std::string, std::vector<uint8_t>> data;
   int                                         writes     = 0;
   bool                                        fail_write = false;
+  bool                                        fail_read  = false;
 
   bool read(const char* key, uint8_t* buf, size_t cap, size_t* len) override {
+    if (fail_read) {
+      *len = kReadError;
+      return false;
+    }
     auto it = data.find(key);
     *len    = it == data.end() ? 0 : it->second.size();
     if (*len == 0 || *len > cap) return false;
@@ -653,6 +658,57 @@ void test_latch_write_is_owed_until_it_succeeds() {
   TEST_ASSERT_TRUE(!again.isSet(kA) && again.isSet(kB));
 }
 
+// FW-32: a read error isn't "no latch", and what's assumed is owed to flash.
+void test_latch_read_error_sets_every_latch_and_is_owed() {
+  FakeNvs nvs;
+  for (bool stored : {false, true}) {
+    nvs.data.clear();
+    if (stored) {
+      storage::LatchStore l(nvs);
+      l.load();
+      l.set(alerts::AlertId::UvFault, 1765000000);
+    }
+    nvs.fail_read = true;
+    storage::LatchStore l(nvs);
+    TEST_ASSERT_TRUE(l.load() == LatchLoad::Corrupt);
+    nvs.fail_read = false;
+    for (alerts::AlertId id : storage::kLatchAlerts) TEST_ASSERT_TRUE(l.isSet(id));
+    TEST_ASSERT_TRUE(l.unsaved() && l.latchUnsaved());
+    TEST_ASSERT_TRUE(l.save());
+    storage::LatchStore again(nvs);
+    TEST_ASSERT_TRUE(again.load() == LatchLoad::Loaded);
+    for (alerts::AlertId id : storage::kLatchAlerts) TEST_ASSERT_TRUE(again.isSet(id));
+  }
+}
+
+// FW-32: defaults and a warning, and the stored record is left for the next boot.
+void test_config_read_error_leaves_the_record_alone() {
+  FakeNvs nvs;
+  Config  a;
+  a.set(Key::LampWarnD, 300);
+  nvs.data["cfg"]   = encode(a);
+  const auto stored = nvs.data["cfg"];
+
+  nvs.fail_read = true;
+  Config               c;
+  storage::ConfigStore s(nvs, c);
+  const auto           r = s.load(0);
+  TEST_ASSERT_TRUE(r.status == storage::LoadStatus::ReadError);
+  TEST_ASSERT_TRUE(r.warn);
+  TEST_ASSERT_TRUE(c.setConsolePass("seeded-at-boot"));
+  s.leaveStored();
+  TEST_ASSERT_FALSE(s.dirty());
+  s.service(400000);
+  TEST_ASSERT_TRUE(s.flush(400000));
+  TEST_ASSERT_TRUE(stored == nvs.data["cfg"]);
+
+  nvs.fail_read = false;
+  Config               d;
+  storage::ConfigStore t(nvs, d);
+  TEST_ASSERT_TRUE(t.load(0).status == storage::LoadStatus::Loaded);
+  TEST_ASSERT_EQUAL_UINT32(300, d.u32(Key::LampWarnD));
+}
+
 void test_crc32_reference_value() {
   const uint8_t s[] = {'1', '2', '3', '4', '5', '6', '7', '8', '9'};
   TEST_ASSERT_EQUAL_HEX32(0xCBF43926, storage::crc32(s, sizeof s));
@@ -687,6 +743,8 @@ int main(int, char**) {
   RUN_TEST(test_corrupt_latch_record_fails_closed);
   RUN_TEST(test_latch_write_failure_still_latches_in_ram);
   RUN_TEST(test_latch_write_is_owed_until_it_succeeds);
+  RUN_TEST(test_latch_read_error_sets_every_latch_and_is_owed);
+  RUN_TEST(test_config_read_error_leaves_the_record_alone);
   RUN_TEST(test_crc32_reference_value);
   return UNITY_END();
 }
