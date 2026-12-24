@@ -128,13 +128,13 @@ void Monitor::tick(const Inputs& in, clock::Now now) {
   }
 
   const uint32_t dt = timing_ ? in.t_ms - last_ms_ : 0;
+  // Each span belongs to the reading at its start.
+  if (out_ && prev_ == 0) absent_ms_ += dt;
   if (in.di3 < 0) {
     clean_      = false;
     present_ms_ = 0;
   } else {
     if (in.di3 == 0 && !out_) startOutage(prev_ == 1);
-    // Each span belongs to the reading at its start.
-    if (out_ && prev_ == 0) absent_ms_ += dt;
     present_ms_ = in.di3 == 1 && prev_ == 1 ? present_ms_ + (dt < kRestoreMs ? dt : kRestoreMs) : 0;
   }
 
@@ -158,7 +158,11 @@ void Monitor::tick(const Inputs& in, clock::Now now) {
     setShutdown(false);
     if (told_ == Told::Did) tell(Told::Would, now);
   }
-  if (shutdown_) tell(Told::Did, now);
+  if (shutdown_) {
+    tell(Told::Did, now);
+  } else if (acts()) {
+    tell(Told::Nothing, now);  // "Set to observe" isn't true at `on`
+  }
   if (out_ && in.di3 == 1 && present_ms_ >= kRestoreMs) endOutage(now);
 
   timing_  = true;
@@ -267,13 +271,17 @@ bool Monitor::commit(clock::Now now) {
 bool Monitor::flush(clock::Now now) { return !dirty_ || commit(now); }
 
 // The ride-through history only. An outage or a shutdown in progress goes on.
-bool Monitor::forget(clock::Now now) {
+bool Monitor::forget(clock::Now now, bool may_write) {
   unread_ = false;  // whatever it holds goes too
   count_ = last_s_ = 0;
   last_     = RideEnd::None;
   recorded_ = true;  // the outage in progress began before the reset
   dirty_    = true;
   if (timing_) publish(prev_, last_ms_);
+  if (timing_ && (urgent_ || !may_write)) {  // the relays first: the next tick that may, writes it
+    urgent_ = true;
+    return true;
+  }
   return commit(now);
 }
 

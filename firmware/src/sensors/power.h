@@ -106,7 +106,9 @@ class Monitor {
   void tick(const Inputs& in, clock::Now now);
   // Without `may_write` what's unsaved waits for flush(), or for the next tick.
   void stop(clock::Now now, bool may_write = true);
-  bool forget(clock::Now now);
+  // Writes at once, unless the relays are still to act on a decision or `may_write` is false. Then the next
+  // tick that may does it, and this returns true.
+  bool forget(clock::Now now, bool may_write = true);
   bool flush(clock::Now now);
   View view() const { return view_; }
 

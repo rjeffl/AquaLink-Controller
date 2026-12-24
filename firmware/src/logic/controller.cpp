@@ -558,7 +558,7 @@ void Controller::stopFeature(config::Feature f, Now now) {
 bool Controller::forgetFeatures(Now now) {
   bool ok = pressure_.forget(now);
   ok      = pump_.forget(now) && ok;
-  ok      = power_.forget(now) && ok;
+  ok      = power_.forget(now, retryAllowed()) && ok;
   ok      = leaks_.forget(now) && ok;
   ok      = capture_.forget(now) && ok;
   return ok;

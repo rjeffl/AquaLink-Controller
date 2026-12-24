@@ -317,9 +317,12 @@ void io_task(void*) {
     analog::Frame af;
     if (analog::next_frame(mb.view(), &seen_ok, &af)) post_frame(af);
 
-    // The LM75 and the INA226 for `state/power` (FR-PW7), after the relays.
+    // The LM75 and the INA226 for `state/power` (FR-PW7), after the relays. Not in the interlock test: a
+    // slow bus would eat into HoldGuard's margin.
     if (!g_board_wanted) {
       board_read = false;
+    } else if (written.safety.valve_relay && !written.safety.uv_power) {
+      // wait
     } else if (!board_read || millis() - board_ms >= power::kBoardReadMs) {
       board_read           = true;
       board_ms             = millis();

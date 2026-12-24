@@ -112,6 +112,14 @@ struct Rig {
     }
     return false;
   }
+  std::string reason(AlertId id) const {
+    alerts::AlertRecord r[alerts::kAlertCount];
+    const size_t        n = reg.snapshot(r, alerts::kAlertCount);
+    for (size_t i = 0; i < n; ++i) {
+      if (r[i].id == id) return r[i].reason;
+    }
+    return "";
+  }
 };
 
 }  // namespace
@@ -212,6 +220,20 @@ void test_unknown_is_neither_absent_nor_restored() {
   TEST_ASSERT_EQUAL(0, b.v().ride_throughs);
 }
 
+// A span that ends at an unknown reading still counts.
+void test_absent_time_beside_an_unknown_reading_counts() {
+  FakeNvs nvs;
+  Rig     r(nvs);
+  r.run(1, 5);
+  int s = 0;
+  while (!r.m.shutdown() && s < 400) {
+    r.tick(0);
+    r.tick(-1);
+    ++s;
+  }
+  TEST_ASSERT_INT_WITHIN(2, 2 * kDelayS, s);
+}
+
 void test_flapping_counts_the_time_absent() {
   FakeNvs nvs;
   Rig     r(nvs);
@@ -295,6 +317,97 @@ void test_observe_and_off_decide_nothing() {
   TEST_ASSERT_TRUE(r.v().last_ride_through_end == RideEnd::Restored);
 }
 
+// The log-only notice doesn't outlast `observe`, whatever keeps the shutdown from firing at `on`.
+void test_the_observe_notice_ends_at_on() {
+  for (int why = 0; why < 3; ++why) {
+    FakeNvs nvs;
+    Rig     r(nvs, FeatureMode::Observe);
+    r.run(1, 5);
+    r.run(0, 60);
+    TEST_ASSERT_TRUE(r.active(AlertId::MainsLossShutdown));
+    if (why == 2) r.cfg.set(Key::MainsLossDelayS, 300);
+    r.cfg.setFeature(Feature::Mains, FeatureMode::On);
+    r.tick(why == 0 ? 1 : why == 1 ? -1 : 0);
+    TEST_ASSERT_FALSE(r.m.shutdown());
+    TEST_ASSERT_FALSE(r.active(AlertId::MainsLossShutdown));
+    r.run(0, 300);
+    TEST_ASSERT_TRUE(r.m.shutdown());
+    TEST_ASSERT_EQUAL_STRING("Mains is out: valve closed, UV off", r.reason(AlertId::MainsLossShutdown).c_str());
+    r.cfg.setFeature(Feature::Mains, FeatureMode::Observe);
+    r.tick(0);
+    TEST_ASSERT_EQUAL_STRING("Mains is out past the delay. Set to observe: nothing closed",
+                             r.reason(AlertId::MainsLossShutdown).c_str());
+  }
+}
+
+void test_each_outage_alerts() {
+  FakeNvs nvs;
+  Rig     r(nvs);
+  for (int i = 0; i < 3; ++i) {
+    r.run(1, kRestoreS + 1);
+    TEST_ASSERT_FALSE(r.active(AlertId::GeneratorFail));
+    r.run(0, 60);
+    TEST_ASSERT_TRUE(r.active(AlertId::GeneratorFail));
+    TEST_ASSERT_TRUE(r.active(AlertId::MainsLossShutdown));
+  }
+}
+
+// The shutdown's state goes to flash at the next tick that may write, however recent the last write.
+void test_the_shutdown_is_saved_at_once() {
+  FakeNvs nvs;
+  Rig     r(nvs);
+  r.run(1, 5);
+  r.run(0, 2);
+  r.run(1, kRestoreS + 1);  // a ride-through, just written
+  TEST_ASSERT_EQUAL(1, nvs.writes);
+  r.run(0, 45);
+  r.tick(0);
+  TEST_ASSERT_TRUE(r.m.shutdown());
+  TEST_ASSERT_EQUAL(1, nvs.writes);
+  for (int i = 0; i < 5; ++i) {
+    r.t += 500;
+    ++r.s2;
+    r.m.tick(power::Inputs{r.t, 0, false}, r.now());
+  }
+  TEST_ASSERT_EQUAL(1, nvs.writes);
+  r.tick(0);
+  TEST_ASSERT_EQUAL(2, nvs.writes);
+  TEST_ASSERT_EQUAL(1, nvs.data["power"][5] & 1);
+  r.run(1, kRestoreS + 1);
+  TEST_ASSERT_EQUAL(3, nvs.writes);
+  TEST_ASSERT_EQUAL(0, nvs.data["power"][5] & 1);
+}
+
+// A shutdown in flash that isn't in force is cleared there, so that a later boot can't resume it.
+void test_a_stale_shutdown_is_cleared_in_flash() {
+  FakeNvs src;
+  {
+    Rig r(src);
+    r.run(1, 5);
+    r.run(0, 60);
+  }
+  const auto stored = src.data["power"];
+  TEST_ASSERT_EQUAL(1, stored[5] & 1);
+  FakeNvs a;
+  a.data["power"] = stored;
+  Rig r(a, FeatureMode::Observe);
+  r.run(1, 1);
+  TEST_ASSERT_EQUAL(0, a.data["power"][5] & 1);
+  TEST_ASSERT_EQUAL(1, r.v().ride_throughs);
+  // Unreadable at the boot, then read with nothing else to save.
+  FakeNvs b;
+  b.data["power"] = stored;
+  b.fail_read     = true;
+  Rig q(b);
+  q.run(1, 2);
+  TEST_ASSERT_EQUAL(-1, q.v().ride_throughs);
+  b.fail_read = false;
+  q.run(1, 61);
+  TEST_ASSERT_FALSE(q.m.shutdown());
+  TEST_ASSERT_EQUAL(1, q.v().ride_throughs);
+  TEST_ASSERT_EQUAL(0, b.data["power"][5] & 1);
+}
+
 void test_stop_resolves_and_forgets_the_outage() {
   FakeNvs nvs;
   Rig     r(nvs);
@@ -313,6 +426,13 @@ void test_stop_resolves_and_forgets_the_outage() {
   TEST_ASSERT_FALSE(r.m.shutdown());  // the whole delay again
   r.run(0, 1);
   TEST_ASSERT_TRUE(r.m.shutdown());
+  TEST_ASSERT_EQUAL(1, r.v().ride_throughs);  // the first only: this one's start wasn't seen
+  // `off` with DI 3 last present, and mains already out at the change back.
+  r.run(1, kRestoreS + 1);
+  r.m.stop(r.now());
+  r.run(0, 20);
+  r.run(1, kRestoreS + 1);
+  TEST_ASSERT_EQUAL(1, r.v().ride_throughs);
 }
 
 void test_failed_flash() {
@@ -407,8 +527,35 @@ void test_data_reset() {
   TEST_ASSERT_TRUE(again.m.shutdown());
   r.run(1, 20);
   TEST_ASSERT_EQUAL(0, r.v().ride_throughs);
+  // In an outage before its shutdown: that one began before the reset.
+  r.run(0, 20);
+  TEST_ASSERT_TRUE(r.m.forget(r.now()));
+  r.run(1, 20);
+  TEST_ASSERT_EQUAL(0, r.v().ride_throughs);
+  // Not between the decision and the relays, nor while the caller says it may not.
+  r.run(0, 45);
+  r.tick(0);
+  TEST_ASSERT_TRUE(r.m.shutdown());
+  int n = nvs.writes;
+  TEST_ASSERT_TRUE(r.m.forget(r.now()));
+  TEST_ASSERT_EQUAL(n, nvs.writes);
+  r.tick(0);
+  TEST_ASSERT_EQUAL(++n, nvs.writes);
+  TEST_ASSERT_TRUE(r.m.forget(r.now(), false));
+  TEST_ASSERT_EQUAL(n, nvs.writes);
+  r.tick(0);
+  TEST_ASSERT_EQUAL(++n, nvs.writes);
   nvs.fail_write = true;
   TEST_ASSERT_FALSE(r.m.forget(r.now()));
+  // An unreadable record goes too.
+  FakeNvs bad;
+  bad.data["power"] = nvs.data["power"];
+  bad.fail_read     = true;
+  Rig u(bad);
+  u.tick(1);
+  TEST_ASSERT_EQUAL(-1, u.v().ride_throughs);
+  TEST_ASSERT_TRUE(u.m.forget(u.now()));
+  TEST_ASSERT_EQUAL(0, u.v().ride_throughs);
 }
 
 void test_board_sensors() {
@@ -1129,6 +1276,44 @@ void test_feature_off_in_a_test_writes_nothing() {
   TEST_ASSERT_EQUAL(n + 1, d.nvs.writes);
 }
 
+// Nor does an outage that ends in one.
+void test_nothing_is_written_in_an_interlock_test() {
+  Device d(ControlMode::Auto);
+  d.open();
+  d.plant.mains = false;
+  d.run_s(3);
+  d.plant.mains = true;
+  d.run_s(kRestoreS - 2);
+  d.plant.contact_stuck = true;
+  d.ctl().systemCommand(SystemCmd::Off, d.now());
+  d.run_s(1);
+  const int n = d.nvs.writes;
+  int ended = 0;
+  while (d.phase() == Phase::Testing) {
+    TEST_ASSERT_EQUAL(n, d.nvs.writes);
+    ended += d.snap().power.ride_throughs == 1;
+    d.step();
+  }
+  TEST_ASSERT_GREATER_THAN(25, ended);  // it had something to save for over a second
+  d.run_s(2);
+  TEST_ASSERT_EQUAL(n + 1, d.nvs.writes);
+}
+
+// FR-C9 between the tick that decides and the one that moves the relays: nvs.on_write checks the order.
+void test_data_reset_as_the_shutdown_fires() {
+  for (ControlMode m : kModes) {
+    Device d(m);
+    d.open();
+    d.plant.mains = false;
+    TEST_ASSERT_TRUE(d.until([&] { return d.snap().power.mains_loss_shutdown == 1; }, kDelayS + 3));
+    d.expect_on();
+    TEST_ASSERT_TRUE(d.ctl().benchDataReset(d.now()));
+    d.run_s(1);
+    d.expect_off();
+    TEST_ASSERT_EQUAL(1, d.nvs.data["power"][5] & 1);
+  }
+}
+
 // The control mode changes while a shutdown holds.
 void test_control_mode_changes_in_a_shutdown() {
   Device d(ControlMode::Manual);
@@ -1177,9 +1362,14 @@ int main(int, char**) {
   RUN_TEST(test_normal_transfer_is_timed_and_quiet);
   RUN_TEST(test_the_two_delays_are_separate);
   RUN_TEST(test_unknown_is_neither_absent_nor_restored);
+  RUN_TEST(test_absent_time_beside_an_unknown_reading_counts);
   RUN_TEST(test_flapping_counts_the_time_absent);
   RUN_TEST(test_millis_wrap);
   RUN_TEST(test_observe_and_off_decide_nothing);
+  RUN_TEST(test_the_observe_notice_ends_at_on);
+  RUN_TEST(test_each_outage_alerts);
+  RUN_TEST(test_the_shutdown_is_saved_at_once);
+  RUN_TEST(test_a_stale_shutdown_is_cleared_in_flash);
   RUN_TEST(test_stop_resolves_and_forgets_the_outage);
   RUN_TEST(test_failed_flash);
   RUN_TEST(test_unreadable_and_corrupt_records);
@@ -1205,6 +1395,8 @@ int main(int, char**) {
   RUN_TEST(test_wrap_in_the_whole_firmware);
   RUN_TEST(test_off_and_observe_never_move_a_relay);
   RUN_TEST(test_feature_off_in_a_test_writes_nothing);
+  RUN_TEST(test_nothing_is_written_in_an_interlock_test);
+  RUN_TEST(test_data_reset_as_the_shutdown_fires);
   RUN_TEST(test_control_mode_changes_in_a_shutdown);
   RUN_TEST(test_data_reset_and_restart_in_a_shutdown);
   return UNITY_END();
