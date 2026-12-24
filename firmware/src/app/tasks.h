@@ -18,6 +18,7 @@
 //   logic -> io     Outputs       mailbox
 //   io    -> logic  analog::Frame  queue, every good Waveshare read (FW-12). A full one drops
 //                                 the oldest, so what's left is current, and counts.
+//   io    -> logic  power::Board  mailbox, the LM75 and INA226 every 10 s while `mains` measures
 //   logic -> ui, comms  Snapshot and alert list  mailboxes
 //   io    -> ui     button bits   queue
 //   comms -> ui     ui::NetView   mailbox, for the device page

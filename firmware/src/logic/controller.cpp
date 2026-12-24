@@ -335,7 +335,8 @@ void Controller::begin(BootReason reason, const storage::LoadReport& cfg_report,
   lamp_.begin(now, held.uv_power);
   pressure_.begin(now);
   pump_.begin(now);
-  power_.begin(now);
+  power_.begin(now, held.uv_power);
+  requestMainsLoss(power_.shutdown());  // one in force before the reset still is
   leaks_.begin(now);
 
   if (reason == BootReason::Watchdog || reason == BootReason::Panic ||
@@ -416,7 +417,7 @@ void Controller::tick(const DiFrame& di, Now now) {
 }
 
 // --- the feature modules ------------------------------------------------------------------
-// Nothing in this section reaches the interlock.
+// Nothing in this section reaches the interlock, except mainsTick()'s decision (FR-PW4).
 
 bool Controller::measures(config::Feature f) const { return features::measures(cfg_, f); }
 
@@ -498,12 +499,19 @@ void Controller::pressureTick(Now now) {
 
 void Controller::temperatureTick(uint32_t t_ms, Now now) { temperature_.tick(t_ms, now); }
 
-// INERT until FW-15: its decision would go to requestMainsLoss(), and nothing makes one.
+void Controller::boardReading(const power::Board& b, uint32_t t_ms) {
+  if (measures(config::Feature::Mains)) power_.board(b, t_ms);
+}
+
+// SAFETY-CRITICAL: the one call that lets a feature close the valve and cut UV. The next tick() acts on
+// it. shutdown() is only true with `mains` at `on`, and features::mains_loss_hold() checks that again.
 void Controller::mainsTick(uint32_t t_ms, Now now) {
   power::Inputs in;
   in.t_ms = t_ms;
   in.di3  = !(di_.valid & kDiMains) ? -1 : (di_.levels & kDiMains) ? 1 : 0;
+  in.may_write = retryAllowed();
   power_.tick(in, now);
+  requestMainsLoss(power_.shutdown());
 }
 
 void Controller::leaksTick(uint32_t t_ms, Now now) {
@@ -515,7 +523,14 @@ void Controller::leaksTick(uint32_t t_ms, Now now) {
   in.valve_powered = ilk_.valveView(now).state == interlock::ValveState::Open;
   const interlock::Outputs o = outputs();
   in.away       = away_;
-  in.system_off = !ilk_.systemOn() && !o.uv_power && !o.valve_relay;
+  // A mains-loss shutdown sets the UV mode to off in `manual`, but nobody turned the system off. After a
+  // reset the reason is the boot, so the shutdown itself has to say so. That can't tell a user's off from before
+  // the reset: a shutdown then cuts its away test short. And once the shutdown is over, a system that's off
+  // since a boot counts as turned off, as after any boot.
+  const interlock::UvOffReason why = ilk_.uvView(now).off_reason;
+  const bool by_shutdown = why == interlock::UvOffReason::MainsLoss ||
+                           (why == interlock::UvOffReason::Boot && power_.shutdown());
+  in.system_off = !ilk_.systemOn() && !o.uv_power && !o.valve_relay && !by_shutdown;
   leaks_.tick(in, now);
 }
 
@@ -533,8 +548,8 @@ void Controller::stopFeature(config::Feature f, Now now) {
       pump_.stop(now);
       break;
     case config::Feature::Mains:
-      power_.flush(now);
-      power_.stop(now);
+      power_.stop(now, retryAllowed());  // saves too
+      requestMainsLoss(power_.shutdown());  // or it would fire again at the change back to `on`
       break;
     case config::Feature::Droplet:     droplet_.stop(now);     break;
     case config::Feature::Temperature: temperature_.stop(now); break;
@@ -554,7 +569,7 @@ void Controller::stopFeature(config::Feature f, Now now) {
 bool Controller::forgetFeatures(Now now) {
   bool ok = pressure_.forget(now);
   ok      = pump_.forget(now) && ok;
-  ok      = power_.forget(now) && ok;
+  ok      = power_.forget(now, retryAllowed()) && ok;
   ok      = leaks_.forget(now) && ok;
   ok      = capture_.forget(now) && ok;
   return ok;
@@ -756,6 +771,11 @@ void Controller::setFeature(config::Feature f, config::FeatureMode m, Now now) {
   cfg_.setFeature(f, m);
   if (m == config::FeatureMode::Off) stopFeature(f, now);
   if (!rail && railWatched()) analog_.rewatchRail();
+  if (f == config::Feature::Mains && m == config::FeatureMode::On && !power_.shutdown()) {
+    // The notice that `observe` listed isn't true at `on`: withdrawn here, or apply() would send it. With a
+    // shutdown in force the alert is a true one: `observe` and back came between two ticks.
+    alerts_.setSuppressed(alerts::AlertId::MainsLossShutdown, true, now);
+  }
   features::apply(cfg_, alerts_, now);
   LOG_I(kTag, "feature %s=%s", config::wire(f), config::wire(m));
 }
