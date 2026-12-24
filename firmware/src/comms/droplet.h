@@ -62,12 +62,6 @@ struct View {
   Interval interval{};
 };
 
-// The topics' prefix, "droplet-<id>" (FR-FL1). Set at build time: there's no setting for it yet.
-#ifndef AQUALINK_DROPLET_PREFIX
-#define AQUALINK_DROPLET_PREFIX "droplet-49B0"
-#endif
-inline constexpr char kPrefix[] = AQUALINK_DROPLET_PREFIX;
-
 inline constexpr size_t   kMaxPayload    = 256;
 inline constexpr uint32_t kHealthFreshMs = 5000;   // FR-FL5
 inline constexpr uint32_t kStateFreshMs  = 45000;
@@ -91,12 +85,13 @@ struct Message {
   float    flow_lpm  = 0;  // a point sample: only tells a repeat from a new message
 };
 
-// True if `topic` is one of the two under kPrefix.
-bool is_topic(const char* topic);
+// True if `topic` is `<prefix>/state` or `<prefix>/health` (FR-FL1; Config::dropletPrefix()).
+bool is_topic(const char* prefix, const char* topic);
 // Reads one message; the caller fills `link` and `t_ms`. False: nothing to pass on. That's another
 // topic, a retained message, which has no known age, or an unknown `health`.
 // `len` over kMaxPayload is Bad, and `p` isn't read then.
-bool parse(const char* topic, const uint8_t* p, size_t len, bool retained, Message* out);
+bool parse(const char* prefix, const char* topic, const uint8_t* p, size_t len, bool retained,
+           Message* out);
 
 struct Inputs {
   uint32_t t_ms     = 0;

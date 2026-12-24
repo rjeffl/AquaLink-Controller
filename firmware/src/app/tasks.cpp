@@ -549,6 +549,12 @@ void run_command(const console::Command& c, clock::Now now) {
       reply(ok ? "device id saved; reconnecting" : "rejected: invalid value");
       note_setting("device_id", ok, now);
       break;
+    case console::Kind::DropletPrefix:
+      // Comms reloads it within 2 s and moves its subscription.
+      ok = g_cfg.setDropletPrefix(c.s1);
+      reply(ok ? "droplet prefix saved; in use within 2 s" : "rejected: invalid value");
+      note_setting("droplet_prefix", ok, now);
+      break;
     case console::Kind::ConsolePass:
       ok = g_cfg.setConsolePass(c.s1);
       reply(ok ? "console password saved" : "rejected: invalid value");
@@ -1011,6 +1017,14 @@ void print_module(const V& v, bool (*show)(const V&, size_t, char*, size_t)) {
   for (size_t i = 0; show(v, i, m, sizeof m); ++i) reply(m);
 }
 
+void print_droplet_prefix() {
+  char m[24 + config::kDropletPrefixMax];
+  xSemaphoreTake(g_model, portMAX_DELAY);
+  snprintf(m, sizeof m, "droplet prefix=%s", g_cfg.dropletPrefix());
+  xSemaphoreGive(g_model);
+  reply(m);
+}
+
 void print_feature(console::Kind k) {
   controller::Snapshot s{};
   if (xQueuePeek(q_state, &s, 0) != pdTRUE) {
@@ -1026,6 +1040,7 @@ void print_feature(console::Kind k) {
   };
   switch (k) {
     case console::Kind::DropletShow:
+      print_droplet_prefix();
       if (!off(config::Feature::Droplet)) print_module(s.droplet, droplet::show);
       return;
     case console::Kind::PumpShow:
@@ -1141,6 +1156,7 @@ void handle_line(const char* line, bool net) {
       reply("device id <id> confirm | console password <pass> confirm");
       reply("pressure show (its volts are what cal takes)");
       reply("droplet|pump|mains|temperature|leaks|capture show");
+      reply("droplet prefix <prefix> confirm");
       reply("cal show | cal p1|p2 <volts>:<psi> ... confirm | cal p1|p2 clear confirm");
       reply("cal tank|uv_chamber|pipe_air <r1> <r2> [<offset F>]|clear confirm");
       reply("log on|off | log level error|warn|info|debug|trace");
@@ -1305,6 +1321,7 @@ struct Link {
   size_t               in_total      = 0;
   bool                 in_overflow   = false;
   bool                 droplet_sub   = false;  // subscribed on this connection
+  char                 droplet_prefix[config::kDropletPrefixMax + 1] = {};  // the one in use
 };
 Link g_link;
 
@@ -1333,7 +1350,7 @@ void publish_event(const char* rel, const uint8_t* p, size_t len, const char* re
 // logic starts again as after a reconnect.
 void on_droplet(const char* t, const uint8_t* p, size_t len, bool retained) {
   droplet::Message m;
-  if (!g_link.droplet_sub || !droplet::parse(t, p, len, retained, &m)) return;
+  if (!g_link.droplet_sub || !droplet::parse(g_link.droplet_prefix, t, p, len, retained, &m)) return;
   m.link = g_droplet_link.load();
   m.t_ms = millis();
   if (m.kind == droplet::Kind::Bad) {
@@ -1348,7 +1365,7 @@ void on_droplet(const char* t, const uint8_t* p, size_t len, bool retained) {
 
 void handle_message(const char* full_topic, const uint8_t* p, size_t len, bool retained) {
   const size_t base_len = std::strlen(g_link.base);
-  if (droplet::is_topic(full_topic)) {
+  if (droplet::is_topic(g_link.droplet_prefix, full_topic)) {
     on_droplet(full_topic, p, len, retained);
     return;
   }
@@ -1411,11 +1428,14 @@ void on_message(const espMqttClientTypes::MessageProperties& props, const char* 
     std::memcpy(g_link.in_buf + index, p, len);
   }
   if (index + len == total) {
-    if (g_link.in_overflow && droplet::is_topic(g_link.in_topic)) {
+    if (g_link.in_overflow && droplet::is_topic(g_link.droplet_prefix, g_link.in_topic)) {
       on_droplet(g_link.in_topic, nullptr, total, props.retain);  // over kMaxPayload: not read
     } else if (g_link.in_overflow) {
-      const char* rel = g_link.in_topic + std::strlen(g_link.base);
-      publish_event(rel, p, 0, "rejected", "too_large");
+      // Only our own: one from a Droplet prefix just given up can still be on its way.
+      const size_t base_len = std::strlen(g_link.base);
+      if (std::strncmp(g_link.in_topic, g_link.base, base_len) == 0) {
+        publish_event(g_link.in_topic + base_len, p, 0, "rejected", "too_large");
+      }
     } else {
       handle_message(g_link.in_topic, g_link.in_buf, total, props.retain);
     }
@@ -1434,6 +1454,31 @@ void link_configure() {
   l.mqtt.setWill(l.will, 1, true, "offline");
 }
 
+// Both of the Droplet's topics, subscribed or unsubscribed. False if either call failed.
+bool droplet_topics(bool subscribe) {
+  Link& l = g_link;
+  bool  ok = true;
+  char  t[sizeof l.droplet_prefix + 8];
+  for (const char* leaf : {"state", "health"}) {
+    snprintf(t, sizeof t, "%s/%s", l.droplet_prefix, leaf);
+    // QoS 0: a repeat would count a volume twice.
+    ok = (subscribe ? l.mqtt.subscribe(t, 0) : l.mqtt.unsubscribe(t)) != 0 && ok;
+  }
+  return ok;
+}
+
+// follow_droplet() then subscribes to the new topics. What still comes in on the old ones no longer
+// matches, and the new number makes logic start from unknown at once.
+void use_droplet_prefix(const char* prefix) {
+  Link& l = g_link;
+  if (std::strcmp(prefix, l.droplet_prefix) == 0) return;
+  if (l.droplet_sub) droplet_topics(false);
+  l.droplet_sub = false;
+  snprintf(l.droplet_prefix, sizeof l.droplet_prefix, "%s", prefix);
+  ++g_droplet_link;
+  LOG_I("comms", "droplet prefix=%s", l.droplet_prefix);
+}
+
 void link_reload() {
   // The settings can change from the console; take a copy under the model lock.
   config::NetSettings net;
@@ -1441,11 +1486,14 @@ void link_reload() {
   xSemaphoreTake(g_model, portMAX_DELAY);
   net = g_cfg.net();
   snprintf(id, sizeof id, "%s", g_cfg.deviceId());
+  char prefix[sizeof g_link.droplet_prefix];
+  snprintf(prefix, sizeof prefix, "%s", g_cfg.dropletPrefix());
   g_link.away_stale_s = g_cfg.u32(config::Key::AwayStaleS);
   g_link.diag_raw     = g_cfg.flag(config::Key::DiagRaw);
   g_link.p_deadband   = g_cfg.real(config::Key::PDeadbandPsi);
   snprintf(g_link.console_pass, sizeof g_link.console_pass, "%s", g_cfg.consolePass());
   xSemaphoreGive(g_model);
+  use_droplet_prefix(prefix);
   if (std::memcmp(&net, &g_link.net, sizeof net) == 0 && std::strcmp(id, g_link.device_id) == 0) {
     return;
   }
@@ -1662,16 +1710,9 @@ void follow_droplet() {
   const bool want =
       s.features[static_cast<size_t>(config::Feature::Droplet)] != config::FeatureMode::Off;
   if (want == l.droplet_sub) return;
-  char state[48], health[48];
-  snprintf(state, sizeof state, "%s/state", droplet::kPrefix);
-  snprintf(health, sizeof health, "%s/health", droplet::kPrefix);
-  if (want) {
-    ++g_droplet_link;
-    // QoS 0: a repeat would count a volume twice. If one fails, both are tried again next pass.
-    l.droplet_sub = l.mqtt.subscribe(state, 0) != 0 && l.mqtt.subscribe(health, 0) != 0;
-  } else {
-    l.droplet_sub = l.mqtt.unsubscribe(state) == 0 || l.mqtt.unsubscribe(health) == 0;
-  }
+  if (want) ++g_droplet_link;
+  // If either topic fails, both are tried again next pass.
+  if (droplet_topics(want)) l.droplet_sub = want;
   if (want == l.droplet_sub) LOG_I("comms", "droplet %s", want ? "subscribed" : "unsubscribed");
 }
 

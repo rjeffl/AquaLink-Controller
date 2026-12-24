@@ -116,6 +116,7 @@ void test_round_trip_all_settings() {
   a.setSpareEnabled(config::Spare::Relay4, true);
   a.setSpareEnabled(config::Spare::Input6, true);
   a.setDeviceId("well-2");
+  a.setDropletPrefix("droplet-12CD");
   config::ChannelCal cal{};
   cal.n      = 2;
   cal.pts[0] = {0.5f, 0.0f};
@@ -147,9 +148,48 @@ void test_round_trip_all_settings() {
   TEST_ASSERT_FALSE(b.flag(Key::DiagRaw));
   TEST_ASSERT_TRUE(b.controlMode() == ControlMode::Auto);
   TEST_ASSERT_EQUAL_STRING("well-2", b.deviceId());
+  TEST_ASSERT_EQUAL_STRING("droplet-12CD", b.dropletPrefix());
   TEST_ASSERT_EQUAL_UINT8(2, b.calibration(1).n);
   TEST_ASSERT_EQUAL_FLOAT(100.0f, b.calibration(1).pts[1].psi);
   TEST_ASSERT_EQUAL_UINT8(0, b.calibration(0).n);
+}
+
+// Record 108. One from before FW-13 has none: the default, and no warning.
+void test_droplet_prefix_record() {
+  const auto load = [](std::vector<uint8_t>& b, Config& c) {
+    b[6] = static_cast<uint8_t>((b.size() - 12) & 0xFF);
+    b[7] = static_cast<uint8_t>((b.size() - 12) >> 8);
+    fix_crc(b);
+    return storage::decode_config(b.data(), b.size(), c, storage::kMigrations,
+                                  storage::kMigrationCount);
+  };
+  Config a;
+  a.setDropletPrefix("droplet-12CD");
+  const std::vector<uint8_t> blob = encode(a);
+  const size_t               at   = find_record(blob, 108);
+  TEST_ASSERT_TRUE(at > 0);
+  Config c;
+  auto   absent = blob;
+  absent.erase(absent.begin() + at - 2, absent.begin() + at + 12);
+  TEST_ASSERT_EQUAL(0, find_record(absent, 108));
+  storage::LoadReport r = load(absent, c);
+  TEST_ASSERT_TRUE(r.status == LoadStatus::Loaded);
+  TEST_ASSERT_FALSE(r.warn);
+  TEST_ASSERT_EQUAL_STRING("droplet-49B0", c.dropletPrefix());
+  for (uint8_t ch : {uint8_t{'/'}, uint8_t{'#'}, uint8_t{0}}) {  // unusable: the default, and it says so
+    auto bad    = blob;
+    bad[at + 7] = ch;
+    r           = load(bad, c);
+    TEST_ASSERT_EQUAL(1, r.defaulted);
+    TEST_ASSERT_TRUE(r.warn);
+    TEST_ASSERT_EQUAL_STRING("droplet-49B0", c.dropletPrefix());
+  }
+  auto longer = blob;
+  longer[at - 1] = config::kDropletPrefixMax + 1;
+  longer.insert(longer.begin() + at, config::kDropletPrefixMax + 1 - 12, 'x');
+  r = load(longer, c);
+  TEST_ASSERT_EQUAL(1, r.defaulted);
+  TEST_ASSERT_EQUAL_STRING("droplet-49B0", c.dropletPrefix());
 }
 
 // Every setting at its longest still fits the record: one that didn't would never be saved.
@@ -162,6 +202,7 @@ void test_largest_config_fits() {
     a.setAlertNotify(static_cast<alerts::AlertId>(i), config::AlertNotify::LogOnly);
   }
   TEST_ASSERT_TRUE(a.setDeviceId(std::string(config::kDeviceIdMax, 'x').c_str()));
+  TEST_ASSERT_TRUE(a.setDropletPrefix(std::string(config::kDropletPrefixMax, 'x').c_str()));
   TEST_ASSERT_TRUE(a.setConsolePass(std::string(config::kConsolePassMax, 'x').c_str()));
   config::NetSettings n{};
   std::memset(n.wifi_ssid, 'x', config::kSsidMax);
@@ -176,6 +217,13 @@ void test_largest_config_fits() {
     cal.pts[cal.n] = {static_cast<float>(cal.n), static_cast<float>(cal.n)};
   }
   for (size_t ch = 0; ch < config::kCalChannels; ++ch) TEST_ASSERT_TRUE(a.setCalibration(ch, cal));
+  for (size_t i = 0; i < config::kProbeCals; ++i) {
+    TEST_ASSERT_TRUE(a.setProbeCal(i, {999.0f, 10010.0f, 0.5f}));
+  }
+  a.set(Key::UvChamberHighF, 110);
+  for (size_t i = 0; i < config::kKeyCount; ++i) {
+    TEST_ASSERT_TRUE_MESSAGE(a.isSet(static_cast<Key>(i)), config::info(static_cast<Key>(i)).name);
+  }
   const size_t size = encode(a).size();
   char         msg[48];
   std::snprintf(msg, sizeof msg, "largest config %u bytes", static_cast<unsigned>(size));
@@ -718,6 +766,7 @@ int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_first_boot_gives_defaults_without_warning);
   RUN_TEST(test_round_trip_all_settings);
+  RUN_TEST(test_droplet_prefix_record);
   RUN_TEST(test_largest_config_fits);
   RUN_TEST(test_corrupt_record_resets_with_warning_and_rewrites);
   RUN_TEST(test_garbage_and_truncated_records_reset);

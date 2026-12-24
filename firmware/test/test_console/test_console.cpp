@@ -119,7 +119,7 @@ void test_net_commands() {
 // FW-19: credentials, device ID and the console password need `confirm` (FR-DX6).
 void test_guarded_commands_need_confirm() {
   const char* unguarded[] = {"net wifi home-net s3cret!", "net mqtt h 1883 aqualink pw",
-                             "device id well-2", "console password longenough1",
+                             "device id well-2", "droplet prefix droplet-12CD", "console password longenough1",
                              "cal p1 0.5:0 4.5:100", "cal p1 clear"};
   for (const char* t : unguarded) TEST_ASSERT_TRUE_MESSAGE(parse(t).kind == Kind::Unknown, t);
 }
@@ -133,6 +133,19 @@ void test_device_and_console_password() {
   TEST_ASSERT_EQUAL(Kind::ConsolePass, c.kind);
   TEST_ASSERT_EQUAL_STRING("longenough1", c.s1);
   TEST_ASSERT_EQUAL(Kind::Unknown, parse("console password short confirm").kind);
+}
+
+void test_droplet_prefix() {
+  const auto c = parse("droplet prefix droplet-12CD confirm");
+  TEST_ASSERT_EQUAL(Kind::DropletPrefix, c.kind);
+  TEST_ASSERT_EQUAL_STRING("droplet-12CD", c.s1);  // topics are case-sensitive
+  const std::string over = "droplet prefix " + std::string(config::kDropletPrefixMax + 1, 'x') +
+                           " confirm";
+  for (const char* t : {"droplet prefix confirm", "droplet prefix a/b confirm",
+                        "droplet prefix # confirm", "droplet prefix + confirm",
+                        "droplet prefix a b confirm", over.c_str()}) {
+    TEST_ASSERT_TRUE_MESSAGE(parse(t).kind == Kind::Unknown, t);
+  }
 }
 
 void test_calibration() {
@@ -280,6 +293,7 @@ int main(int, char**) {
   RUN_TEST(test_net_commands);
   RUN_TEST(test_guarded_commands_need_confirm);
   RUN_TEST(test_device_and_console_password);
+  RUN_TEST(test_droplet_prefix);
   RUN_TEST(test_calibration);
   RUN_TEST(test_log_and_quit);
   RUN_TEST(test_ota_begin);

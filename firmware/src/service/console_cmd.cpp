@@ -298,6 +298,13 @@ Command parse(const char* line) {
     c.kind = Kind::DeviceId;
     return c;
   }
+  if (is(a, "droplet") && is(b, "prefix") && w.n == 4 && confirmed) {
+    if (!copy(c.s1, d, config::kDropletPrefixMax) || !config::valid_droplet_prefix(c.s1)) {
+      return unknown();
+    }
+    c.kind = Kind::DropletPrefix;
+    return c;
+  }
   if (is(a, "console") && is(b, "password") && w.n == 4 && confirmed) {
     // At least the minimum length here; empty can't be typed, so a set password stays set.
     if (!copy(c.s1, d, config::kConsolePassMax) || std::strlen(c.s1) < config::kConsolePassMin ||

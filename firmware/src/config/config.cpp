@@ -220,6 +220,18 @@ bool valid_device_id(const char* id) {
   return n >= 1;
 }
 
+bool valid_droplet_prefix(const char* p) {
+  if (!p) return false;
+  size_t n = 0;
+  for (; p[n]; ++n) {
+    const char c  = p[n];
+    const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                    c == '_' || c == '-';
+    if (!ok || n >= kDropletPrefixMax) return false;
+  }
+  return n >= 1;
+}
+
 bool valid_cal(const ChannelCal& cal) {
   if (cal.n > kCalMaxPoints) return false;
   for (size_t i = 0; i < cal.n; ++i) {
@@ -279,6 +291,7 @@ void Config::reset() {
   for (bool& s : spares_) s = false;
   for (AlertNotify& n : notify_) n = AlertNotify::Default;
   std::snprintf(device_id_, sizeof device_id_, "%s", kDefaultDeviceId);
+  std::snprintf(droplet_prefix_, sizeof droplet_prefix_, "%s", kDefaultDropletPrefix);
   std::memset(cal_, 0, sizeof cal_);
   std::memset(probe_cal_, 0, sizeof probe_cal_);
   std::memset(&net_, 0, sizeof net_);
@@ -430,6 +443,14 @@ bool Config::alertLogOnly(alerts::AlertId id) const {
   if (ai.cls == alerts::AlertClass::Safety) return false;
   const AlertNotify n = alertNotify(id);
   return n == AlertNotify::Default ? ai.log_only : n == AlertNotify::LogOnly;
+}
+
+bool Config::setDropletPrefix(const char* p) {
+  if (!valid_droplet_prefix(p)) return false;
+  if (std::strcmp(p, droplet_prefix_) == 0) return true;
+  std::snprintf(droplet_prefix_, sizeof droplet_prefix_, "%s", p);
+  ++revision_;
+  return true;
 }
 
 bool Config::setDeviceId(const char* id) {

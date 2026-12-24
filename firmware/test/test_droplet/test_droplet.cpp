@@ -27,11 +27,12 @@ using droplet::Message;
 
 namespace {
 
+constexpr const char* kPrefix = config::kDefaultDropletPrefix;
 constexpr const char* kState  = "droplet-49B0/state";
 constexpr const char* kHealth = "droplet-49B0/health";
 
 bool read(const char* topic, const char* p, Message* m, bool retained = false) {
-  return droplet::parse(topic, reinterpret_cast<const uint8_t*>(p), std::strlen(p), retained, m);
+  return droplet::parse(kPrefix, topic, reinterpret_cast<const uint8_t*>(p), std::strlen(p), retained, m);
 }
 
 std::string payload(double ml, double lpm) {
@@ -135,9 +136,9 @@ void test_parse_rejects() {
   big.append(droplet::kMaxPayload, ' ');
   TEST_ASSERT_TRUE(read(kState, big.c_str(), &m));
   TEST_ASSERT_TRUE(m.kind == Kind::Bad);
-  TEST_ASSERT_TRUE(droplet::parse(kState, nullptr, 5000, false, &m));
+  TEST_ASSERT_TRUE(droplet::parse(kPrefix, kState, nullptr, 5000, false, &m));
   TEST_ASSERT_TRUE(m.kind == Kind::Bad);
-  TEST_ASSERT_FALSE(droplet::parse(kHealth, nullptr, 5000, false, &m));
+  TEST_ASSERT_FALSE(droplet::parse(kPrefix, kHealth, nullptr, 5000, false, &m));
   for (const char* p : {"", "Online", "online ", "onlin", "{}"}) {
     TEST_ASSERT_FALSE_MESSAGE(read(kHealth, p, &m), p);
   }
@@ -146,11 +147,32 @@ void test_parse_rejects() {
   TEST_ASSERT_FALSE(read(kHealth, "online", &m, true));
   for (const char* t : {"droplet-49B0/leak", "droplet-49B0", "droplet-49B0/state/x", "droplet-49B/state",
                         "droplet-49B00/state", "aqualink/aqualink/cmd/uv", ""}) {
-    TEST_ASSERT_FALSE_MESSAGE(droplet::is_topic(t), t);
+    TEST_ASSERT_FALSE_MESSAGE(droplet::is_topic(kPrefix, t), t);
     TEST_ASSERT_FALSE_MESSAGE(read(t, payload(100, 1).c_str(), &m), t);
   }
-  TEST_ASSERT_TRUE(droplet::is_topic(kState));
-  TEST_ASSERT_TRUE(droplet::is_topic(kHealth));
+  TEST_ASSERT_TRUE(droplet::is_topic(kPrefix, kState));
+  TEST_ASSERT_TRUE(droplet::is_topic(kPrefix, kHealth));
+}
+
+// FR-FL1: the prefix is a setting.
+void test_another_prefix() {
+  const std::string p = payload(100, 1);
+  auto takes = [&p](const char* prefix, const char* topic) {
+    Message    m;
+    const bool ok = droplet::parse(prefix, topic, reinterpret_cast<const uint8_t*>(p.data()),
+                                   p.size(), false, &m);
+    TEST_ASSERT_EQUAL(ok, droplet::is_topic(prefix, topic) && std::strstr(topic, "state"));
+    return ok;
+  };
+  TEST_ASSERT_TRUE(takes("droplet-12CD", "droplet-12CD/state"));
+  TEST_ASSERT_TRUE(droplet::is_topic("droplet-12CD", "droplet-12CD/health"));
+  TEST_ASSERT_FALSE(takes("droplet-12CD", kState));  // the one just given up
+  TEST_ASSERT_FALSE(takes("droplet-12CD", "droplet-12cd/state"));
+  TEST_ASSERT_FALSE(takes("droplet", kState));
+  TEST_ASSERT_FALSE(takes(kState, kState));
+  TEST_ASSERT_FALSE(takes("", "/state"));
+  const std::string longest(config::kDropletPrefixMax, 'x');
+  TEST_ASSERT_TRUE(takes(longest.c_str(), (longest + "/state").c_str()));
 }
 
 // --- derived flow -------------------------------------------------------------------------
@@ -704,6 +726,7 @@ int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_parse);
   RUN_TEST(test_parse_rejects);
+  RUN_TEST(test_another_prefix);
   RUN_TEST(test_documented_case);
   RUN_TEST(test_idle_noise_is_zero);
   RUN_TEST(test_nothing_received_is_unknown);

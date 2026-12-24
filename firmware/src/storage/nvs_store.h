@@ -79,7 +79,7 @@ struct LoadReport {
   char       reason[64];
 };
 
-// Every setting at its longest takes 1037 bytes (test_largest_config_fits).
+// Every setting at its longest takes 1097 bytes (test_largest_config_fits).
 inline constexpr size_t kMaxConfigBlob = 1536;
 
 // Encodes the persisted settings under config::kSchema. Returns bytes written, 0 if cap

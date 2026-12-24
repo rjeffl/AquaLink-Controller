@@ -17,6 +17,7 @@
 //            u8), only those not at the default
 //   107      spare I/O enables (FW-26); data = u8, bit n = config::Spare n. Absent or
 //            unreadable = all off
+//   108      the Droplet's topic prefix (FW-13); data = the characters, no NUL. Absent = the default
 //   110 + ch calibration for channel ch; data = n u8, then n × (volts f32, psi f32)
 //   120 + f  feature setting (FW-25), f = config::Feature; data = u8 (0 off, 1 observe, 2 on).
 //            Absent or unreadable = off
@@ -63,6 +64,7 @@ constexpr uint8_t kIdUvReset     = 104;
 constexpr uint8_t kIdValveReset  = 105;
 constexpr uint8_t kIdAlertNotify = 106;
 constexpr uint8_t kIdSpares      = 107;
+constexpr uint8_t kIdDropletPrefix = 108;
 constexpr uint8_t kIdCalBase     = 110;
 constexpr uint8_t kIdFeatureBase = 120;
 constexpr uint8_t kIdProbeCal    = 130;
@@ -193,6 +195,10 @@ size_t encode_config(const Config& cfg, uint8_t* out, size_t cap) {
   const char* id = cfg.deviceId();
   if (!put_record(out, cap, &pos, kIdDeviceId, reinterpret_cast<const uint8_t*>(id),
                   std::strlen(id)))
+    return 0;
+  const char* prefix = cfg.dropletPrefix();
+  if (!put_record(out, cap, &pos, kIdDropletPrefix, reinterpret_cast<const uint8_t*>(prefix),
+                  std::strlen(prefix)))
     return 0;
   {
     const config::NetSettings& n = cfg.net();
@@ -354,6 +360,11 @@ LoadReport decode_config(const uint8_t* data, size_t len, Config& cfg, const Mig
       char s[config::kDeviceIdMax + 1] = {};
       if (n <= config::kDeviceIdMax) std::memcpy(s, d, n);
       if (n > config::kDeviceIdMax || !cfg.setDeviceId(s)) ++r.defaulted;
+    } else if (id == kIdDropletPrefix) {
+      char       s[config::kDropletPrefixMax + 1] = {};
+      const bool fits = n <= config::kDropletPrefixMax;
+      if (fits) std::memcpy(s, d, n);
+      if (!fits || std::strlen(s) != n || !cfg.setDropletPrefix(s)) ++r.defaulted;
     } else if (id == kIdNet) {
       config::NetSettings net{};
       char* fields[] = {net.wifi_ssid, net.wifi_pass, net.mqtt_host, net.mqtt_user,

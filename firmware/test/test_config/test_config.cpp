@@ -175,6 +175,28 @@ void test_device_id_validation() {
   TEST_ASSERT_EQUAL_STRING("well2", c.deviceId());
 }
 
+void test_droplet_prefix_validation() {
+  Config c;
+  TEST_ASSERT_EQUAL_STRING("droplet-49B0", c.dropletPrefix());
+  const std::string longest(kDropletPrefixMax, 'x');
+  for (const char* ok : {"droplet-49B0", "Droplet_2", "a", longest.c_str()}) {
+    TEST_ASSERT_TRUE_MESSAGE(valid_droplet_prefix(ok), ok);
+  }
+  const uint32_t    rev = c.revision();
+  const std::string over(kDropletPrefixMax + 1, 'x');
+  for (const char* bad : {"", "a/b", "/a", "a/", "+", "#", "a+", "a#", "a b", "a.b", "a\n", "\xC3\xA9",
+                          over.c_str()}) {
+    TEST_ASSERT_FALSE_MESSAGE(c.setDropletPrefix(bad), bad);
+  }
+  TEST_ASSERT_FALSE(c.setDropletPrefix(nullptr));
+  TEST_ASSERT_EQUAL_STRING("droplet-49B0", c.dropletPrefix());
+  TEST_ASSERT_TRUE(c.setDropletPrefix("droplet-49B0"));
+  TEST_ASSERT_EQUAL_UINT32(rev, c.revision());  // the same: nothing to save
+  TEST_ASSERT_TRUE(c.setDropletPrefix("droplet-12CD"));
+  TEST_ASSERT_EQUAL_STRING("droplet-12CD", c.dropletPrefix());
+  TEST_ASSERT_EQUAL_UINT32(rev + 1, c.revision());
+}
+
 void test_calibration_table() {
   Config     c;
   ChannelCal cal{};
@@ -202,7 +224,7 @@ void test_calibration_table() {
 void test_tunable_table_has_no_local_settings() {
   // FR-C1: control_mode, device_id and calibration aren't reachable as cmd/config keys.
   Key k;
-  for (const char* name : {"control_mode", "device_id", "calibration", "cal_p1"}) {
+  for (const char* name : {"control_mode", "device_id", "droplet_prefix", "calibration", "cal_p1"}) {
     TEST_ASSERT_FALSE_MESSAGE(parse_key(name, &k), name);
   }
 }
@@ -221,6 +243,7 @@ int main(int, char**) {
   RUN_TEST(test_revision_tracks_persisted_changes_only);
   RUN_TEST(test_reset_settings);
   RUN_TEST(test_device_id_validation);
+  RUN_TEST(test_droplet_prefix_validation);
   RUN_TEST(test_calibration_table);
   RUN_TEST(test_tunable_table_has_no_local_settings);
   return UNITY_END();

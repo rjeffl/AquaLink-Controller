@@ -17,9 +17,9 @@ namespace {
 constexpr double kMaxVolumeMl = 100000;
 
 // "state" or "health" of a topic under the prefix, or nullptr.
-const char* leaf(const char* topic) {
-  constexpr size_t n = sizeof kPrefix - 1;
-  if (std::strncmp(topic, kPrefix, n) != 0 || topic[n] != '/') return nullptr;
+const char* leaf(const char* prefix, const char* topic) {
+  const size_t n = std::strlen(prefix);
+  if (n == 0 || std::strncmp(topic, prefix, n) != 0 || topic[n] != '/') return nullptr;
   const char* l = topic + n + 1;
   return std::strcmp(l, "state") == 0 || std::strcmp(l, "health") == 0 ? l : nullptr;
 }
@@ -34,10 +34,11 @@ int32_t age_s(uint64_t now, uint64_t then) {
 
 }  // namespace
 
-bool is_topic(const char* topic) { return leaf(topic) != nullptr; }
+bool is_topic(const char* prefix, const char* topic) { return leaf(prefix, topic) != nullptr; }
 
-bool parse(const char* topic, const uint8_t* p, size_t len, bool retained, Message* out) {
-  const char* l = leaf(topic);
+bool parse(const char* prefix, const char* topic, const uint8_t* p, size_t len, bool retained,
+           Message* out) {
+  const char* l = leaf(prefix, topic);
   if (l == nullptr || retained) return false;
   *out = Message{};
   if (l[0] == 'h') {
@@ -210,7 +211,7 @@ bool show(const View& v, size_t i, char* out, size_t cap) {
   const Interval& iv = v.interval;
   switch (i) {
     case 0:
-      std::snprintf(out, cap, "droplet prefix=%s fresh=%s state_age_s=%d health_age_s=%d", kPrefix,
+      std::snprintf(out, cap, "droplet fresh=%s state_age_s=%d health_age_s=%d",
                     v.fresh < 0 ? "unknown" : v.fresh ? "yes" : "no",
                     static_cast<int>(v.state_age_s), static_cast<int>(v.health_age_s));
       return true;

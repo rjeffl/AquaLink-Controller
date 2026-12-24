@@ -31,6 +31,7 @@
 //   cal tank|uv_chamber|pipe_air clear confirm
 //     volts: the output scaled to a 5.000 V supply, 5 x output / supply (sensors/pressure.h)
 //   pressure show                                         (FW-12: the volts to enter in `cal`)
+//   droplet prefix <prefix> confirm                       (FR-FL1)
 //   droplet|pump|mains|temperature|leaks|capture show      (FW-33: what each module has)
 //   log on|off                log level error|warn|info|debug|trace   (FR-DX5)
 //   log show [<n>|all]       events show [<n>|all]       storage status  (FR-A2, FR-DX5)
@@ -75,6 +76,8 @@ enum class Kind : uint8_t {
   DropletShow, PumpShow, MainsShow, TemperatureShow, LeaksShow, CaptureShow,
   // FW-24
   TempCalSet, TempCalClear,
+  // FW-13
+  DropletPrefix,
 };
 
 inline constexpr uint32_t kShowDefault = 50;  // entries, for `show` with no count
@@ -96,7 +99,7 @@ struct Command {
   SimKnob         knob  = SimKnob::Lamp;
   alerts::AlertId alert = alerts::AlertId::Count;
   // NetWifi: s1 ssid, s2 password. NetMqtt: s1 host, s2 user, s3 password, port.
-  // DeviceId, ConsolePass: s1.
+  // DeviceId, DropletPrefix, ConsolePass: s1.
   char            s1[65] = {};
   char            s2[65] = {};
   char            s3[65] = {};

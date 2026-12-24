@@ -1274,7 +1274,9 @@ are part of the full build and finish before BN-09.
   case and negative idle deltas.
 - **Result (2026-12-24):** built, with host tests on made-up payloads of Droplet's shapes. Not on hardware yet.
   - **Broker access:** the ACL in `mc-home-assistant` already has `topic read droplet-49B0/#`. Check the live one
-    before it's switched on. The prefix is a build setting, `AQUALINK_DROPLET_PREFIX`, default `droplet-49B0`. There's no runtime setting for it yet.
+    before it's switched on. Another prefix needs its own line there.
+  - **Topic prefix:** a local setting, default `droplet-49B0`, set with the console's `droplet prefix <prefix> confirm`.
+    A change takes effect within 2 s, without a reboot, and Droplet starts again from unknown. NVS record 108.
   - **Subscribed only while `droplet` measures.** The first message after a start, a reconnect, a lapse of
     freshness or an unreadable message gives no flow, because nothing says when its volume began.
   - **FR-FC2's stability rule:** throughout the interval, P1 and P2 each move at 0.5 psi/s or less and ΔP at
