@@ -117,6 +117,7 @@ void test_round_trip_all_settings() {
   a.setSpareEnabled(config::Spare::Input6, true);
   a.setDeviceId("well-2");
   a.setDropletPrefix("droplet-12CD");
+  a.setCtGain(0.5f);
   config::ChannelCal cal{};
   cal.n      = 2;
   cal.pts[0] = {0.5f, 0.0f};
@@ -149,6 +150,7 @@ void test_round_trip_all_settings() {
   TEST_ASSERT_TRUE(b.controlMode() == ControlMode::Auto);
   TEST_ASSERT_EQUAL_STRING("well-2", b.deviceId());
   TEST_ASSERT_EQUAL_STRING("droplet-12CD", b.dropletPrefix());
+  TEST_ASSERT_EQUAL_FLOAT(0.5f, b.ctGain());
   TEST_ASSERT_EQUAL_UINT8(2, b.calibration(1).n);
   TEST_ASSERT_EQUAL_FLOAT(100.0f, b.calibration(1).pts[1].psi);
   TEST_ASSERT_EQUAL_UINT8(0, b.calibration(0).n);
@@ -190,6 +192,42 @@ void test_droplet_prefix_record() {
   r = load(longer, c);
   TEST_ASSERT_EQUAL(1, r.defaulted);
   TEST_ASSERT_EQUAL_STRING("droplet-49B0", c.dropletPrefix());
+}
+
+// Record 109 (FW-14). Absent or unusable: the default. An image that doesn't know a record reads the rest.
+void test_ct_gain_record() {
+  const auto load = [](std::vector<uint8_t>& b, Config& c) {
+    b[6] = static_cast<uint8_t>((b.size() - 12) & 0xFF);
+    b[7] = static_cast<uint8_t>((b.size() - 12) >> 8);
+    fix_crc(b);
+    return storage::decode_config(b.data(), b.size(), c, storage::kMigrations,
+                                  storage::kMigrationCount);
+  };
+  Config a;
+  a.setCtGain(0.5f);
+  a.setFeature(config::Feature::Pump, config::FeatureMode::On);  // comes after it
+  const std::vector<uint8_t> blob = encode(a);
+  const size_t               at   = find_record(blob, 109);
+  TEST_ASSERT_TRUE(at > 0);
+  Config c;
+  auto   absent = blob;
+  absent.erase(absent.begin() + at - 2, absent.begin() + at + 4);
+  TEST_ASSERT_FALSE(load(absent, c).warn);
+  TEST_ASSERT_EQUAL_FLOAT(0.473f, c.ctGain());
+  for (float v : {NAN, 0.0f, 0.29f, 0.71f, INFINITY}) {
+    auto bad = blob;
+    std::memcpy(&bad[at], &v, 4);
+    const storage::LoadReport r = load(bad, c);
+    TEST_ASSERT_EQUAL(1, r.defaulted);
+    TEST_ASSERT_EQUAL_FLOAT(0.473f, c.ctGain());
+    TEST_ASSERT_TRUE(c.feature(config::Feature::Pump) == config::FeatureMode::On);
+  }
+  // As an older image sees it: a record with an ID that nothing uses.
+  auto unknown    = blob;
+  unknown[at - 2] = 200;
+  TEST_ASSERT_FALSE(load(unknown, c).warn);
+  TEST_ASSERT_EQUAL_FLOAT(0.473f, c.ctGain());
+  TEST_ASSERT_TRUE(c.feature(config::Feature::Pump) == config::FeatureMode::On);
 }
 
 // Every setting at its longest still fits the record: one that didn't would never be saved.
@@ -767,6 +805,7 @@ int main(int, char**) {
   RUN_TEST(test_first_boot_gives_defaults_without_warning);
   RUN_TEST(test_round_trip_all_settings);
   RUN_TEST(test_droplet_prefix_record);
+  RUN_TEST(test_ct_gain_record);
   RUN_TEST(test_largest_config_fits);
   RUN_TEST(test_corrupt_record_resets_with_warning_and_rewrites);
   RUN_TEST(test_garbage_and_truncated_records_reset);

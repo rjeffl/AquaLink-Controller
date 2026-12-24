@@ -555,6 +555,11 @@ void run_command(const console::Command& c, clock::Now now) {
       reply(ok ? "droplet prefix saved; in use within 2 s" : "rejected: invalid value");
       note_setting("droplet_prefix", ok, now);
       break;
+    case console::Kind::PumpGain:
+      ok = g_cfg.setCtGain(c.value);
+      reply(ok ? "pump gain saved; the cycle in progress is dropped" : "rejected: invalid value");
+      note_setting("pump_gain", ok, now);
+      break;
     case console::Kind::ConsolePass:
       ok = g_cfg.setConsolePass(c.s1);
       reply(ok ? "console password saved" : "rejected: invalid value");
@@ -1025,6 +1030,14 @@ void print_droplet_prefix() {
   reply(m);
 }
 
+void print_pump_gain() {
+  char m[32];
+  xSemaphoreTake(g_model, portMAX_DELAY);
+  snprintf(m, sizeof m, "pump gain=%.4f V/A", static_cast<double>(g_cfg.ctGain()));
+  xSemaphoreGive(g_model);
+  reply(m);
+}
+
 void print_feature(console::Kind k) {
   controller::Snapshot s{};
   if (xQueuePeek(q_state, &s, 0) != pdTRUE) {
@@ -1044,6 +1057,7 @@ void print_feature(console::Kind k) {
       if (!off(config::Feature::Droplet)) print_module(s.droplet, droplet::show);
       return;
     case console::Kind::PumpShow:
+      print_pump_gain();
       if (!off(config::Feature::Pump)) print_module(s.pump, pump::show);
       return;
     case console::Kind::MainsShow:
@@ -1156,7 +1170,7 @@ void handle_line(const char* line, bool net) {
       reply("device id <id> confirm | console password <pass> confirm");
       reply("pressure show (its volts are what cal takes)");
       reply("droplet|pump|mains|temperature|leaks|capture show");
-      reply("droplet prefix <prefix> confirm");
+      reply("droplet prefix <prefix> confirm | pump gain <V per A> confirm");
       reply("cal show | cal p1|p2 <volts>:<psi> ... confirm | cal p1|p2 clear confirm");
       reply("cal tank|uv_chamber|pipe_air <r1> <r2> [<offset F>]|clear confirm");
       reply("log on|off | log level error|warn|info|debug|trace");

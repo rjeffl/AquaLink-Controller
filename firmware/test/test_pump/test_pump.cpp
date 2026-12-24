@@ -538,6 +538,53 @@ void test_millis_wrap() {
   TEST_ASSERT_INT64_WITHIN(1, kNoon + 2, b.v().last_cycle.start_unix_s);
 }
 
+// ---------------------------------------------------------------- the gain
+
+void test_gain_change_in_mid_cycle() {
+  FakeNvs nvs;
+  Bench   b(&nvs);
+  b.learn();
+  const auto was = b.v().baseline;
+  b.hold(18, 0.4);
+  b.hold(8, 20);
+  const float g = 0.473f * 0.8f;  // the same volts are now 10 A
+  TEST_ASSERT_TRUE(b.cfg.setCtGain(g));
+  b.hold(8, 20);
+  TEST_ASSERT_FLOAT_WITHIN(0.1f, 10, b.v().current_a);
+  TEST_ASSERT_EQUAL(1, b.v().running);
+  TEST_ASSERT_FALSE(b.v().last_start.have);
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, was.steady_a / 0.8f, b.v().baseline.steady_a);
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, was.surge_peak_a / 0.8f, b.v().baseline.surge_peak_a);
+  TEST_ASSERT_FLOAT_WITHIN(0.001f, was.steady_dev_a / 0.8f, b.v().baseline.steady_dev_a);
+  TEST_ASSERT_EQUAL(was.surge_ms, b.v().baseline.surge_ms);
+  b.hold(0, 600);
+  TEST_ASSERT_FALSE(b.v().last_cycle.have);  // dropped: half of it was on the other scale
+  TEST_ASSERT_EQUAL(11, b.v().starts_total);
+  b.cycle(60, 600);
+  TEST_ASSERT_TRUE(b.v().last_cycle.have);
+  TEST_ASSERT_FLOAT_WITHIN(0.1f, 10, b.v().last_cycle.steady_a);
+  TEST_ASSERT_EQUAL(400, b.v().last_start.surge_ms);
+  TEST_ASSERT_EQUAL(0, b.reg.listedCount());
+  TEST_ASSERT_TRUE(b.m.flush(b.now()));
+  // The record knows its scale: a restart with another gain in force, or the same one.
+  for (float now : {g, 0.473f}) {
+    Bench n(&nvs);
+    n.cfg.setCtGain(now);
+    n.m.begin(n.now());
+    n.hold(0, 2);
+    TEST_ASSERT_FLOAT_WITHIN(0.02f, was.steady_a * 0.473f / now, n.v().baseline.steady_a);
+  }
+}
+
+// Above 0.495 V per amp the Waveshare's 10 V ends before the CT's 20 A.
+void test_clip_at_the_module_limit() {
+  Bench b;
+  b.cfg.setCtGain(0.6f);
+  b.hold(0, 2);
+  b.cycle(20, 3, 8, 21, 0.4);  // 9.93 V, or 16.6 A
+  TEST_ASSERT_TRUE(b.v().last_start.surge_peak_clipped);
+}
+
 // ---------------------------------------------------------------- midnight
 
 void test_local_day() {
@@ -564,6 +611,52 @@ void test_local_day() {
     TEST_ASSERT_EQUAL(a + 1, pump::local_day(clock::unix_from_utc(y, 1, 1, 5, 0, 0), &s));
     TEST_ASSERT_EQUAL(0, s);
   }
+}
+
+// Every minute of the two days around each change, and of a plain one: one turn, at 00:00.
+void test_each_day_turns_once() {
+  const struct { int m, d, hours; } kDays[] = {{3, 14, 23}, {11, 7, 25}, {6, 1, 24}};
+  for (const auto& k : kDays) {
+    const int64_t from = clock::unix_from_utc(2027, k.m, k.d, 0, 0, 0);
+    uint32_t      s = 0;
+    int32_t       day = pump::local_day(from, &s);
+    int64_t       turns[2] = {0, 0};
+    int           n = 0;
+    for (int64_t t = from; t < from + 40 * 3600; t += 60) {
+      const int32_t now = pump::local_day(t, &s);
+      if (now == day) continue;
+      TEST_ASSERT_EQUAL(day + 1, now);
+      TEST_ASSERT_EQUAL(0, s);
+      TEST_ASSERT_LESS_THAN(2, n);
+      turns[n++] = t;
+      day        = now;
+    }
+    TEST_ASSERT_EQUAL(2, n);
+    TEST_ASSERT_EQUAL(k.hours * 3600, turns[1] - turns[0]);
+  }
+}
+
+// NTP sets the clock back over midnight: the count isn't cleared a second time.
+void test_clock_set_back_over_midnight() {
+  Bench b;
+  b.unix0 = clock::unix_from_utc(2027, 1, 16, 4, 58, 0);  // 23:58
+  b.hold(0, 2);
+  b.cycle(40, 100);  // 00:00:22
+  TEST_ASSERT_EQUAL(0, b.v().cycles_today);
+  b.cycle(40, 10);
+  TEST_ASSERT_EQUAL(1, b.v().cycles_today);
+  b.unix0 -= 100;  // 23:59:32
+  b.hold(0, 5);
+  TEST_ASSERT_EQUAL(1, b.v().cycles_today);
+  b.hold(0, 60);  // midnight again
+  TEST_ASSERT_EQUAL(1, b.v().cycles_today);
+  b.hold(0, 86400);
+  TEST_ASSERT_EQUAL(0, b.v().cycles_today);
+  // A clock that was days ahead is put right.
+  b.cycle(40, 10);
+  b.unix0 -= 5 * 86400;
+  b.hold(0, 1);
+  TEST_ASSERT_EQUAL(0, b.v().cycles_today);
 }
 
 void test_midnight_with_a_known_clock() {
@@ -778,6 +871,10 @@ int main(int, char**) {
   RUN_TEST(test_short_gap_in_the_start_window);
   RUN_TEST(test_millis_wrap);
   RUN_TEST(test_local_day);
+  RUN_TEST(test_each_day_turns_once);
+  RUN_TEST(test_clock_set_back_over_midnight);
+  RUN_TEST(test_gain_change_in_mid_cycle);
+  RUN_TEST(test_clip_at_the_module_limit);
   RUN_TEST(test_midnight_with_a_known_clock);
   RUN_TEST(test_midnight_with_an_unknown_clock);
   RUN_TEST(test_record_survives_a_restart);

@@ -34,6 +34,10 @@
 // - **CT** (FR-WP11). Valid from the first reading until P1 rises without current. A dead CT and a
 //   stopped pump read the same, so a restart forgets the fault until P1 next rises. Current at or
 //   above `pump_on_a` for kOnMs ends it.
+// - **Gain** (FR-WP1) is Config::ctGain(). A change drops the cycle in progress, the latest start and the
+//   latest cycle, and rescales the learned currents, which are the same volts read another way. The
+//   record keeps the gain its currents are in. After a new CT, reset both baselines instead.
+//   `pump_on_a` and `pump_off_a` stay as they are, in amps.
 // - **Surge end** is `surge_end_ratio` x the learned steady current. While that's being learned
 //   it's x this start's own current over kSettleMs after the window.
 // - **Baselines** are means over the first kLearnN healthy cycles: a clean start, no alert during the
@@ -45,7 +49,8 @@
 //   hour have been seen, and `duty_pct`, a share of the time seen in the last 24 h, until an hour
 //   has. `mean_cycle_s` covers complete cycles in the last 24 h.
 // - **`cycles_today`** turns over at local midnight (local_day()) and is unknown while the wall clock
-//   is. Starts counted before the clock is known are added if all of them were today.
+//   is. A clock set back by a day or less, past midnight, doesn't turn it over again. Starts
+//   counted before the clock is known are added if all of them were today.
 // - **Flash.** One record, written at most every kCommitIntervalS, and at once when a baseline is
 //   complete or reset. A failed write waits for the next. A record that flash can't read isn't
 //   overwritten: totals read unknown, and what's counted meanwhile is added once it's read. A
@@ -118,6 +123,7 @@ struct Inputs {
 
 inline constexpr uint8_t  kAiCt       = 3;       // AI4, 0-based
 inline constexpr float    kClipA      = 19.6f;   // 98 % of the CT's 20 A range
+inline constexpr uint16_t kClipMv     = 9900;    // and of the Waveshare's 10 V
 inline constexpr uint32_t kOnMs       = 200;
 inline constexpr uint32_t kOffMs      = 1000;    // a contactor bounce or a repeated surge isn't a stop
 inline constexpr uint32_t kStartGapMs = 200;     // a longer gap in the start window spoils the capture
@@ -216,7 +222,8 @@ class Monitor {
     float    a;
   };
 
-  float gain() const;
+  void  syncGain();
+  float clipA() const { return std::fmin(kClipA, kClipMv / 1000.0f / gain_); }
   bool  commissioned() const;
   bool  startLearned() const { return n_start_ >= kLearnN; }
   bool  currentLearned() const { return n_current_ >= kLearnN; }
@@ -253,6 +260,7 @@ class Monitor {
   // The CT.
   Source   source_ = Source::Di4;
   float    amps_   = NAN;
+  float    gain_   = config::kCtGainDefault;  // of every current held here, the sums included
   bool     ct_bad_ = false;
   bool     have_last_ = false;
   uint64_t last_t_ = 0;

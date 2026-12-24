@@ -4,8 +4,8 @@
 //
 // "pump" layout, little-endian: magic "AQPU" | version u8 | starts learned u8 | currents learned u8 |
 // trend count u8 | run ms u64 | starts u32 | local day i32 | starts that day u32 | sums over the
-// learned cycles, f32: surge peak A, surge ms, steady A, steady deviation A | trend 10 x surge ms u16,
-// oldest first | CRC-32 u32 over everything before it.
+// learned cycles, f32: surge peak A, surge ms, steady A, steady deviation A | the
+// gain those currents are in, V per A f32 | trend 10 x surge ms u16, oldest first | CRC-32 u32 over everything before it.
 
 #include "sensors/pump.h"
 
@@ -29,9 +29,8 @@ constexpr const char* kTag = "pump";
 
 constexpr uint8_t kMagic[4] = {'A', 'Q', 'P', 'U'};
 constexpr uint8_t kVersion  = 1;
-constexpr size_t  kLen      = 4 + 4 + 8 + 4 + 4 + 4 + 4 * 4 + 2 * diagnostics::kTrendN + 4;
+constexpr size_t  kLen      = 4 + 4 + 8 + 4 + 4 + 4 + 5 * 4 + 2 * diagnostics::kTrendN + 4;
 
-constexpr float    kVoltsPerAmp   = 0.473f;  // FR-WP1, BN-07
 constexpr uint32_t kDifferMs      = 10000;
 constexpr float    kRefTolerance  = 0.25f;   // the start's own reference against the cycle's mean
 
@@ -99,7 +98,21 @@ int32_t local_day(int64_t unix_s, uint32_t* since_midnight_s) {
   return static_cast<int32_t>(day);
 }
 
-float Monitor::gain() const { return kVoltsPerAmp; }
+void Monitor::syncGain() {
+  const float g = cfg_.ctGain();
+  if (g == gain_) return;
+  const float k = gain_ / g;
+  gain_         = g;
+  sum_peak_ *= k;
+  sum_steady_ *= k;
+  sum_dev_ *= k;
+  lost();
+  view_.last_start = Start{};
+  view_.last_cycle = Cycle{};
+  verdict_new_     = false;
+  dirty_ = urgent_ = true;
+  LOG_I(kTag, "gain=%.4f V/A: baselines rescaled", static_cast<double>(g));
+}
 
 bool Monitor::commissioned() const { return cfg_.isSet(Key::PumpOnA) && cfg_.isSet(Key::PumpOffA); }
 
@@ -118,12 +131,13 @@ void Monitor::sample(const analog::Frame& f) {
     lost();
     return;
   }
+  syncGain();
   // The frame's own time: FrontEnd's doesn't go back for one that waited in the queue.
   const uint64_t fe_t = fe_.timeMs();
   uint64_t       t    = fe_t + static_cast<int32_t>(f.t_ms - static_cast<uint32_t>(fe_t));
   if (have_last_ && t < last_t_) t = last_t_;
   const uint32_t dt = have_last_ ? static_cast<uint32_t>(t - last_t_) : 0;
-  const float    a  = f.mv[kAiCt] / 1000.0f / gain();
+  const float    a  = f.mv[kAiCt] / 1000.0f / gain_;
   source_    = Source::Ct;
   amps_      = a;
   last_t_    = t;
@@ -245,7 +259,7 @@ void Monitor::runSample(uint64_t t, uint32_t dt, float a) {
     const float base  = known ? baseSteady() : 0;
     const float over  = base * cfg_.real(Key::OverloadRatio) * (over_.on ? 0.95f : 1.0f);
     const float low   = base * cfg_.u32(Key::DryRunPct) / 100.0f * (low_.on ? 1.05f : 1.0f);
-    over_.update(known && (a > over || a >= kClipA), t, kOverHoldMs, kOverHoldMs);
+    over_.update(known && (a > over || a >= clipA()), t, kOverHoldMs, kOverHoldMs);
     low_.update(known && a < low, t, kDryHoldMs, kDryHoldMs);
     run_.alerted = run_.alerted || over_.on || low_.on;
   }
@@ -260,7 +274,7 @@ void Monitor::addSteady(float a) {
   run_.mean += d / run_.n;
   run_.m2 += d * (a - run_.mean);
   run_.max     = std::max(run_.max, a);
-  run_.clipped = run_.clipped || a >= kClipA;
+  run_.clipped = run_.clipped || a >= clipA();
 }
 
 // Through a short queue, so that the samples of a stop never get in.
@@ -281,7 +295,7 @@ void Monitor::judgeStart() {
   s.have = true;
   if (!run_.gap) {
     s.surge_peak_a       = run_.peak;
-    s.surge_peak_clipped = run_.peak >= kClipA;
+    s.surge_peak_clipped = run_.peak >= clipA();
     const bool stopped   = pend_lo_ && lo_since_ < run_.start + run_.win_ms;
     if (currentLearned()) {
       run_.ref = baseSteady();
@@ -373,7 +387,8 @@ void Monitor::tickDay(clock::Now now) {
   }
   uint32_t      since = 0;
   const int32_t day   = local_day(now.unix_s, &since);
-  if (day != today_day_) {
+  // One day back is a clock corrected across midnight: that day has had its turn.
+  if (day > today_day_ || day < today_day_ - 1) {
     today_day_ = day;
     today_     = 0;
   }
@@ -518,6 +533,7 @@ void Monitor::buildView(uint64_t t, clock::Now now) {
 }
 
 void Monitor::tick(const Inputs& in, clock::Now now) {
+  syncGain();
   if (fe_.status() != analog::Status::Ok) lost();
   const uint64_t t = fe_.timeMs();
   have_wall_       = now.unix_s != 0;
@@ -559,6 +575,7 @@ void Monitor::stop(clock::Now now) {
 
 void Monitor::begin(clock::Now now) {
   last_commit_s_ = last_read_s_ = now.mono_s;
+  gain_          = cfg_.ctGain();
   run_ms_total_  = 0;
   starts_total_ = today_ = 0;
   today_day_ = 0;
@@ -596,15 +613,18 @@ bool Monitor::load() {
   if (today_day_ == 0) today_day_ = day;
   if (today_day_ == day) today_ += today;
   const float peak = get_f(p), ms = get_f(p), steady = get_f(p), dev = get_f(p);
+  const float was = get_f(p);
+  const float k   = config::valid_ct_gain(was) ? was / gain_ : 1.0f;
+  if (k != 1.0f) dirty_ = true;
   if (!drop_start_ && buf[5] >= n_start_) {
     n_start_  = buf[5];
-    sum_peak_ = peak;
+    sum_peak_ = peak * k;
     sum_ms_   = ms;
   }
   if (!drop_current_ && buf[6] >= n_current_) {
     n_current_  = buf[6];
-    sum_steady_ = steady;
-    sum_dev_    = dev;
+    sum_steady_ = steady * k;
+    sum_dev_    = dev * k;
   }
   if (!drop_start_) {
     diagnostics::Trend all;
@@ -634,7 +654,7 @@ bool Monitor::commit(clock::Now now) {
   put(p, starts_total_, 4);
   put(p, static_cast<uint32_t>(today_day_), 4);
   put(p, today_, 4);
-  for (float f : {sum_peak_, sum_ms_, sum_steady_, sum_dev_}) put_f(p, f);
+  for (float f : {sum_peak_, sum_ms_, sum_steady_, sum_dev_, gain_}) put_f(p, f);
   for (size_t i = 0; i < trend_.size(); ++i) put(p, trend_.at(i), 2);
   p = buf + kLen - 4;
   put(p, storage::crc32(buf, kLen - 4), 4);

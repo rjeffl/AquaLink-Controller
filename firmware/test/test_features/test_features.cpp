@@ -400,6 +400,7 @@ void test_data_reset_clears_bench_data_only() {
   u.cfg.set(Key::ValveDwellS, 77);
   u.cfg.setDeviceId("bench-1");
   u.cfg.setDropletPrefix("droplet-12CD");
+  u.cfg.setCtGain(0.5f);
   u.cfg.setConsolePass("password1");
   u.cfg.setFeature(Feature::Pressure, FeatureMode::Observe);
   u.cfg.setAlertNotify(AlertId::LampAge, AlertNotify::LogOnly);
@@ -421,6 +422,7 @@ void test_data_reset_clears_bench_data_only() {
   TEST_ASSERT_EQUAL(77, u.cfg.u32(Key::ValveDwellS));
   TEST_ASSERT_EQUAL_STRING("bench-1", u.cfg.deviceId());
   TEST_ASSERT_EQUAL_STRING("droplet-12CD", u.cfg.dropletPrefix());
+  TEST_ASSERT_EQUAL_FLOAT(0.5f, u.cfg.ctGain());  // not in FR-C9's list
   TEST_ASSERT_EQUAL_STRING("password1", u.cfg.consolePass());
   TEST_ASSERT_TRUE(u.cfg.feature(Feature::Pressure) == FeatureMode::Observe);
   TEST_ASSERT_TRUE(u.cfg.alertNotify(AlertId::LampAge) == AlertNotify::LogOnly);

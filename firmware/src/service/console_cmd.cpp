@@ -305,6 +305,11 @@ Command parse(const char* line) {
     c.kind = Kind::DropletPrefix;
     return c;
   }
+  if (is(a, "pump") && is(b, "gain") && w.n == 4 && confirmed) {
+    if (!number(w.w[2], &c.value) || !config::valid_ct_gain(c.value)) return unknown();
+    c.kind = Kind::PumpGain;
+    return c;
+  }
   if (is(a, "console") && is(b, "password") && w.n == 4 && confirmed) {
     // At least the minimum length here; empty can't be typed, so a set password stays set.
     if (!copy(c.s1, d, config::kConsolePassMax) || std::strlen(c.s1) < config::kConsolePassMin ||
