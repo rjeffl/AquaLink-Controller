@@ -27,6 +27,8 @@
 //   device id <id> confirm                                (contract §1.1)
 //   console password <password> confirm                   (FR-DX6, FR-C5)
 //   cal p1|p2 <volts>:<psi> ... confirm | cal p1|p2 clear confirm | cal show  (FR-C3)
+//   cal tank|uv_chamber|pipe_air <r1 ohm> <r2 ohm> [<offset F>] confirm            (FR-C7)
+//   cal tank|uv_chamber|pipe_air clear confirm
 //     volts: the output scaled to a 5.000 V supply, 5 x output / supply (sensors/pressure.h)
 //   pressure show                                         (FW-12: the volts to enter in `cal`)
 //   droplet|pump|mains|temperature|leaks|capture show      (FW-33: what each module has)
@@ -71,6 +73,8 @@ enum class Kind : uint8_t {
   System,
   // FW-33
   DropletShow, PumpShow, MainsShow, TemperatureShow, LeaksShow, CaptureShow,
+  // FW-24
+  TempCalSet, TempCalClear,
 };
 
 inline constexpr uint32_t kShowDefault = 50;  // entries, for `show` with no count
@@ -98,6 +102,7 @@ struct Command {
   char            s3[65] = {};
   uint16_t        port   = 0;
   config::ChannelCal cal{};    // CalSet
+  config::ProbeCal   probe{};  // TempCalSet; arg is the probe, as for TempCalClear
   uint32_t        size   = 0;  // OtaBegin: image bytes; ModbusCommission: baud;
                                // LogShow, EventsShow: entries, 0 = all
   uint8_t         sig[64] = {};  // OtaBegin: ECDSA P-256 r||s

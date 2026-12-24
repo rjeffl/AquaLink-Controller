@@ -566,6 +566,16 @@ void run_command(const console::Command& c, clock::Now now) {
       note_setting(c.arg == 0 ? "cal_p1" : "cal_p2", ok, now);
       break;
     }
+    case console::Kind::TempCalSet:
+    case console::Kind::TempCalClear: {
+      const bool set = c.kind == console::Kind::TempCalSet;
+      ok = g_cfg.setProbeCal(c.arg, set ? c.probe : config::ProbeCal{});
+      reply(!ok ? "rejected: invalid value" : set ? "calibration saved" : "calibration cleared");
+      snprintf(msg, sizeof msg, "cal_%s",
+               temperature::wire(static_cast<temperature::Probe>(c.arg)));
+      note_setting(msg, ok, now);
+      break;
+    }
     case console::Kind::CalShow:
       for (size_t ch = 0; ch < config::kCalChannels; ++ch) {
         const config::ChannelCal& cal = g_cfg.calibration(ch);
@@ -575,6 +585,15 @@ void run_command(const console::Command& c, clock::Now now) {
           n += snprintf(msg + n, sizeof msg - n, " %.3f:%.1f", static_cast<double>(cal.pts[i].volts),
                         static_cast<double>(cal.pts[i].psi));
         }
+        reply(msg);
+      }
+      for (size_t i = 0; i < config::kProbeCals; ++i) {
+        const config::ProbeCal cal = g_cfg.probeCal(i);
+        snprintf(msg, sizeof msg, "%s r1=%.0f r2=%.0f offset=%.2f%s",
+                 temperature::wire(static_cast<temperature::Probe>(i)),
+                 static_cast<double>(cal.r1), static_cast<double>(cal.r2),
+                 static_cast<double>(cal.offset_f),
+                 g_cfg.probeCalibrated(i) ? "" : " uncalibrated");
         reply(msg);
       }
       break;
@@ -1123,6 +1142,7 @@ void handle_line(const char* line, bool net) {
       reply("pressure show (its volts are what cal takes)");
       reply("droplet|pump|mains|temperature|leaks|capture show");
       reply("cal show | cal p1|p2 <volts>:<psi> ... confirm | cal p1|p2 clear confirm");
+      reply("cal tank|uv_chamber|pipe_air <r1> <r2> [<offset F>]|clear confirm");
       reply("log on|off | log level error|warn|info|debug|trace");
       reply("ota status | ota begin <size> <sig> confirm (scripts/ota_upload.py)");
       reply("modbus show | modbus commission <current baud> confirm");

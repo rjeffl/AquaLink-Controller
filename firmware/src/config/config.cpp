@@ -261,6 +261,13 @@ bool valid_console_pass(const char* p) {
   return n == 0 || (n >= kConsolePassMin && printable_word(p, kConsolePassMax, false));
 }
 
+bool valid_probe_cal(const ProbeCal& c) {
+  if (c.r1 == 0 && c.r2 == 0 && c.offset_f == 0) return true;
+  // Written so that a NaN fails.
+  return c.r1 >= 500 && c.r1 <= 2000 && c.r2 >= 5000 && c.r2 <= 20000 && c.offset_f >= -10 &&
+         c.offset_f <= 10;
+}
+
 Config::Config() { reset(); }
 
 void Config::reset() {
@@ -273,6 +280,7 @@ void Config::reset() {
   for (AlertNotify& n : notify_) n = AlertNotify::Default;
   std::snprintf(device_id_, sizeof device_id_, "%s", kDefaultDeviceId);
   std::memset(cal_, 0, sizeof cal_);
+  std::memset(probe_cal_, 0, sizeof probe_cal_);
   std::memset(&net_, 0, sizeof net_);
   std::memset(console_pass_, 0, sizeof console_pass_);
   net_.mqtt_port = 1883;
@@ -438,6 +446,18 @@ bool Config::setCalibration(size_t ch, const ChannelCal& cal) {
   clean.n = cal.n;
   for (size_t i = 0; i < cal.n; ++i) clean.pts[i] = cal.pts[i];
   cal_[ch] = clean;
+  ++revision_;
+  return true;
+}
+
+ProbeCal Config::probeCal(size_t i) const {
+  if (!probeCalibrated(i)) return {kR1Nominal, kR2Nominal, 0};
+  return probe_cal_[i];
+}
+
+bool Config::setProbeCal(size_t i, const ProbeCal& cal) {
+  if (i >= kProbeCals || !valid_probe_cal(cal)) return false;
+  probe_cal_[i] = cal;
   ++revision_;
   return true;
 }
