@@ -19,6 +19,17 @@ using ui::Font;
 constexpr int kBg    = 0;
 constexpr int kFg    = 1;
 constexpr int kWhite = 2;
+constexpr int kLock  = 3;
+
+int index(ui::Ink ink) {
+  switch (ink) {
+    case ui::Ink::Bg:    return kBg;
+    case ui::Ink::White: return kWhite;
+    case ui::Ink::Lock:  return kLock;
+    case ui::Ink::Fg:    break;
+  }
+  return kFg;
+}
 
 const lgfx::IFont* font(Font f) {
   switch (f) {
@@ -50,15 +61,16 @@ class StampCanvas : public ui::Canvas {
     sprite_.setPaletteColor(kBg, ui::rgb(bg));
     sprite_.setPaletteColor(kFg, ui::rgb(fg));
     sprite_.setPaletteColor(kWhite, ui::rgb(Color::White));
+    sprite_.setPaletteColor(kLock, ui::rgb(Color::Yellow));
     sprite_.fillScreen(kBg);
     sprite_.setTextColor(kFg);
   }
 
-  void rect(int16_t x, int16_t y, int16_t w, int16_t h, bool white) override {
-    sprite_.fillRect(x, y, w, h, white ? kWhite : kFg);
+  void rect(int16_t x, int16_t y, int16_t w, int16_t h, ui::Ink ink) override {
+    sprite_.fillRect(x, y, w, h, index(ink));
   }
-  void disc(int16_t cx, int16_t cy, int16_t r, bool in_bg) override {
-    sprite_.fillCircle(cx, cy, r, in_bg ? kBg : kFg);
+  void disc(int16_t cx, int16_t cy, int16_t r, ui::Ink ink) override {
+    sprite_.fillCircle(cx, cy, r, index(ink));
   }
   void triangle(int16_t x0, int16_t y0, int16_t x1, int16_t y1, int16_t x2, int16_t y2) override {
     sprite_.fillTriangle(x0, y0, x1, y1, x2, y2, kFg);

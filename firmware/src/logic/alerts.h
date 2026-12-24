@@ -37,6 +37,8 @@ enum class AlertId : uint8_t {
   ValveCloseUnconfirmed,
   // Added by contract revision 14 (1A)
   InterlockFault,
+  // Added by contract revision 15 (1A)
+  SaveFailed,
   Count
 };
 

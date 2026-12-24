@@ -463,6 +463,13 @@ void test_journal_alerts_and_states() {
                                                                : config::ControlMode::Auto;
   j.observe(s);
   TEST_ASSERT_EQUAL(3, g_events.size());
+  s.system.locked = true;
+  j.observe(s);
+  s.system.locked = false;
+  j.observe(s);
+  TEST_ASSERT_EQUAL(5, g_events.size());
+  TEST_ASSERT_EQUAL_STRING("panel=locked", g_events[3].text);
+  TEST_ASSERT_EQUAL_STRING("panel=unlocked", g_events[4].text);
 }
 
 int main(int, char**) {

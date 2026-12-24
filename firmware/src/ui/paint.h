@@ -15,14 +15,16 @@
 
 namespace aqualink::ui {
 
+enum class Ink : uint8_t { Bg, Fg, White, Lock };  // Lock: the padlock's yellow
+
 class Canvas {
  public:
   virtual ~Canvas() = default;
   virtual void clearPanel() = 0;  // the whole panel, black
   // One block, filled with `bg`. Coordinates from here to end() are the block's own.
   virtual void begin(int16_t x, int16_t y, int16_t w, int16_t h, Color bg, Color fg) = 0;
-  virtual void rect(int16_t x, int16_t y, int16_t w, int16_t h, bool white) = 0;  // filled, else fg
-  virtual void disc(int16_t cx, int16_t cy, int16_t r, bool in_bg) = 0;           // filled, fg or bg
+  virtual void rect(int16_t x, int16_t y, int16_t w, int16_t h, Ink ink) = 0;  // filled
+  virtual void disc(int16_t cx, int16_t cy, int16_t r, Ink ink) = 0;            // filled
   virtual void triangle(int16_t x0, int16_t y0, int16_t x1, int16_t y1, int16_t x2, int16_t y2) = 0;
   virtual int16_t textWidth(Font f, const char* s) = 0;
   virtual void    text(Font f, const char* s, int16_t x, int16_t baseline) = 0;

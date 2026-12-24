@@ -53,13 +53,13 @@ class Image : public Canvas {
     x_ = x, y_ = y, w_ = w, h_ = h, bg_ = rgb(bg), fg_ = rgb(fg);
     fill(0, 0, w, h, bg_);
   }
-  void rect(int16_t x, int16_t y, int16_t w, int16_t h, bool white) override {
-    fill(x, y, w, h, white ? 0xFFFFFF : fg_);
+  void rect(int16_t x, int16_t y, int16_t w, int16_t h, Ink ink) override {
+    fill(x, y, w, h, color(ink));
   }
-  void disc(int16_t cx, int16_t cy, int16_t r, bool in_bg) override {
+  void disc(int16_t cx, int16_t cy, int16_t r, Ink ink) override {
     for (int y = -r; y <= r; ++y)
       for (int x = -r; x <= r; ++x)
-        if (x * x + y * y <= r * r + r / 2) dot(cx + x, cy + y, in_bg ? bg_ : fg_);
+        if (x * x + y * y <= r * r + r / 2) dot(cx + x, cy + y, color(ink));
   }
   void triangle(int16_t x0, int16_t y0, int16_t x1, int16_t y1, int16_t x2, int16_t y2) override {
     auto edge = [](int ax, int ay, int bx, int by, int x, int y) {
@@ -95,6 +95,15 @@ class Image : public Canvas {
   void end() override {}
 
  private:
+  uint32_t color(Ink ink) const {
+    switch (ink) {
+      case Ink::Bg:    return bg_;
+      case Ink::White: return rgb(Color::White);
+      case Ink::Lock:  return rgb(Color::Yellow);
+      case Ink::Fg:    break;
+    }
+    return fg_;
+  }
   void dot(int x, int y, uint32_t c) {
     if (x >= 0 && y >= 0 && x < w_ && y < h_) px[y_ + y][x_ + x] = c;
   }
@@ -219,8 +228,15 @@ int main(int argc, char** argv) {
   s.system.phase         = Phase::UvWarming;
   s.system.phase_s       = 192;
   shoot(of(s));
-  off.system.hold = interlock::Hold::System;
+  off.system.locked = true;
   shoot(of(off));
+  off.system.locked = false;
+  View vh           = of(off);
+  vh.lock_hint      = true;
+  shoot(vh);
+  controller::Snapshot lk = water_on();
+  lk.system.locked        = true;
+  shoot(of(lk));
   controller::Snapshot fault = water_off();
   fault.rollup               = alerts::Rollup::Fault;
   fault.any_latch            = true;
@@ -252,7 +268,7 @@ int main(int argc, char** argv) {
   s.system.phase_s = 520;
   shoot(of(s));
   View vn = of(off);
-  vn.note = refusal_text("panel_hold");
+  vn.note = refusal_text("interlock: uv_not_ready");
   shoot(vn);
   write_sheet(dir + "/overview.bmp", g_sheet, 2);
   g_sheet.clear();
@@ -271,10 +287,25 @@ int main(int argc, char** argv) {
   View va                = of(a);
   va.page                = Page::Control;
   shoot(va);
+  a.system.locked = true;
+  va.selected     = Item::Lock;
+  shoot(va);
+  View vk  = of(lk);
+  vk.page  = Page::Sensors;
+  shoot(vk);
   for (Action x : {Action::UvOff, Action::SystemOff, Action::OffNow, Action::SystemOn, Action::UvOn,
-                   Action::ValveOpen, Action::ValveClose}) {
+                   Action::ValveOpen, Action::ValveClose, Action::Lock, Action::Unlock}) {
     View c  = of(x == Action::SystemOn || x == Action::UvOn || x == Action::ValveOpen ? off : on);
     c.armed = x;
+    shoot(c);
+  }
+  // Locking while UV OFF IN counts down, with UV on and the valve shut, and while UV warms up.
+  controller::Snapshot shut = on, warm = on;
+  shut.valve.relay = warm.valve.relay = false;
+  shut.valve.mode                     = interlock::ValveMode::Closed;
+  for (const controller::Snapshot* l : {&s, &shut, &warm}) {
+    View c  = of(*l);
+    c.armed = Action::Lock;
     shoot(c);
   }
   View cc  = vf;

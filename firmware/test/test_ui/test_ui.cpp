@@ -30,7 +30,6 @@ using alerts::Rollup;
 using alerts::Severity;
 using config::ControlMode;
 using controller::Snapshot;
-using interlock::Hold;
 using interlock::Phase;
 using interlock::UvState;
 using interlock::ValveMode;
@@ -39,6 +38,7 @@ using ui::Action;
 using ui::Beep;
 using ui::Button;
 using ui::Color;
+using ui::Ink;
 using ui::Item;
 using ui::Page;
 using ui::Panel;
@@ -234,6 +234,7 @@ void test_confirm_cancels_on_a_b_or_time() {
 void test_control_items_by_mode() {
   auto check = [](const Snapshot& s, std::vector<Item> want) {
     const ui::Items it = ui::control_items(s);
+    want.push_back(Item::Lock);  // always there, and last
     TEST_ASSERT_EQUAL(want.size(), it.n);
     for (size_t i = 0; i < want.size(); ++i) TEST_ASSERT_EQUAL(want[i], it.item[i]);
   };
@@ -246,15 +247,139 @@ void test_control_items_by_mode() {
   Snapshot testing     = water_off(ControlMode::Auto);
   testing.system.phase = Phase::Testing;
   check(testing, {Item::OffNow, Item::System});
-  // UV on and the valve closed by itself, from HA or under the panel's hold.
+  // UV on and the valve closed by itself, from HA or here.
   Snapshot shut   = water_on(ControlMode::Auto);
   shut.valve.mode = ValveMode::Closed;
   shut.valve.relay = false;
   check(shut, {Item::System, Item::Valve});
   TEST_ASSERT_EQUAL(Action::ValveOpen, ui::item_action(Item::Valve, shut));
-  Snapshot held    = water_on(ControlMode::Auto);
-  held.system.hold = Hold::Valve;
-  check(held, {Item::System, Item::Valve});
+  // The lock changes nothing else.
+  shut.system.locked = true;
+  check(shut, {Item::System, Item::Valve});
+  TEST_ASSERT_EQUAL(Action::ValveOpen, ui::item_action(Item::Valve, shut));
+  TEST_ASSERT_EQUAL(Action::Unlock, ui::item_action(Item::Lock, shut));
+  shut.system.locked = false;
+  TEST_ASSERT_EQUAL(Action::Lock, ui::item_action(Item::Lock, shut));
+  // The most there can be: turned on again during the test.
+  testing.system.on           = true;
+  testing.valve.relay         = true;
+  testing.valve.pending_close = true;
+  check(testing, {Item::OffNow, Item::System, Item::Valve});
+}
+
+// FR-A10: the reminder to lock, after an off or a close here.
+void test_lock_hint() {
+  const Snapshot on = water_on(), off = water_off(), wait = counting_down();
+  for (Item it : {Item::Uv, Item::Valve}) {
+    Panel p;
+    p.press(Button::B, 0, &on);
+    if (it == Item::Valve) p.press(Button::B, 1, &on);
+    p.press(Button::C, 2, &on);
+    TEST_ASSERT_FALSE(p.lockHint());
+    p.press(Button::C, 3, &on);
+    p.poll(4, &on);  // logic hasn't acted yet
+    TEST_ASSERT_TRUE(p.lockHint());
+  }
+  Panel p;
+  p.press(Button::B, 0, &on);
+  p.press(Button::C, 1, &on);
+  p.press(Button::C, 2, &on);
+  uint32_t t = 3;  // a countdown longer than the hint
+  for (; t < 3 * ui::kRemindMs; t += 1000) p.poll(t, &wait);
+  TEST_ASSERT_TRUE(p.lockHint());
+  View v = of(wait);
+  v.lock_hint = true;
+  TEST_ASSERT_EQUAL_STRING("Plumbing work? Lock first", banner_sub(shot(v)));
+  v = of(off);
+  v.lock_hint = true;
+  TEST_ASSERT_EQUAL_STRING("Plumbing work? Lock first", banner_sub(shot(v)));
+  v = of(on);  // HA turned it on: nothing to say
+  v.lock_hint = true;
+  TEST_ASSERT_EQUAL_STRING("", banner_sub(shot(v)));
+  p.poll(t, &off);
+  TEST_ASSERT_TRUE(p.lockHint());
+  Snapshot locked      = off;
+  locked.system.locked = true;
+  p.poll(t + 1, &locked);
+  TEST_ASSERT_FALSE(p.lockHint());
+  // It ends by itself too.
+  p.press(Button::B, t + 2, &on);
+  p.press(Button::C, t + 3, &on);
+  p.press(Button::C, t + 4, &on);
+  p.poll(t + 5, &off);
+  TEST_ASSERT_TRUE(p.lockHint());
+  p.poll(t + 4 + ui::kRemindMs, &off);
+  TEST_ASSERT_FALSE(p.lockHint());
+}
+
+// A padlock on every page while locked, and nowhere otherwise.
+void test_lock_shows_on_every_page() {
+  for (bool lock : {false, true}) {
+    for (Snapshot s : {water_on(), water_off(), counting_down(), with_latch(water_off(), 1)}) {
+      s.system.locked = lock;
+      View v          = of(s);
+      for (Page p : {Page::Overview, Page::Alerts, Page::Sensors, Page::Device, Page::Control}) {
+        v.page = p;
+        TEST_ASSERT_EQUAL(lock, shot(v).block[0].lock);
+      }
+      SHOWS(shot(v), lock ? "Panel lock is ON" : "Panel lock is OFF");
+    }
+  }
+  // Locking with water on says that it stays on.
+  Snapshot s = water_on();
+  View     v = of(s);
+  v.armed    = Action::Lock;
+  SHOWS(shot(v), "Water stays ON");
+  s = water_off();
+  TEST_ASSERT_FALSE(shows(shot(v), "Water stays ON"));
+}
+
+// The Lock screen goes by the valve's relay and the countdown, not by whether UV is wanted.
+void test_lock_says_whether_water_can_flow() {
+  auto expect = [](Snapshot s, const char* third, const char* last) {
+    View v  = of(s);
+    v.armed = Action::Lock;
+    const Screen sc = shot(v);
+    SHOWS(sc, last);
+    for (const char* t : {"Water stays ON", "Water still ON", "Water can come ON", "UV stays ON"}) {
+      TEST_ASSERT_EQUAL_MESSAGE(std::strcmp(t, third) == 0, shows(sc, t), t);
+    }
+  };
+  for (ControlMode m : {ControlMode::Manual, ControlMode::Auto}) {
+    expect(water_on(m), "Water stays ON", "For plumbing: turn it off first");
+    expect(water_off(m), "", "HA can still turn off");
+    // UV OFF IN: off is asked for, and water still flows.
+    expect(counting_down(m), "Water still ON", "Plumbing? Wait until it's off");
+    Snapshot testing         = counting_down(m, 5);  // UV is off and Relay 1 still on
+    testing.uv.power         = false;
+    testing.uv.pending       = interlock::Pending::None;
+    testing.system.phase     = Phase::Testing;
+    testing.valve.pending_close = true;
+    expect(testing, "Water still ON", "Plumbing? Wait until it's off");
+    // Only the valve is closing.
+    Snapshot closing            = water_on(m);
+    closing.valve.pending_close = true;
+    closing.valve.mode          = ValveMode::Closed;
+    expect(closing, "Water still ON", "Plumbing? Wait until it's off");
+    // UV on, valve shut by a command.
+    Snapshot shut     = water_on(m);
+    shut.valve.relay  = false;
+    shut.valve.state  = ValveState::Closed;
+    shut.valve.mode   = ValveMode::Closed;
+    shut.system.phase = Phase::ValveClosed;
+    expect(shut, "UV stays ON", "Main valve is shut");
+    // UV OFF IN with the valve shut: nothing flows, and nothing will.
+    Snapshot uv_only    = counting_down(m);
+    uv_only.valve       = shut.valve;
+    expect(uv_only, "", "HA can still turn off");
+    // Warming up: the valve opens by itself, locked or not.
+    Snapshot warming     = water_on(m);
+    warming.valve.relay  = false;
+    warming.valve.state  = ValveState::Closed;
+    warming.uv.state     = UvState::Warming;
+    warming.system.phase = Phase::UvWarming;
+    expect(warming, "Water can come ON", "For plumbing: turn it off first");
+  }
 }
 
 void test_actions_in_manual() {
@@ -435,12 +560,12 @@ void test_ball_valve_reminder_only_after_an_off() {
 void test_refusal_shows_until_a_press_or_time() {
   const Snapshot s = water_off();
   Panel          p;
-  p.refused("panel_hold", 100);
+  p.refused("interlock: uv_not_ready", 100);
   View v = of(s);
   v.note = p.note();
   const Screen sc = shot(v);
   TEST_ASSERT_EQUAL_STRING("NOT DONE", banner(sc));
-  TEST_ASSERT_EQUAL_STRING("Turn UV on first", banner_sub(sc));
+  TEST_ASSERT_EQUAL_STRING("UV isn't ready", banner_sub(sc));
   p.poll(100 + ui::kNoteMs, &s);
   TEST_ASSERT_NULL(p.note());
   p.refused("something_new", 200);
@@ -495,8 +620,11 @@ void test_banner_for_every_phase() {
   expect_banner(of(water_on()), Color::Green, "WATER ON");
   expect_banner(of(water_off()), Color::Gray, "WATER OFF");
   s             = water_off();
-  s.system.hold = Hold::System;
-  expect_banner(of(s), Color::Gray, "WATER OFF", "Turned off at the panel");
+  s.system.locked = true;
+  expect_banner(of(s), Color::Gray, "WATER OFF", "Locked at the panel");
+  s               = water_on();
+  s.system.locked = true;
+  expect_banner(of(s), Color::Green, "WATER ON", "Locked at the panel");
   expect_banner(of(counting_down()), Color::Amber, "UV OFF IN 8:40");
   s                = water_off();
   s.system.on      = true;
@@ -648,7 +776,7 @@ void test_button_labels() {
   expect(v, "Back", "Next", "Change");
   v      = of(on_auto);
   v.page = Page::Control;
-  expect(v, "Back", "", "Change");
+  expect(v, "Back", "Next", "Change");
   v.armed = Action::SystemOff;
   expect(v, "Cancel", "", "Yes");
 }
@@ -715,7 +843,7 @@ void test_clear_screen_names_what_it_clears() {
   s.system.on    = true;
   s.valve.mode   = ValveMode::Auto;
   SHOWS(shot(v), "Valve can open again");
-  s.system.hold = Hold::System;
+  s.system.on = false;
   SHOWS(shot(v), "Valve stays shut");
   s = with_warning(water_on(), 1);
   SHOWS(shot(v), "Marks as seen");
@@ -791,14 +919,25 @@ void test_simulation_is_marked() {
 
 class CountingCanvas : public ui::Canvas {
  public:
-  int  clears = 0, begins = 0, ends = 0, texts = 0;
+  int   clears = 0, begins = 0, ends = 0, texts = 0, locks = 0;
+  Ink   last = Ink::Bg;  // the previous shape's, and the block's text color
+  Color fg   = Color::White;
   void clearPanel() override { ++clears; }
-  void begin(int16_t x, int16_t y, int16_t w, int16_t h, Color, Color) override {
+  void begin(int16_t x, int16_t y, int16_t w, int16_t h, Color, Color f) override {
     TEST_ASSERT_TRUE(x >= 0 && y >= 0 && x + w <= ui::kWidth && y + h <= ui::kHeight);
     ++begins;
+    fg   = f;
+    last = Ink::Bg;
   }
-  void    rect(int16_t, int16_t, int16_t, int16_t, bool) override {}
-  void    disc(int16_t, int16_t, int16_t, bool) override {}
+  void rect(int16_t, int16_t, int16_t, int16_t, Ink ink) override { last = ink; }
+  void disc(int16_t, int16_t, int16_t, Ink ink) override {
+    if (ink == Ink::Lock) {
+      ++locks;
+      // On a bright banner, which has black text, the yellow needs its black patch.
+      if (fg == Color::Black) TEST_ASSERT_TRUE(last == Ink::Fg);
+    }
+    last = ink;
+  }
   void    triangle(int16_t, int16_t, int16_t, int16_t, int16_t, int16_t) override {}
   int16_t textWidth(ui::Font f, const char* s) override {
     return static_cast<int16_t>(std::strlen(s) * (8 + 4 * static_cast<size_t>(f)));
@@ -809,6 +948,24 @@ class CountingCanvas : public ui::Canvas {
   }
   void end() override { ++ends; }
 };
+
+// The padlock is yellow on every page while locked, whatever the banner's color.
+void test_padlock_is_painted_yellow() {
+  for (bool lock : {false, true}) {
+    for (Snapshot s : {water_on(), water_off(), counting_down(), with_latch(water_off(), 1)}) {
+      s.system.locked = lock;
+      View v          = of(s);
+      for (Page p : {Page::Overview, Page::Alerts, Page::Sensors, Page::Device, Page::Control}) {
+        v.page = p;
+        CountingCanvas c;
+        Screen         shown{};
+        bool           first = true;
+        ui::paint(shot(v), &shown, &first, &c);
+        TEST_ASSERT_EQUAL(lock ? 1 : 0, c.locks);
+      }
+    }
+  }
+}
 
 // Only what changed is drawn, so the screen doesn't flicker and the SPI bus stays free.
 void test_paint_draws_only_what_changed() {
@@ -935,7 +1092,7 @@ struct Unit {
   void presses(const char* keys) {
     for (; *keys; ++keys) press(*keys == 'a' ? Button::A : *keys == 'b' ? Button::B : Button::C);
   }
-  Hold hold() const { return ctl.interlock().hold(); }
+  bool locked() const { return ctl.interlock().locked(); }
   bool uv() const { return ctl.outputs().uv_power; }
   bool valve() const { return ctl.outputs().valve_relay; }
 };
@@ -950,15 +1107,35 @@ void test_auto_off_and_on_at_the_panel() {
   TEST_ASSERT_TRUE(u.panel.remind());
   u.run_s(60);  // past the minimum on-time
   u.presses("bcc");
-  TEST_ASSERT_EQUAL(Hold::System, u.hold());
+  TEST_ASSERT_TRUE(u.panel.lockHint());
   u.run_s(12);
   TEST_ASSERT_FALSE(u.uv() || u.valve());
   TEST_ASSERT_EQUAL(interlock::TestResult::Passed, u.ctl.interlock().lastTest().result);
-  // Only the panel turns it back on.
+  // Locked, only the panel turns it back on.
+  u.presses("bbcc");
+  TEST_ASSERT_TRUE(u.locked());
+  u.poll();
+  TEST_ASSERT_FALSE(u.panel.lockHint());
   TEST_ASSERT_EQUAL(interlock::Result::Rejected,
                     u.ctl.systemCommand(interlock::SystemCmd::On, u.now()).result);
   u.presses("bcc");
-  TEST_ASSERT_EQUAL(Hold::None, u.hold());
+  u.run_s(120);
+  TEST_ASSERT_TRUE(u.uv() && u.valve());
+  u.presses("bbcc");  // unlocked in one step, with the water on
+  TEST_ASSERT_FALSE(u.locked());
+  TEST_ASSERT_TRUE(u.uv() && u.valve());
+}
+
+// What the panel turned off, HA turns on, unless it's locked.
+void test_ha_turns_on_after_a_panel_off() {
+  Unit u(ControlMode::Auto);
+  u.presses("bcc");
+  u.run_s(200);
+  u.presses("bcc");
+  u.run_s(20);
+  TEST_ASSERT_FALSE(u.uv() || u.valve());
+  TEST_ASSERT_NOT_EQUAL(interlock::Result::Rejected,
+                        u.ctl.systemCommand(interlock::SystemCmd::On, u.now()).result);
   u.run_s(120);
   TEST_ASSERT_TRUE(u.uv() && u.valve());
 }
@@ -979,7 +1156,6 @@ void test_manual_uv_then_valve() {
   u.run_s(2);
   TEST_ASSERT_TRUE(u.uv());
   TEST_ASSERT_FALSE(u.valve());
-  TEST_ASSERT_EQUAL(Hold::Valve, u.hold());
 }
 
 void test_off_now_skips_the_countdown_and_the_test() {
@@ -993,7 +1169,6 @@ void test_off_now_skips_the_countdown_and_the_test() {
     TEST_ASSERT_TRUE(u.uv() && u.valve());
     u.presses("bcc");
     TEST_ASSERT_FALSE(u.uv() || u.valve());
-    TEST_ASSERT_EQUAL(Hold::System, u.hold());
     TEST_ASSERT_EQUAL(interlock::TestResult::None, u.ctl.interlock().lastTest().result);
   }
 }
@@ -1035,17 +1210,18 @@ void test_clear_on_the_model() {
   TEST_ASSERT_FALSE(u.valve());
 }
 
-// Random presses, HA commands and faults. A latch goes away only on a confirmed Clear, a panel hold
-// only on a panel action, and the valve is never on with a latch.
+// Random presses, HA commands and faults. A latch goes away only on a confirmed Clear, the lock
+// changes only on a confirmed Lock or Unlock, HA turns nothing on while locked, and the valve is never on with a latch.
 void test_random_presses_keep_the_rules() {
   std::mt19937 rng(28);
   auto         pick = [&rng](uint32_t n) { return rng() % n; };
-  int          clears = 0, holds = 0;
+  int          clears = 0, locks = 0;
   for (int run = 0; run < 40; ++run) {
     Unit u(run % 2 ? ControlMode::Auto : ControlMode::Manual);
     for (int i = 0; i < 1500; ++i) {
       const uint8_t latches = u.ctl.interlock().latchMask();
-      const Hold    hold    = u.hold();
+      const bool    locked  = u.locked();
+      const bool    was_on  = u.ctl.interlock().systemOn();
       Action        did     = Action::None;
       switch (pick(8)) {
         case 0: u.press(Button::A); break;
@@ -1069,11 +1245,11 @@ void test_random_presses_keep_the_rules() {
         TEST_ASSERT_EQUAL(Action::Clear, did);
         ++clears;
       }
-      if (hold != Hold::None && u.hold() != hold) {
-        TEST_ASSERT_NOT_EQUAL(Action::None, did);
-        TEST_ASSERT_NOT_EQUAL(Action::Clear, did);
-        ++holds;
+      if (u.locked() != locked) {
+        TEST_ASSERT_EQUAL(locked ? Action::Unlock : Action::Lock, did);
+        ++locks;
       }
+      if (locked && !was_on && did == Action::None) TEST_ASSERT_FALSE(u.ctl.interlock().systemOn());
       const uint8_t before = u.ctl.interlock().latchMask();
       u.run_s(pick(10) == 0 ? 30 : 1);
       TEST_ASSERT_EQUAL(0, before & ~u.ctl.interlock().latchMask());
@@ -1081,7 +1257,7 @@ void test_random_presses_keep_the_rules() {
     }
   }
   TEST_ASSERT_GREATER_THAN(20, clears);
-  TEST_ASSERT_GREATER_THAN(20, holds);
+  TEST_ASSERT_GREATER_THAN(20, locks);
 }
 
 int main(int, char**) {
@@ -1093,6 +1269,10 @@ int main(int, char**) {
   RUN_TEST(test_c_twice_clears_from_every_page);
   RUN_TEST(test_confirm_cancels_on_a_b_or_time);
   RUN_TEST(test_control_items_by_mode);
+  RUN_TEST(test_lock_hint);
+  RUN_TEST(test_lock_shows_on_every_page);
+  RUN_TEST(test_lock_says_whether_water_can_flow);
+  RUN_TEST(test_ha_turns_on_after_a_panel_off);
   RUN_TEST(test_actions_in_manual);
   RUN_TEST(test_cancel_returns_to_control);
   RUN_TEST(test_confirm_keeps_its_action_when_the_state_changes);
@@ -1120,6 +1300,7 @@ int main(int, char**) {
   RUN_TEST(test_a_long_reason_wraps);
   RUN_TEST(test_sensor_and_device_pages);
   RUN_TEST(test_simulation_is_marked);
+  RUN_TEST(test_padlock_is_painted_yellow);
   RUN_TEST(test_paint_draws_only_what_changed);
   RUN_TEST(test_paint_clears_rows_that_went_away);
   RUN_TEST(test_auto_off_and_on_at_the_panel);

@@ -19,6 +19,8 @@ namespace {
 
 constexpr const char* kTag = "ilk";
 
+constexpr CmdResult kLockedOut{Result::Rejected, "panel_locked"};
+
 // Latch slot → alert ID. Order matches Interlock::Latch.
 constexpr const AlertId (&kLatchAlert)[storage::kLatchCount] = storage::kLatchAlerts;
 
@@ -30,7 +32,6 @@ const char* interlock_reason(ClosedReason r) {
     case ClosedReason::InterlockFault: return "interlock: interlock_fault";
     case ClosedReason::BranchLost: return "interlock: branch_lost";
     case ClosedReason::MainsLoss: return "interlock: mains_loss";
-    case ClosedReason::PanelShutdown: return "interlock: panel_shutdown";
     default: return "interlock";
   }
 }
@@ -90,14 +91,6 @@ const char* wire(ClosedReason r) {
     case ClosedReason::InterlockFault: return "interlock_fault";
     case ClosedReason::BranchLost: return "branch_lost";
     case ClosedReason::MainsLoss: return "mains_loss";
-    case ClosedReason::PanelShutdown: return "panel_shutdown";
-    default: return "";
-  }
-}
-const char* wire(Hold h) {
-  switch (h) {
-    case Hold::Valve: return "valve";
-    case Hold::System: return "system";
     default: return "";
   }
 }
@@ -169,8 +162,9 @@ void Interlock::begin(const PersistedModes& stored, Now now, const Start& s) {
   close_unsure_    = false;
   boot_hold_       = true;
   request_active_  = false;
-  // Whichever says held: a failed write to flash can't lose a hold through a warm reset.
-  hold_            = std::max(stored.hold, s.carry.hold);
+  // Whichever says locked: a failed write to flash can't lose the lock through a warm reset.
+  locked_          = stored.locked || s.carry.locked;
+  off_by_panel_    = false;
   testing_         = false;
   keep_request_    = false;
   commanded_       = false;
@@ -196,6 +190,9 @@ void Interlock::begin(const PersistedModes& stored, Now now, const Start& s) {
   ValveMode valve = manual() || stored.valve == ValveMode::OpenRequest ? ValveMode::Closed
                                                                       : stored.valve;
   const Carry& c = s.carry;
+  // An off or a close that flash missed (FR-A10), whether UV holds or not.
+  if (c.uv_kept_off) uv = UvMode::Off;
+  if (c.valve_kept_shut) valve = ValveMode::Closed;
   const bool   hold_valve = s.hold_uv && s.hold_valve && !anyLatch();
   const bool   resume     = s.hold_uv && s.resume && !anyLatch();
   if (s.crash_loop) {
@@ -216,8 +213,12 @@ void Interlock::begin(const PersistedModes& stored, Now now, const Start& s) {
     in_.v12       = c.powered;
     uv            = c.uv_mode;
     if (manual() && uv == UvMode::Auto) uv = UvMode::On;  // as applyControlMode()
-    if (hold_ == Hold::System) uv = UvMode::Off;
     valve = c.valve_mode;
+    // An off or a close that the record missed (FR-A10).
+    if (!stored.missing) {
+      if (stored.uv == UvMode::Off) uv = UvMode::Off;
+      if (stored.valve == ValveMode::Closed && !stored.requested) valve = ValveMode::Closed;
+    }
     if (manual() && valve == ValveMode::Auto) valve = ValveMode::OpenRequest;
     // With a UV-off waiting, a valve that the reset closed stays closed (FR-A10).
     const bool open = hold_valve || (resume && uv != UvMode::Off);
@@ -232,10 +233,12 @@ void Interlock::begin(const PersistedModes& stored, Now now, const Start& s) {
       powered_since_ = 0u - c.powered_s;
     }
   }
-  if (hold_ == Hold::System) uv = UvMode::Off;
-  if (uv != stored.uv || valve != stored.valve || hold_ != stored.hold) ++modes_rev_;
+  if (uv != stored.uv || valve != stored.valve || locked_ != stored.locked) ++modes_rev_;
   uv_mode_       = uv;
   valve_mode_    = valve;
+  const bool known = s.crash_loop || !(stored.missing || stored.unreadable);
+  uv_kept_off_     = uv == UvMode::Off && (known || c.uv_kept_off);
+  valve_kept_shut_ = valve == ValveMode::Closed && (known || c.valve_kept_shut);
   closed_by_cmd_ = valve == ValveMode::Closed && !s.crash_loop &&
                    (s.hold_uv ? c.closed_by_cmd || uv == UvMode::Off : !manual());
 
@@ -256,11 +259,11 @@ void Interlock::begin(const PersistedModes& stored, Now now, const Start& s) {
   }
 
   LOG_I(kTag, "boot control=%s uv_mode=%s valve_mode=%s latch=%s uv=%d sense=%d circuit=%d "
-              "branch=%d interlock=%d hold=%s",
+              "branch=%d interlock=%d locked=%d",
         config::wire(cfg_.controlMode()), wire(uv_mode_), wire(valve_mode_),
         ll == storage::LatchLoad::Corrupt ? "corrupt" : "ok", latched_[kUvFault],
         latched_[kUvSense], latched_[kCircuit], latched_[kBranch], latched_[kInterlock],
-        hold_ == Hold::None ? "none" : wire(hold_));
+        locked_);
   if (s.hold_uv || s.crash_loop) {
     LOG_W(kTag, "warm reset uv_held=%d valve_held=%d resume=%d crash_loop=%d", uv_power_,
           valve_relay_, resume, s.crash_loop);
@@ -296,8 +299,10 @@ Carry Interlock::carry(Now now) const {
   c.powered_s      = powered_ ? since(now, powered_since_) : 0;
   c.opened_s       = valve_relay_ ? since(now, opened_at_) : 0;
   c.open_hold_s    = static_cast<uint16_t>(openHoldLeft(now));  // at most 600
-  c.hold           = hold_;
+  c.locked         = locked_;
   c.testing        = testing_;
+  c.uv_kept_off     = uv_kept_off_;
+  c.valve_kept_shut = valve_kept_shut_;
   return c;
 }
 
@@ -346,7 +351,7 @@ bool Interlock::uvReady(Now now) const {
 }
 
 bool Interlock::wantUvPower() const {
-  return uv_mode_ != UvMode::Off && !mains_loss_ && hold_ != Hold::System;
+  return uv_mode_ != UvMode::Off && !mains_loss_;
 }
 
 bool Interlock::uvOnTheWay(Now now) const {
@@ -381,7 +386,6 @@ ClosedReason Interlock::interlockBlocker(Now now, bool skip_on_the_way) const {
 ClosedReason Interlock::openBlocker(Now now, bool skip_on_the_way) const {
   const ClosedReason b = interlockBlocker(now, skip_on_the_way);
   if (b != ClosedReason::None) return b;
-  if (hold_ != Hold::None) return ClosedReason::PanelShutdown;
   if (!wantUvPower()) return ClosedReason::UvNotReady;  // still on, but a UV-off is waiting
   return ClosedReason::None;
 }
@@ -458,6 +462,7 @@ void Interlock::trackPower(Now now) {
 
 void Interlock::setUvMode(UvMode m) {
   if (m == uv_mode_) return;
+  uv_kept_off_ = m == UvMode::Off;
   uv_mode_ = m;
   ++modes_rev_;
 }
@@ -465,15 +470,14 @@ void Interlock::setUvMode(UvMode m) {
 void Interlock::setValveMode(ValveMode m, bool by_command) {
   closed_by_cmd_ = m == ValveMode::Closed && by_command;
   if (m == valve_mode_) return;
-  valve_mode_ = m;
+  valve_kept_shut_ = m == ValveMode::Closed;
+  valve_mode_      = m;
   ++modes_rev_;
 }
 
-void Interlock::setHold(Hold h) {
-  if (h == hold_) return;
-  hold_ = h;
-  ++modes_rev_;
-  LOG_W(kTag, "panel hold %s", h == Hold::None ? "none" : wire(h));
+void Interlock::keepOff() {
+  uv_kept_off_     = uv_mode_ == UvMode::Off;
+  valve_kept_shut_ = valve_mode_ == ValveMode::Closed;
 }
 
 void Interlock::cancelRequest() {
@@ -503,7 +507,7 @@ void Interlock::closeValve(Now now, bool planned) {
 }
 
 UvOffReason Interlock::commandedOff() const {
-  return hold_ == Hold::System ? UvOffReason::PanelShutdown : UvOffReason::Command;
+  return off_by_panel_ ? UvOffReason::PanelShutdown : UvOffReason::Command;
 }
 
 void Interlock::powerUvOff(UvOffReason why, Now now) {
@@ -695,7 +699,8 @@ void Interlock::checkFaults(Now now) {
 
 void Interlock::stepUv(Now now) {
   const bool want = wantUvPower();
-  if (want && !uv_power_ && !testing_) {
+  // Not before the first inputs: the relay couldn't follow, and the warm-up would run without it.
+  if (want && !uv_power_ && !testing_ && have_inputs_) {
     // FR-UV4 minimum off-time applies to every power-on, after a protective off too. It
     // also gives FR-UV8 its settle time at every off interval, boot included, because the
     // §4.6 floor for uv_min_off_s (60) is at least the ceiling for uv_sense_settle_s (60).
@@ -765,8 +770,8 @@ void Interlock::stepValve(Now now) {
 // --- commands -----------------------------------------------------------------------------
 
 CmdResult Interlock::uvCommand(UvCmd cmd, Now now, Source src) {
-  const bool panel = src == Source::Panel;
-  UvMode     target;
+  if (cmd != UvCmd::Off && lockedOut(src)) return kLockedOut;
+  UvMode target;
   switch (cmd) {
     case UvCmd::Off: target = UvMode::Off; break;
     case UvCmd::Auto:
@@ -776,14 +781,12 @@ CmdResult Interlock::uvCommand(UvCmd cmd, Now now, Source src) {
     default: target = manual() ? UvMode::On : UvMode::Auto; break;  // `on` is `auto` in auto
   }
   if (target == UvMode::Off) {
-    if (panel) setHold(Hold::System);  // even if UV is off already
     keep_request_ = false;
-  } else if (hold_ == Hold::System) {
-    if (!panel) return {Result::Rejected, "panel_hold"};
-    setHold(Hold::Valve);  // the valve was turned off with it, and stays the panel's
+    if (uv_mode_ == UvMode::Off) uv_kept_off_ = true;
   }
   if (target == uv_mode_) return {Result::Ignored, ""};
-  commanded_ = true;
+  off_by_panel_ = target == UvMode::Off && src == Source::Panel;
+  commanded_    = true;
   setUvMode(target);
   stepUv(now);
   stepValve(now);
@@ -798,10 +801,10 @@ CmdResult Interlock::uvCommand(UvCmd cmd, Now now, Source src) {
 }
 
 CmdResult Interlock::valveCommand(ValveCmd cmd, Now now, Source src) {
-  const bool panel = src == Source::Panel;
+  if (cmd != ValveCmd::Closed && lockedOut(src)) return kLockedOut;
   if (cmd == ValveCmd::Closed) {
-    if (panel && hold_ == Hold::None) setHold(Hold::Valve);
     keep_request_ = false;
+    if (valve_mode_ == ValveMode::Closed) valve_kept_shut_ = true;
     if (valve_mode_ == ValveMode::Closed && closed_by_cmd_ && !valve_relay_)
       return {Result::Ignored, ""};
     request_active_ = false;
@@ -814,15 +817,6 @@ CmdResult Interlock::valveCommand(ValveCmd cmd, Now now, Source src) {
   }
 
   if (cmd == ValveCmd::Auto && manual()) return {Result::Rejected, "control_mode"};
-  // The panel lifts its own hold on the valve. One on the system takes UV or the system on.
-  const Hold was = hold_;
-  if (was == Hold::System || (was == Hold::Valve && !panel)) return {Result::Rejected, "panel_hold"};
-  setHold(Hold::None);
-  auto refuse = [&](ClosedReason b) {
-    setHold(was);
-    return CmdResult{Result::Rejected, interlock_reason(b)};
-  };
-
   if (cmd == ValveCmd::Auto) {
     if (valve_mode_ == ValveMode::Auto) return {Result::Ignored, ""};
     boot_hold_ = false;
@@ -835,7 +829,7 @@ CmdResult Interlock::valveCommand(ValveCmd cmd, Now now, Source src) {
   if (!manual()) {
     // Auto control: as `auto`, but only if the valve can open within its dwell.
     const ClosedReason b = openBlocker(now, false);
-    if (b != ClosedReason::None) return refuse(b);
+    if (b != ClosedReason::None) return {Result::Rejected, interlock_reason(b)};
     boot_hold_ = false;
     commanded_ = true;
     setValveMode(ValveMode::Auto, false);
@@ -847,7 +841,7 @@ CmdResult Interlock::valveCommand(ValveCmd cmd, Now now, Source src) {
   if (valve_relay_ && valve_mode_ == ValveMode::OpenRequest && !testing_)
     return {Result::Ignored, ""};
   const ClosedReason wait = openBlocker(now, true);
-  if (wait != ClosedReason::None) return refuse(wait);
+  if (wait != ClosedReason::None) return {Result::Rejected, interlock_reason(wait)};
   boot_hold_      = false;
   commanded_      = true;
   request_active_ = true;
@@ -863,10 +857,10 @@ CmdResult Interlock::valveCommand(ValveCmd cmd, Now now, Source src) {
 }
 
 CmdResult Interlock::systemCommand(SystemCmd cmd, Now now, Source src) {
-  const bool panel = src == Source::Panel;
+  if (cmd != SystemCmd::Off && lockedOut(src)) return kLockedOut;
   if (cmd == SystemCmd::Off) {
-    if (panel) setHold(Hold::System);
     keep_request_ = false;
+    if (uv_mode_ == UvMode::Off) uv_kept_off_ = true;
     if (uv_mode_ == UvMode::Off && !request_active_) return {Result::Ignored, ""};
     boot_hold_ = false;
     // An open valve stays open until UV goes off, for the test. A request not yet met ends now.
@@ -877,7 +871,6 @@ CmdResult Interlock::systemCommand(SystemCmd cmd, Now now, Source src) {
     return uvCommand(UvCmd::Off, now, src);
   }
 
-  if (hold_ != Hold::None && !panel) return {Result::Rejected, "panel_hold"};
   const ClosedReason l = latchReason();
   if (l != ClosedReason::None) return {Result::Rejected, interlock_reason(l)};
   if (manual()) {
@@ -892,10 +885,9 @@ CmdResult Interlock::systemCommand(SystemCmd cmd, Now now, Source src) {
 
   const UvMode    uv    = manual() ? UvMode::On : UvMode::Auto;
   const ValveMode valve = manual() ? ValveMode::OpenRequest : ValveMode::Auto;
-  const bool      same  = hold_ == Hold::None && uv_mode_ == uv && valve_mode_ == valve &&
+  const bool      same  = uv_mode_ == uv && valve_mode_ == valve &&
                     (!manual() || request_active_) && (!testing_ || keep_request_ || !manual());
   if (same) return {Result::Ignored, ""};
-  setHold(Hold::None);
   boot_hold_ = false;
   commanded_ = true;
   setUvMode(uv);
@@ -913,11 +905,21 @@ CmdResult Interlock::systemCommand(SystemCmd cmd, Now now, Source src) {
 
 // --- panel --------------------------------------------------------------------------------
 
+CmdResult Interlock::panelLock(bool on) {
+  if (on) keepOff();  // locked and off is off after a reset too
+  if (locked_ == on) return {Result::Ignored, ""};
+  locked_ = on;
+  ++modes_rev_;
+  LOG_W(kTag, "panel %s", on ? "locked" : "unlocked");
+  return {Result::Accepted, ""};
+}
+
 void Interlock::panelShutdown(Now now) {
   LOG_W(kTag, "panel shutdown");
-  setHold(Hold::System);
-  commanded_ = true;
+  off_by_panel_ = true;
+  commanded_    = true;
   setUvMode(UvMode::Off);
+  uv_kept_off_  = true;
   keep_request_ = false;
   if (testing_) endTest(TestResult::Inconclusive, 0, now);
   if (uv_power_) powerUvOff(UvOffReason::PanelShutdown, now);
@@ -928,7 +930,6 @@ void Interlock::panelShutdown(Now now) {
 
 void Interlock::panelEnable(Now now) {
   LOG_I(kTag, "panel enable");
-  setHold(Hold::None);
   boot_hold_ = false;
   commanded_ = true;
   if (manual()) {
@@ -1018,9 +1019,7 @@ ValveView Interlock::valveView(Now now) const {
 
   v.closed_reason = ClosedReason::None;
   if (!valve_relay_) {
-    if (hold_ != Hold::None) {
-      v.closed_reason = ClosedReason::PanelShutdown;
-    } else if (boot_hold_) {
+    if (boot_hold_) {
       v.closed_reason = ClosedReason::Boot;
     } else if (valve_mode_ == ValveMode::Closed && closed_by_cmd_) {
       v.closed_reason = ClosedReason::Command;
@@ -1038,7 +1037,7 @@ ValveView Interlock::valveView(Now now) const {
 SystemView Interlock::systemView(Now now) const {
   SystemView v{};
   v.on      = uv_mode_ != UvMode::Off;
-  v.hold    = hold_;
+  v.locked  = locked_;
   v.planned = planned_;
   v.test    = test_;
   v.interlock_latched = latched_[kInterlock];
@@ -1072,9 +1071,10 @@ SystemView Interlock::systemView(Now now) const {
 
 PersistedModes Interlock::persistedModes() const {
   PersistedModes m;
-  m.uv    = uv_mode_;
-  m.hold  = hold_;
-  m.valve = valve_mode_ == ValveMode::OpenRequest ? ValveMode::Closed : valve_mode_;
+  m.uv     = uv_mode_;
+  m.locked = locked_;
+  m.requested = valve_mode_ == ValveMode::OpenRequest;
+  m.valve  = valve_mode_ == ValveMode::OpenRequest ? ValveMode::Closed : valve_mode_;
   return m;
 }
 

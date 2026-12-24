@@ -16,8 +16,12 @@
 //   the valve can be trusted.
 // - **Pump on/off** is DI 4, the Hawkeye H800 current switch (FR-WP2), until FW-14.
 // - **Modes** persist in an NVS record, "modes", written whenever the interlock's
-//   modesRevision() moves. Commands are rare, so it's written through. The panel hold (FR-A10) is
-//   in it, and a record that's there but can't be read counts as a hold on the system.
+//   modesRevision() moves. Commands are rare, so it's written through. The panel lock (FR-A10) is
+//   in it. A record that's there but can't be read starts off and unlocked, and raises
+//   `config_reset`. So does one that's missing on a unit that has saved anything else: the first
+//   boot writes it, so it was lost, or the flash couldn't be read, which looks the same. A failed
+//   write is tried again at growing intervals, and at once with the next change, and raises
+//   `save_failed` from the third in a row until one succeeds.
 // - **The latest interlock test** (FR-UV9) persists in its own record, "iltest", written on the
 //   tick after it ends, so that no flash write comes between the test and the relay.
 // - **Alerts at boot:** `unexpected_reset` for a watchdog, panic or brownout reset (FR-A4),
@@ -97,7 +101,6 @@ struct Snapshot {
   uint8_t               alerts_shown;   // listed, without the log-only ones
   uint8_t               to_clear;       // of those, what a panel clear would act on (FR-UI3)
   bool                  any_latch;
-  bool                  shutdown_held;  // any panel hold (FR-A10)
   interlock::SystemView system;         // contract §3.13
   config::ControlMode   control_mode;
   bool                  buzzer;       // the `buzzer` setting, for the panel (FR-UI2)
@@ -137,7 +140,7 @@ class Controller {
   Drive              drive() const { return Drive{outputs(), spareRelays()}; }
 
   // --- commands (contract §4.1, §4.2, §4.2b, §4.4). None clears a latch. Source::Panel is for
-  // the ui task only, after its confirm guard: it sets and releases the panel hold (FR-A10). ---
+  // the ui task only, after its confirm guard: the panel lock doesn't apply to it (FR-A10). ---
   interlock::CmdResult uvCommand(interlock::UvCmd cmd, Now now,
                                  interlock::Source src = interlock::Source::Remote);
   interlock::CmdResult valveCommand(interlock::ValveCmd cmd, Now now,
@@ -172,7 +175,7 @@ class Controller {
 
   // FR-C9: clears what the unit learned or counted on the bench: pressure calibration,
   // the auto-zero history, the latest interlock test, and the lamp's hours, starts and date.
-  // Settings, modes, the panel hold and latches stay, and no relay moves. A task
+  // Settings, modes, the panel lock and latches stay, and no relay moves. A task
   // that adds learned or counted data clears it here. False if a write failed.
   bool                 benchDataReset(Now now);
 
@@ -182,6 +185,8 @@ class Controller {
   // and nothing changes, if an alert has come in since `shown_seq`, so the screen that was
   // confirmed didn't name it.
   bool panelClearShown(uint32_t shown_seq, Now now);
+  // FR-A10. Saved at once. Moves no relay.
+  interlock::CmdResult panelLock(bool on);
   void panelShutdown(Now now);
   void panelEnable(Now now);
 
@@ -194,6 +199,11 @@ class Controller {
   // FR-A8. True once the interlock has run, or a held boot has been given up: the record of
   // this boot's state replaces the one saved at its start, and the backstop timer stops.
   bool         validated() const { return started_ || !holding_; }
+  // Whether warmRecord() should replace the saved one: once validated, or once a command has
+  // changed a mode or the lock before that, which flash may not have.
+  bool         warmRecordDue() const {
+    return validated() || ilk_.modesRevision() != begin_modes_rev_;
+  }
   warm::Record warmRecord(Now now) const;
 
   // Before an OTA reboot: commits what's pending.
@@ -203,14 +213,28 @@ class Controller {
 
   const interlock::Interlock& interlock() const { return ilk_; }
   uint32_t modesWrites() const { return modes_writes_; }
+  // The modes or the lock differ from what flash has.
+  bool     modesUnsaved() const {
+    return modes_dirty_ || ilk_.modesRevision() != saved_modes_rev_;
+  }
 
  private:
   interlock::Inputs mapInputs(const DiFrame& di) const;
-  void              persistModes();
-  void              savePanelChange();
+  // A write that failed, and when to try it again.
+  struct Retry {
+    uint8_t  fails = 0;  // in a row
+    uint32_t at    = 0;  // mono_s
+    bool     wait(uint32_t mono_s) const {
+      return fails != 0 && static_cast<int32_t>(mono_s - at) < 0;
+    }
+    void failed(uint32_t mono_s);
+  };
+  void              saveModes(Now now, bool at_once = false);
+  bool              persistModes(Now now);
+  bool              anyOtherRecord() const;
   void              loadTest();
   bool              persistTest();
-  interlock::PersistedModes loadModes();
+  interlock::PersistedModes loadModes(bool* unreadable);
   void              followReopen();
   uint8_t           spareRelays() const;
   int8_t            pumpOn() const;  // Snapshot::pump_on
@@ -238,7 +262,13 @@ class Controller {
   bool       mains_loss_request_ = false;
   char       cfg_reason_[48]     = {};
   DiFrame    di_{0, 0};
+  Now        now_{0, 0};  // the last tick's, for what the panel changes between two
+  uint32_t   begin_modes_rev_ = 0;
   uint32_t   saved_modes_rev_ = 0;
+  uint32_t   tried_modes_rev_ = 0;
+  bool       modes_dirty_     = false;  // flash doesn't have what begin() started with
+  Retry      modes_retry_;
+  Retry      test_retry_;
   uint32_t   modes_writes_    = 0;
   uint32_t   saved_test_rev_  = 0;
 };

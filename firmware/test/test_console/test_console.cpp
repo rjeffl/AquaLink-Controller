@@ -245,7 +245,7 @@ void test_spare_commands() {
   }
 }
 
-// FW-27. No console word clears a latch, lifts a panel hold or skips the test.
+// FW-27. No console word clears a latch, removes the panel lock or skips the test.
 void test_system_command() {
   console::Command c = parse("system on");
   TEST_ASSERT_TRUE(c.kind == Kind::System);
@@ -254,7 +254,8 @@ void test_system_command() {
   TEST_ASSERT_TRUE(c.kind == Kind::System);
   TEST_ASSERT_EQUAL(static_cast<int>(interlock::SystemCmd::Off), c.arg);
   for (const char* l : {"system", "system auto", "system on now", "system off confirm", "System on",
-                        "system clear", "system hold off", "system off_now"}) {
+                        "system clear", "system hold off", "system unlock", "unlock", "panel unlock", "lock off",
+                        "system off_now"}) {
     TEST_ASSERT_TRUE_MESSAGE(parse(l).kind == Kind::Unknown, l);
   }
 }

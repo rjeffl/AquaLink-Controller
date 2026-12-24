@@ -23,7 +23,7 @@ namespace aqualink::ui {
 inline constexpr int16_t kWidth  = 240;
 inline constexpr int16_t kHeight = 135;
 
-enum class Color : uint8_t { Black, White, Green, Amber, Red, Gray, Dark, Dim, Blue, Teal, Bar };
+enum class Color : uint8_t { Black, White, Green, Amber, Red, Gray, Dark, Dim, Blue, Teal, Bar, Yellow };
 uint32_t rgb(Color c);  // 0xRRGGBB
 
 enum class Icon : uint8_t { None, Lamp, Valve, Pump };
@@ -47,6 +47,7 @@ struct Block {
   Icon    icon;
   int16_t icon_cy;
   bool    frame;  // the selected item
+  bool    lock;   // a yellow padlock in the top right corner: the panel lock is on
   uint8_t n;
   Line    line[kMaxLines];
 };
@@ -81,6 +82,7 @@ struct View {
   Item                        selected = Item::System;
   Action                      armed  = Action::None;
   bool                        remind = false;    // "Open the ball valve"
+  bool                        lock_hint = false;  // "Plumbing work? Lock first"
   const char*                 note   = nullptr;  // why logic refused the last action
   bool                        sim    = false;    // the stamplc_sim build
 };

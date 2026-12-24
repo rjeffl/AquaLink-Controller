@@ -120,8 +120,7 @@ constexpr Spec kSpecs[] = {
     {"valve_closed_reason", P::Sensor, "Valve closed reason", "state/valve",
      VAL_TPL("closed_reason"), "enum", nullptr, nullptr,
      "boot,command,no_request,uv_not_ready,uv_fault,valve_fault,interlock_fault,"
-     "branch_lost,mains_loss,"
-     "panel_shutdown",
+     "branch_lost,mains_loss",
      nullptr, nullptr, nullptr, false, nullptr, nullptr},
     {"valve_circuit_fault", P::Binary, "Valve circuit fault", "state/valve",
      BOOL_TPL("circuit_fault_latched"), "problem", nullptr, nullptr, nullptr, nullptr, nullptr,

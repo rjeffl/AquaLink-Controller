@@ -1,7 +1,7 @@
 # AquaLink user guide
 
 How to run the water system from the panel and from Home Assistant (HA). It describes the firmware as
-of FW-28 and the dashboard of HA-10 (2026-12-22), with the default times. The times are settings.
+of FW-30 and the dashboard that goes with it (2026-12-23), with the default times. The times are settings.
 
 ## The one rule
 
@@ -22,8 +22,26 @@ the valve separately. `auto` has one water system control.
 | Close or open only the valve | `manual` only: **Control**, **Next**, **Change**, **Yes** | `manual` only: **Close valve** or **Open valve**, on the Configuration tab |
 | Clear a UV, valve or interlock fault | **Clear**, **Yes** | Not possible, by design |
 | Acknowledge other alerts | **Clear**, **Yes** | **Clear alerts** |
+| Stop HA from turning the water on | **Control**, **Next** to Panel lock, **Change**, **Yes** | Not possible |
+| Unlock | The same | Not possible |
 
-**What's turned off at the panel can only be turned on at the panel,** even after a power cut. HA is refused.
+**HA and the panel can each undo what the other did,** unless the panel is locked.
+
+## Before working on the plumbing
+
+1. Close the manual ball valve. That's the real protection.
+2. Turn the water system off.
+3. **Lock the panel.** Until it's unlocked, HA can't turn on the system, UV or the valve, even after a
+   power cut. HA can still turn things off, and the panel works as normal.
+
+**Turn it off before you lock it.** Locking moves nothing, so water that's on stays on. In `auto`, a system that's on
+also comes back by itself after a power cut, locked or not. The confirm screen says what's still on: `Water still ON`
+means that it's on its way off, so wait for the banner to say `WATER OFF`.
+
+**If `Save failed` is listed,** the controller couldn't store the latest on, off or lock. A power cut could undo it, so
+don't rely on the lock until the alert has gone `over`.
+
+A yellow padlock shows on every page of the panel while it's locked, and HA reminds you once a day.
 
 ## The panel
 
@@ -64,7 +82,7 @@ If the panel can't do what you asked, the banner says `NOT DONE` and why.
 
 ![Control and confirm screens](./img/panel-control.png)
 
-The white frame marks the item that **Change** acts on.
+The white frame marks the item that **Change** acts on. **Next** moves it, and Panel lock is always last.
 
 ### Buzzer
 
@@ -102,6 +120,7 @@ valve stay off until someone turns them on.
   UV off at once, without the test.
 - **To change your mind** during the countdown, open **Control**, press **Next** to UV or Water system, and
   turn it back on.
+- **Working on the plumbing?** Lock the panel too. The banner reminds you: `Plumbing work? Lock first`.
 - **Closing only the valve** leaves UV on. It waits until the valve has been open for 60 seconds.
 
 ## Faults and alerts
@@ -132,7 +151,8 @@ uses **Clear alerts** in HA.
 - **The main valve and UV power buttons** are on the Configuration tab under Manual control, shown only in `manual`.
   Each is a request, not a position: check **Valve** and **UV** on the Overview. While a close is waiting, the request
   reads off with the valve still open.
-- **During a panel hold,** the buttons HA would be refused are hidden, and a lock says why.
+- **While the panel is locked,** the buttons HA would be refused are hidden, and a line with a padlock says how to
+  unlock it.
 - **Operating settings, features and spare relays** are on the Configuration tab. Each asks before it changes anything.
 - **Notifications:** each alert has its own level. A UV or valve change that someone commanded uses **Planned change**,
   which only logs by default. A change nobody commanded uses the valve and UV levels.
@@ -150,7 +170,7 @@ uses **Clear alerts** in HA.
 | `deferred`, `valve_min_open` | Waiting until the valve has been open for 60 seconds |
 | `deferred`, `uv_min_on_time` | UV will turn off when it's been on for 15 minutes |
 | `deferred`, `interlock_test` | The valve will close when the interlock test ends, within 10 seconds |
-| `rejected`, `panel_hold` | Turned off at the panel. Turn it on there |
+| `rejected`, `panel_locked` | The panel is locked. Unlock it there: **Control**, Panel lock |
 | `rejected`, `interlock: uv_not_ready` | UV is off. Turn the water system on, or UV power first and then the main valve |
 | `rejected`, `interlock: uv_fault` (or another fault) | Clear the fault at the panel first |
 | `rejected`, `control_mode` | `auto` isn't available in `manual` mode |
