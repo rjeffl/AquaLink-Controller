@@ -11,11 +11,14 @@
 #include <string>
 #include <vector>
 
+#include "board/debounce.h"
 #include "comms/droplet.h"
 #include "comms/payloads.h"
 #include "config/config.h"
 #include "logic/alerts.h"
 #include "logic/controller.h"
+#include "logic/sim_plant.h"
+#include "sensors/analog.h"
 #include "storage/nvs_store.h"
 
 using namespace aqualink;
@@ -562,6 +565,103 @@ void test_controller_feature_setting() {
   TEST_ASSERT_FLOAT_WITHIN(0.01f, 1.9f, five(600).flow_gpm);
 }
 
+// With pressure, on the io and logic tasks' timing: Waveshare frames at 25 Hz, a 2 Hz tick.
+struct House {
+  FakeNvs                    nvs;
+  config::Config             cfg;
+  alerts::AlertRegistry      reg;
+  controller::Controller     c{cfg, nvs, reg};
+  debounce::Debouncer        di;
+  sim::Plant                 plant;
+  std::vector<analog::Frame> queue;
+  uint32_t                   t = 0, last_state = 0;
+  double                     p1 = 50, dp = 2, gpm = 0;
+  bool                       droplet = true;
+
+  House() {
+    cfg.setFeature(config::Feature::Pressure, config::FeatureMode::On);
+    cfg.setFeature(config::Feature::Droplet, config::FeatureMode::On);
+    c.begin(controller::BootReason::PowerOn, storage::LoadReport{}, now());
+    c.dropletLink(1);
+  }
+  clock::Now now() const { return clock::Now{t / 1000, 1800000000 + t / 1000}; }
+  void       send(const char* topic, const std::string& p) {
+    Message m;
+    TEST_ASSERT_TRUE(read(topic, p.c_str(), &m));
+    m.link = 1;
+    m.t_ms = t;
+    c.dropletMessage(m, now());
+  }
+  void run_s(uint32_t s) {
+    for (uint32_t i = 0; i < s * 25; ++i) {
+      t += 40;
+      p1 -= gpm * 3.8 / 60 / 25;  // the tank
+      di.sample(plant.inputs(c.outputs(), now().mono_s));
+      analog::Frame f{};
+      f.t_ms  = t;
+      f.fresh = 0xFF;
+      f.mv[0] = static_cast<uint16_t>((0.1 + 0.8 * p1 / 100) * 5000 + i % 3);
+      f.mv[1] = static_cast<uint16_t>((0.1 + 0.8 * (p1 - dp) / 100) * 5000 + i % 2);
+      f.mv[2] = 5000;
+      queue.push_back(f);
+      if (droplet && t % 1000 == 0) send(kHealth, "online");
+      const uint32_t due = gpm > 0 ? 5000 : 30000;
+      if (droplet && t - last_state >= due) {
+        send(kState, payload(gpm * 3785.4118 * (t - last_state) / 60000 + (gpm > 0 ? 0 : 12), 0));
+        last_state = t;
+      }
+      if (t % 500 >= 40) continue;
+      c.tick(controller::DiFrame{di.levels(), di.valid()}, now());
+      for (const analog::Frame& q : queue) c.analogFrame(q);
+      queue.clear();
+      c.featureTick(t, now());
+    }
+  }
+  controller::Snapshot snap() const { return c.snapshot(now()); }
+};
+
+// FR-P7: Droplet at zero allows the 60 s dwell, no Droplet takes 180 s, and a draw stops it.
+void test_auto_zero_follows_droplet() {
+  House h;
+  h.run_s(110);  // the first flow comes at 60 s, with the second message
+  TEST_ASSERT_TRUE(h.snap().droplet.flow_gpm == 0);
+  TEST_ASSERT_EQUAL(0, h.snap().pressure.zero_events);
+  h.run_s(20);
+  TEST_ASSERT_EQUAL(1, h.snap().pressure.zero_events);
+  House none;
+  none.droplet = false;
+  none.run_s(170);
+  TEST_ASSERT_EQUAL(0, none.snap().pressure.zero_events);
+  none.run_s(20);
+  TEST_ASSERT_EQUAL(1, none.snap().pressure.zero_events);
+  House draw;  // so small that the pressures look stable
+  draw.gpm = 0.1;
+  draw.run_s(400);
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 0.1f, draw.snap().droplet.flow_gpm);
+  TEST_ASSERT_EQUAL(0, draw.snap().pressure.zero_events);
+}
+
+// FR-FC2 on real slopes: a steady draw qualifies where FR-P7's `stable` is false, and a second tap doesn't
+// until it has left the slope's window.
+void test_draw_qualifies() {
+  House h;
+  h.gpm = 1.5;
+  h.run_s(60);
+  auto s = h.snap();
+  TEST_ASSERT_FALSE(s.pressure.stable);
+  TEST_ASSERT_TRUE(s.droplet.interval.qualifying);
+  TEST_ASSERT_FLOAT_WITHIN(0.1f, 2, s.droplet.interval.dp_mean_psi);
+  h.run_s(2);
+  h.gpm = 3;
+  h.dp  = 4;
+  h.run_s(5);
+  TEST_ASSERT_FALSE(h.snap().droplet.interval.qualifying);
+  h.run_s(20);
+  s = h.snap();
+  TEST_ASSERT_TRUE(s.droplet.interval.qualifying);
+  TEST_ASSERT_FLOAT_WITHIN(0.1f, 4, s.droplet.interval.dp_mean_psi);
+}
+
 // The largest `interval` and `droplet` objects keep to contract §1.2, and unknown is null.
 void test_wire() {
   controller::Snapshot s{};
@@ -621,6 +721,8 @@ int main(int, char**) {
   RUN_TEST(test_dp_mean_covers_its_interval);
   RUN_TEST(test_qualifying);
   RUN_TEST(test_controller_feature_setting);
+  RUN_TEST(test_auto_zero_follows_droplet);
+  RUN_TEST(test_draw_qualifies);
   RUN_TEST(test_wire);
   RUN_TEST(test_show);
   return UNITY_END();
