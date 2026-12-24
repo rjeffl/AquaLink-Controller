@@ -64,10 +64,14 @@ size_t build_pump(const controller::Snapshot& s, char* out, size_t cap, bool com
 size_t build_system(const controller::Snapshot& s, char* out, size_t cap, bool compare);
 // §3.12 `state/spare` (FW-26).
 size_t build_spare(const controller::Snapshot& s, char* out, size_t cap, bool compare);
-// §3.5 `state/pressure` and §3.7 `state/anomaly` (FW-12), published only while `pressure`
-// measures. pressure::PublishGate decides when the first goes out, so it has no compare body.
+// §3.5 `state/pressure`, published only while `pressure` measures, and §3.7 `state/anomaly`, while
+// `pressure` or `droplet` does. pressure::PublishGate decides when the first goes out, so it has no compare body.
 size_t build_pressure(const controller::Snapshot& s, char* out, size_t cap);
 size_t build_anomaly(const controller::Snapshot& s, char* out, size_t cap, bool compare);
+// §3.6 `state/power` and §3.6a `state/temperature`, published only while their features measure. A
+// compare body rounds each reading to about its deadband.
+size_t build_power(const controller::Snapshot& s, char* out, size_t cap, bool compare);
+size_t build_temperature(const controller::Snapshot& s, char* out, size_t cap, bool compare);
 size_t build_health(const controller::Snapshot& s, const HealthAlerts& a, const AwayView& away,
                     const DeviceInfo& dev, char* out, size_t cap, bool compare);
 

@@ -6,7 +6,7 @@
 // ARDUINO-FREE: builds under env:native (FR-DX4).
 //
 // Kept apart from sensors/pressure because those two alerts belong to several features
-// (`pressure`, `pump`, `temperature`). Run this while any of them measures.
+// (`pressure`, `pump`, `temperature`). logic/controller runs this while any of them measures.
 //
 // - **Feed.** next_frame() turns each good poll into one Frame. Every frame has to reach
 //   sample() in order: at 25 Hz, a mailbox read by the 2 Hz logic task would lose most of them.
@@ -72,6 +72,9 @@ class FrontEnd {
   // change itself. A feature switched off and on between ticks would otherwise lose an alert
   // that's still true, because the registry drops it and only a change raises it again.
   void stop(clock::Now now);
+  // A feature that wants the rail alert has started while others kept this running. The registry
+  // dropped the alert while none did, so the next tick() raises it again if it's still true.
+  void rewatchRail() { rail_alert_ = false; }
 
   Status   status() const;
   uint64_t timeMs() const { return ticks_.now(); }

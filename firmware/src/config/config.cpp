@@ -65,6 +65,7 @@ const KeyInfo kKeys[kKeyCount] = {
     {"lp_hold_s", 44, T::Int, true, 1, 1, 30, true, 1},
     {"ai_frozen_s", 45, T::Int, true, 10, 5, 300, true, 1},
     {"interlock_test_s", 46, T::Int, true, 10, 2, 10, true, 1},  // D38: 10 is the approved maximum
+    {"uv_chamber_high_f", 47, T::Int, false, kUnset, 70, 160, true, 2},  // FR-T4: unset, no alert
 };
 
 constexpr char kDefaultDeviceId[] = "aqualink";

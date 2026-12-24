@@ -30,15 +30,17 @@ enum class AlertId : uint8_t {
   // 1B
   PressureSensorP1, PressureSensorP2, TransducerRail, ModbusComm,
   LowPressure, PressureSwitchTripped,
-  // 2
+  // 2. FreezeRisk has the number of `enclosure_freeze`, which nothing ever raised
   CtFault, PumpStartDegraded, PumpShortCycle, PumpDryRun, PumpOverload,
-  GeneratorFail, MainsLossShutdown, EnclosureFreeze, UnmeteredDraw, PressureDecay, AwayDecay,
+  GeneratorFail, MainsLossShutdown, FreezeRisk, UnmeteredDraw, PressureDecay, AwayDecay,
   // Added by contract revision 10 (1A)
   ValveCloseUnconfirmed,
   // Added by contract revision 14 (1A)
   InterlockFault,
   // Added by contract revision 15 (1A)
   SaveFailed,
+  // Added by contract revision 10, in firmware since FW-33 (2)
+  UvChamberHot, TempProbe,
   Count
 };
 

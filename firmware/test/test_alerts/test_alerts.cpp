@@ -47,12 +47,16 @@ void tearDown() {}
 void test_catalog_matches_contract() {
   TEST_ASSERT_EQUAL_STRING("uv_fault", info(AlertId::UvFault).wire_id);
   TEST_ASSERT_EQUAL_STRING("away_decay", info(AlertId::AwayDecay).wire_id);
-  TEST_ASSERT_EQUAL(27, kAlertCount);
+  TEST_ASSERT_EQUAL(29, kAlertCount);
   // Stored in the event ring by number: an ID never moves.
   TEST_ASSERT_EQUAL(23, static_cast<int>(AlertId::AwayDecay));
   TEST_ASSERT_EQUAL(24, static_cast<int>(AlertId::ValveCloseUnconfirmed));
   TEST_ASSERT_EQUAL(25, static_cast<int>(AlertId::InterlockFault));
   TEST_ASSERT_EQUAL(26, static_cast<int>(AlertId::SaveFailed));
+  TEST_ASSERT_EQUAL(20, static_cast<int>(AlertId::FreezeRisk));
+  TEST_ASSERT_EQUAL(27, static_cast<int>(AlertId::UvChamberHot));
+  TEST_ASSERT_EQUAL(28, static_cast<int>(AlertId::TempProbe));
+  TEST_ASSERT_EQUAL_STRING("freeze_risk", info(AlertId::FreezeRisk).wire_id);
   // The five 1A safety alerts, and nothing else, are safety (contract §5.4).
   for (size_t i = 0; i < kAlertCount; ++i) {
     AlertId id     = static_cast<AlertId>(i);

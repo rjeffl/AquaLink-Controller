@@ -233,6 +233,19 @@ Command parse(const char* line) {
     c.kind = Kind::PressureShow;
     return c;
   }
+  if (is(b, "show") && w.n == 2) {
+    static constexpr struct {
+      const char* name;
+      Kind        kind;
+    } kModules[] = {{"droplet", Kind::DropletShow},         {"pump", Kind::PumpShow},
+                    {"mains", Kind::MainsShow},             {"temperature", Kind::TemperatureShow},
+                    {"leaks", Kind::LeaksShow},             {"capture", Kind::CaptureShow}};
+    for (const auto& m : kModules) {
+      if (!is(a, m.name)) continue;
+      c.kind = m.kind;
+      return c;
+    }
+  }
   if (is(a, "data") && is(b, "reset") && w.n == 3 && confirmed) {
     c.kind = Kind::DataReset;
     return c;

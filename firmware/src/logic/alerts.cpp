@@ -43,7 +43,7 @@ constexpr AlertInfo kInfo[kAlertCount] = {
     {"pump_overload", "Pump overload", C::Info, S::Alarm, true},
     {"generator_fail", "Generator fail", C::Info, S::Alarm, false},
     {"mains_loss_shutdown", "Mains-loss shutdown", C::Info, S::Alarm, false},
-    {"enclosure_freeze", "Enclosure freeze", C::Info, S::Alarm, false},
+    {"freeze_risk", "Freeze risk", C::Info, S::Alarm, false},
     {"unmetered_draw", "Unmetered draw", C::Info, S::Warning, true},
     {"pressure_decay", "Pressure decay", C::Info, S::Warning, true},
     {"away_decay", "Away decay", C::Info, S::Warning, true},
@@ -53,6 +53,9 @@ constexpr AlertInfo kInfo[kAlertCount] = {
     {"interlock_fault", "Interlock fault", C::Safety, S::Alarm, false},
     // Contract revision 15, 1A
     {"save_failed", "Save failed", C::Info, S::Warning, false},
+    // Contract revision 10, 2
+    {"uv_chamber_hot", "UV chamber hot", C::Info, S::Warning, false},
+    {"temp_probe", "Temperature probe", C::Info, S::Warning, false},
 };
 
 static_assert(sizeof(kInfo) / sizeof(kInfo[0]) == kAlertCount, "one AlertInfo per AlertId");

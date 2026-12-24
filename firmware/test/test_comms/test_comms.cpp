@@ -15,6 +15,7 @@
 #include "comms/away.h"
 #include "comms/commands.h"
 #include "comms/discovery.h"
+#include "comms/discovery_run.h"
 #include "comms/payloads.h"
 #include "comms/publish_gate.h"
 #include "config/config.h"
@@ -142,8 +143,13 @@ void test_service() {
   TEST_ASSERT_EQUAL(Action::LampReplaced,
                     v("cmd/service", "{\"action\":\"lamp_replaced\"}").action);
   // Phase 2 actions are unknown until then.
+  TEST_ASSERT_TRUE(v("cmd/service", "{\"action\":\"filter_replaced\"}").action == Action::FilterReplaced);
+  const Inbound rb = v("cmd/service", "{\"action\":\"reset_baseline\",\"target\":\"away_decay\"}");
+  TEST_ASSERT_TRUE(rb.action == Action::ResetBaseline);
+  TEST_ASSERT_EQUAL(static_cast<int>(controller::Baseline::AwayDecay), rb.arg);
+  TEST_ASSERT_EQUAL_STRING("malformed", v("cmd/service", "{\"action\":\"reset_baseline\"}").code);
   TEST_ASSERT_EQUAL_STRING("unknown_value",
-                           v("cmd/service", "{\"action\":\"filter_replaced\"}").code);
+                           v("cmd/service", "{\"action\":\"reset_baseline\",\"target\":\"uv_fault\"}").code);
   // A safety ack parses; the registry refuses it with requires_panel.
   TEST_ASSERT_EQUAL(Action::Ack, v("cmd/service", "{\"action\":\"ack\",\"id\":\"uv_fault\"}").action);
 }
@@ -166,7 +172,11 @@ void test_no_command_can_clear_a_latch() {
 }
 
 void test_later_phase_topics_are_unknown() {
-  TEST_ASSERT_EQUAL_STRING("unknown_value", v("cmd/hydrant", "on").code);
+  // These parse since FW-33, and Controller refuses them until their tasks ship (test_controller).
+  TEST_ASSERT_TRUE(v("cmd/hydrant", "on").action == Action::Hydrant);
+  TEST_ASSERT_EQUAL(1, v("cmd/hydrant", "on").arg);
+  TEST_ASSERT_EQUAL(0, v("cmd/hydrant", "off").arg);
+  TEST_ASSERT_EQUAL_STRING("malformed", v("cmd/hydrant", "ON").code);
   // The relays that never get a topic.
   for (const char* t : {"cmd/relay1", "cmd/relay5", "cmd/valve_relay", "cmd/ac"}) {
     TEST_ASSERT_EQUAL_STRING("unknown_value", v(t, "on").code);
@@ -422,21 +432,43 @@ void test_event_payload() {
 
 // --- discovery ----------------------------------------------------------------------------
 
+// Every group's components in one object. Fails if a key is in two groups, or a message is over size.
+JsonDocument all_groups(const char* id, const char* fw, const Modes& modes, const Spares& spares,
+                        size_t* largest = nullptr) {
+  static char  buf[kDiscoveryMaxBytes];
+  JsonDocument all;
+  JsonObject   cmps = all["cmps"].to<JsonObject>();
+  for (size_t g = 0; g < kGroupCount; ++g) {
+    const char*  name = comms::wire(static_cast<Group>(g));
+    const size_t n    = build_discovery(static_cast<Group>(g), id, fw, modes, spares, buf, sizeof buf);
+    TEST_ASSERT_TRUE_MESSAGE(n > 0, name);
+    if (largest != nullptr) {
+      char msg[64];
+      std::snprintf(msg, sizeof msg, "%s %u bytes", name, static_cast<unsigned>(n));
+      TEST_MESSAGE(msg);
+      if (n > *largest) *largest = n;
+    }
+    JsonDocument doc;
+    TEST_ASSERT_EQUAL_MESSAGE(DeserializationError::Ok, deserializeJson(doc, buf, n).code(), name);
+    TEST_ASSERT_EQUAL_STRING((std::string("aqualink_") + id).c_str(), doc["dev"]["ids"][0]);
+    TEST_ASSERT_EQUAL_STRING((std::string("aqualink/") + id + "/status").c_str(), doc["avty_t"]);
+    TEST_ASSERT_EQUAL_STRING("aqualink-fw", doc["o"]["name"]);
+    TEST_ASSERT_EQUAL(1, doc["qos"].as<int>());
+    TEST_ASSERT_TRUE_MESSAGE(doc["cmps"].size() > 0, name);
+    for (JsonPairConst kv : doc["cmps"].as<JsonObjectConst>()) {
+      TEST_ASSERT_TRUE_MESSAGE(cmps[kv.key()].isNull(), kv.key().c_str());
+      cmps[kv.key()] = kv.value();
+    }
+  }
+  return all;
+}
+
 void test_discovery() {
-  static char buf[kDiscoveryMaxBytes];
-  Modes       modes;
+  Modes modes;
   fill(modes, config::FeatureMode::Observe);
-  size_t      n = build_discovery("aqualink", "0.1.0+gabc1234", modes, kAllSpares, buf, sizeof buf);
-  char        msg[48];
-  std::snprintf(msg, sizeof msg, "default ID %u bytes", static_cast<unsigned>(n));
-  TEST_MESSAGE(msg);
-  TEST_ASSERT_TRUE(n > 0);
-  JsonDocument doc;
-  TEST_ASSERT_EQUAL(DeserializationError::Ok, deserializeJson(doc, buf, n).code());
-  TEST_ASSERT_EQUAL_STRING("aqualink_aqualink", doc["dev"]["ids"][0]);
-  TEST_ASSERT_EQUAL_STRING("aqualink/aqualink/status", doc["avty_t"]);
-  JsonObjectConst cmps = doc["cmps"];
-  TEST_ASSERT_EQUAL(71 + 44, cmps.size());  // contract §6.2: fixed rows, config numbers
+  const JsonDocument doc  = all_groups("aqualink", "0.1.0+gabc1234", modes, kAllSpares);
+  JsonObjectConst    cmps = doc["cmps"];
+  TEST_ASSERT_EQUAL(71 + 31 + 45, cmps.size());  // contract §6.2: fixed, FW-33's, config numbers
 
   const char* keys[] = {"health", "health_reason", "alert_count", "control_mode", "uv_enable",
                         "system", "system_phase", "interlock_test", "interlock_fault",
@@ -512,7 +544,6 @@ void test_discovery() {
 // FR-C8: a feature's entities are offered only while it isn't off; otherwise each is reduced
 // to its platform, which removes it from HA (§6.1).
 void test_discovery_follows_the_features() {
-  static char buf[kDiscoveryMaxBytes];
   struct {
     config::Feature f;
     const char*     key;
@@ -520,14 +551,14 @@ void test_discovery_follows_the_features() {
                     {config::Feature::Pump, "cfg_pump_on_a"},
                     {config::Feature::Mains, "cfg_mains_loss_delay_s"},
                     {config::Feature::Droplet, "cfg_flow_deadband_gpm"},
-                    {config::Feature::Temperature, "cfg_freeze_f"}};
+                    {config::Feature::Temperature, "cfg_freeze_f"},
+                    {config::Feature::Temperature, "cfg_uv_chamber_high_f"}};
   for (const auto& on : rows) {
     for (config::FeatureMode m : {config::FeatureMode::Observe, config::FeatureMode::On}) {
       Modes modes;
       fill(modes, config::FeatureMode::Off);
       modes[static_cast<size_t>(on.f)] = m;
-      const size_t n                   = build_discovery("aqualink", "v", modes, kNoSpares, buf, sizeof buf);
-      auto         doc                 = parse(buf, n);
+      const JsonDocument doc           = all_groups("aqualink", "v", modes, kNoSpares);
       for (const auto& r : rows) {
         JsonObjectConst c = doc["cmps"][r.key];
         TEST_ASSERT_EQUAL_STRING("number", c["p"]);
@@ -547,14 +578,12 @@ void test_discovery_follows_the_features() {
 
 // FR-A9, FR-DI4: each spare's entity is offered only while it's enabled.
 void test_discovery_follows_the_spares() {
-  static char buf[kDiscoveryMaxBytes];
-  Modes       modes;
+  Modes modes;
   fill(modes, config::FeatureMode::Off);
   for (int mask = 0; mask < 64; ++mask) {
     Spares en;
     for (size_t i = 0; i < config::kSpareCount; ++i) en[i] = mask >> i & 1;
-    const size_t n   = build_discovery("aqualink", "v", modes, en, buf, sizeof buf);
-    auto         doc = parse(buf, n);
+    const JsonDocument doc = all_groups("aqualink", "v", modes, en);
     for (size_t i = 0; i < config::kSpareCount; ++i) {
       const char*     key = config::wire(static_cast<config::Spare>(i));
       JsonObjectConst c   = doc["cmps"][key];
@@ -648,7 +677,9 @@ void test_anomaly_payload() {
   auto s = base_snapshot();
   char b[kStateMaxBytes];
   build_anomaly(s, b, sizeof b, true);
-  TEST_ASSERT_EQUAL_STRING("{\"low_pressure\":null}", b);
+  TEST_ASSERT_EQUAL_STRING("{\"low_pressure\":null,\"unmetered_draw\":null,\"hydrant\":null,"
+                           "\"decay_psi_min\":null,\"away_decay\":null,"
+                           "\"droplet\":{\"fresh\":null,\"flow_gpm\":null}}", b);
   s.pressure.low = pressure::Low::Tripped;
   const size_t n = build_anomaly(s, b, sizeof b, false);
   TEST_ASSERT_EQUAL_STRING("tripped", parse(b, n)["low_pressure"]);
@@ -777,18 +808,242 @@ void test_system_payload() {
   TEST_ASSERT_NOT_NULL(std::strstr(b, "{\"result\":\"failed\",\"ts\":null,\"drop_s\":null}"));
 }
 
+// No message may pass 16 KB with the longest device ID and everything on.
 void test_discovery_worst_case_fits() {
-  static char buf[kDiscoveryMaxBytes];
-  Modes       modes;
+  Modes modes;
   fill(modes, config::FeatureMode::On);
   const std::string id(config::kDeviceIdMax, 'x');
-  const size_t      n = build_discovery(id.c_str(), "10.10.10+g0123456789-dirty", modes,
-                                        kAllSpares, buf, sizeof buf);
-  char msg[48];
-  std::snprintf(msg, sizeof msg, "worst case %u bytes", static_cast<unsigned>(n));
-  TEST_MESSAGE(msg);
-  TEST_ASSERT_GREATER_THAN(0, n);
-  TEST_ASSERT_EQUAL(0, build_discovery(id.c_str(), "v", modes, kAllSpares, buf, 4096));  // too small: nothing
+  size_t            largest = 0;
+  all_groups(id.c_str(), "10.10.10+g0123456789-dirty", modes, kAllSpares, &largest);
+  TEST_ASSERT_LESS_THAN(16384, largest);
+  TEST_ASSERT_EQUAL(16384, kDiscoveryMaxBytes);
+  static char buf[kDiscoveryMaxBytes];
+  TEST_ASSERT_EQUAL(0, build_discovery(Group::System, id.c_str(), "v", modes, kAllSpares, buf, 4096));  // too small: nothing
+  char t[96];
+  TEST_ASSERT_TRUE(discovery_topic(Group::Temperature, id.c_str(), t, sizeof t));
+  TEST_ASSERT_TRUE(marker_topic(id.c_str(), t, sizeof t));
+  TEST_ASSERT_FALSE(discovery_topic(Group::Temperature, id.c_str(), t, 20));
+}
+
+// The topics are the ACL's and the move's (contract §1.5, §6.1a), and HA takes only these characters.
+void test_discovery_topics() {
+  char t[96];
+  const char* names[] = {"system", "water", "settings", "pressure", "pump", "mains", "droplet",
+                         "temperature"};
+  TEST_ASSERT_EQUAL(sizeof names / sizeof names[0], kGroupCount);
+  for (size_t g = 0; g < kGroupCount; ++g) {
+    TEST_ASSERT_TRUE(discovery_topic(static_cast<Group>(g), "aqualink", t, sizeof t));
+    TEST_ASSERT_EQUAL_STRING(
+        (std::string("homeassistant/device/aqualink/") + names[g] + "/config").c_str(), t);
+  }
+  TEST_ASSERT_TRUE(marker_topic("aqualink", t, sizeof t));
+  TEST_ASSERT_EQUAL_STRING("homeassistant/device/aqualink/config", t);
+  TEST_ASSERT_EQUAL_STRING("{\"migrate_discovery\": true}", kMigrateMarker);
+}
+
+// Every entity that 70ac761 published in its one message, as platform and key. HA knows an entity by
+// platform and `uniq_id`: a row lost or renamed here loses its history. Add rows; never edit one.
+void test_no_entity_is_lost_or_renamed() {
+  static constexpr const char* kBefore[] = {
+    "sensor health", "sensor health_reason", "sensor alert_count", "sensor control_mode",
+    "switch system", "sensor system_phase", "sensor interlock_test",
+    "binary_sensor interlock_fault", "sensor uv_off_reason", "switch uv_enable",
+    "binary_sensor uv_power", "sensor uv_state", "binary_sensor uv_ready",
+    "binary_sensor uv_fault", "binary_sensor uv_sense_fault", "sensor lamp_hours",
+    "sensor lamp_days", "sensor lamp_replaced_at", "sensor lamp_starts", "button lamp_replaced",
+    "switch valve_enable", "select valve_mode", "binary_sensor valve_open", "sensor valve_state",
+    "sensor valve_closed_reason", "binary_sensor valve_circuit_fault",
+    "binary_sensor valve_branch_fault", "binary_sensor valve_12v", "binary_sensor valve_branch",
+    "binary_sensor pump_running", "button ack_info_alerts", "sensor away_effective",
+    "sensor wifi_rssi", "sensor heap_free", "sensor heap_min", "sensor heap_largest",
+    "sensor feature_pressure", "sensor feature_pump", "sensor feature_mains",
+    "sensor feature_droplet", "sensor feature_temperature", "switch relay2", "switch relay3",
+    "switch relay4", "binary_sensor input6", "binary_sensor input7", "binary_sensor input8",
+    "sensor last_command", "sensor last_outage", "sensor p1", "sensor p2", "sensor dp",
+    "sensor dp_offset", "binary_sensor p1_valid", "binary_sensor p2_valid", "sensor rail",
+    "sensor low_pressure", "select set_control_mode", "select set_uv_reset",
+    "select set_valve_reset", "select set_feature_pressure", "select set_feature_pump",
+    "select set_feature_mains", "select set_feature_droplet", "select set_feature_temperature",
+    "switch set_spare_relay2", "switch set_spare_relay3", "switch set_spare_relay4",
+    "switch set_spare_input6", "switch set_spare_input7", "switch set_spare_input8",
+    "number cfg_uv_warmup_timeout_s", "number cfg_uv_min_on_s", "number cfg_uv_min_off_s",
+    "number cfg_uv_sense_settle_s", "number cfg_lamp_warn_d", "number cfg_lamp_alarm_d",
+    "number cfg_valve_dwell_s", "number cfg_valve_fault_debounce_s", "number cfg_away_stale_s",
+    "number cfg_p_window_s", "number cfg_p_deadband_psi", "number cfg_p_autozero_dwell_s",
+    "number cfg_p_autozero_stale_dwell_s", "number cfg_p_autozero_n", "number cfg_lp_warn_psi",
+    "number cfg_lp_alarm_psi", "number cfg_lp_trip_debounce_s", "number cfg_flow_deadband_gpm",
+    "number cfg_qualify_min_gpm", "number cfg_pump_on_a", "number cfg_pump_off_a",
+    "number cfg_pump_start_window_s", "number cfg_surge_end_ratio", "number cfg_pump_start_margin",
+    "number cfg_short_cycle_per_h", "number cfg_short_cycle_min_s", "number cfg_dry_run_pct",
+    "number cfg_max_run_s", "number cfg_overload_ratio", "number cfg_ct_plaus_rise_psi",
+    "number cfg_ct_plaus_window_s", "number cfg_mains_alert_s", "number cfg_mains_loss_delay_s",
+    "number cfg_freeze_f", "number cfg_unmetered_debounce_s", "number cfg_unmetered_alert_s",
+    "number cfg_hydrant_expire_s", "number cfg_decay_rate_psi_min", "number cfg_valve_min_open_s",
+    "number cfg_p_stable_band_psi", "number cfg_p_autozero_max_psi", "number cfg_lp_hold_s",
+    "number cfg_ai_frozen_s", "number cfg_interlock_test_s",
+  };
+  TEST_ASSERT_EQUAL(115, sizeof kBefore / sizeof kBefore[0]);
+  Modes modes;
+  fill(modes, config::FeatureMode::On);
+  const JsonDocument doc = all_groups("aqualink", "v", modes, kAllSpares);
+  for (const char* row : kBefore) {
+    const std::string r(row);
+    const size_t      sp = r.find(' ');
+    JsonObjectConst   c  = doc["cmps"][r.substr(sp + 1)];
+    TEST_ASSERT_FALSE_MESSAGE(c.isNull(), row);
+    TEST_ASSERT_EQUAL_STRING_MESSAGE(r.substr(0, sp).c_str(), c["p"].as<const char*>(), row);
+    TEST_ASSERT_EQUAL_STRING_MESSAGE(("aqualink_" + r.substr(sp + 1)).c_str(),
+                                     c["uniq_id"].as<const char*>(), row);
+  }
+}
+
+// §6.1a: the marker, a gap, then each group once the last is acknowledged.
+void test_discovery_run() {
+  using Step = DiscoveryRun::Step;
+  DiscoveryRun d;
+  TEST_ASSERT_TRUE(d.next(0) == Step::None);
+  d.connected();
+  d.request();  // link_on_connected() forces everything
+  TEST_ASSERT_TRUE(d.next(0) == Step::Marker);
+  d.sent(7, 0);
+  TEST_ASSERT_TRUE(d.next(60000) == Step::None);  // no group before the broker has the marker
+  d.acked(6, 60000);
+  d.acked(0, 60000);
+  TEST_ASSERT_TRUE(d.next(60000) == Step::None);
+  d.acked(7, 60000);
+  d.request();  // a birth or a setting during the gap doesn't cut it short
+  TEST_ASSERT_TRUE(d.next(60000 + kMarkerGapMs - 1) == Step::None);
+  uint32_t t = 60000 + kMarkerGapMs;
+  for (size_t g = 0; g < kGroupCount; ++g) {
+    TEST_ASSERT_TRUE(d.next(t) == Step::Group);
+    TEST_ASSERT_EQUAL(g, static_cast<size_t>(d.group()));
+    d.sent(static_cast<uint16_t>(10 + g), t);
+    TEST_ASSERT_TRUE(d.next(t) == Step::None);
+    TEST_ASSERT_FALSE(d.finished());
+    d.acked(static_cast<uint16_t>(10 + g), ++t);
+  }
+  TEST_ASSERT_TRUE(d.finished());
+  TEST_ASSERT_FALSE(d.finished());
+  TEST_ASSERT_TRUE(d.next(t) == Step::None);
+
+  // Asked again on the same connection: the groups only.
+  d.request();
+  TEST_ASSERT_TRUE(d.next(t) == Step::Group);
+  TEST_ASSERT_EQUAL(0, static_cast<int>(d.group()));
+  d.sent(20, t);
+  d.acked(20, t);
+  d.sent(21, t);
+  d.request();  // a setting changed with group 1 under way: start over after it
+  d.acked(21, t);
+  TEST_ASSERT_EQUAL(0, static_cast<int>(d.group()));
+  // The client refused it: the same group, 10 s later.
+  d.sent(0, t);
+  TEST_ASSERT_TRUE(d.next(t + kDiscoveryRetryMs - 1) == Step::None);
+  TEST_ASSERT_TRUE(d.next(t + kDiscoveryRetryMs) == Step::Group);
+  TEST_ASSERT_EQUAL(0, static_cast<int>(d.group()));
+  d.sent(22, t);
+  // The link drops partway: the next connection starts at the marker, and an old packet's
+  // acknowledgment means nothing.
+  d.connected();
+  d.acked(22, t);
+  TEST_ASSERT_TRUE(d.next(t) == Step::Marker);
+  // The same with the marker refused, and with the clock wrapping in the gap.
+  d.sent(0, t);
+  TEST_ASSERT_TRUE(d.next(t + 1) == Step::None);
+  TEST_ASSERT_TRUE(d.next(t + kDiscoveryRetryMs) == Step::Marker);
+  d.sent(30, 0xFFFFFF00u);
+  d.acked(30, 0xFFFFFF00u);
+  TEST_ASSERT_TRUE(d.next(0xFFFFFFFFu) == Step::None);
+  TEST_ASSERT_TRUE(d.next(0xFFFFFF00u + kMarkerGapMs) == Step::Group);
+}
+
+// FW-33: a feature that's on and measures nothing yet reads null everywhere, so HA shows unknown.
+void test_unbuilt_features_read_null() {
+  auto s = base_snapshot();
+  for (auto& m : s.features) m = config::FeatureMode::On;
+  char b[kStateMaxBytes];
+  auto pump = parse(b, build_pump(s, b, sizeof b, false));
+  for (const char* k : {"current_a", "ct_valid", "cycles_today", "cycles_per_h", "run_h_total",
+                        "starts_total", "mean_cycle_s", "duty_pct", "last_start", "last_cycle",
+                        "baseline"}) {
+    TEST_ASSERT_TRUE_MESSAGE(pump[k].isNull(), k);
+    TEST_ASSERT_NOT_NULL_MESSAGE(std::strstr(b, (std::string("\"") + k + "\":null").c_str()), k);
+  }
+  TEST_ASSERT_EQUAL_STRING("di4", pump["source"]);
+  build_power(s, b, sizeof b, true);
+  TEST_ASSERT_EQUAL_STRING("{\"mains\":null,\"mains_loss_shutdown\":null,\"last_ride_through_s\":null,"
+                           "\"last_ride_through_end\":null,\"ride_throughs\":null,"
+                           "\"enclosure_f\":null,\"vin_v\":null}", b);
+  build_temperature(s, b, sizeof b, true);
+  TEST_ASSERT_EQUAL_STRING("{\"tank_f\":null,\"uv_chamber_f\":null,\"pipe_air_f\":null,\"faults\":"
+                           "{\"tank\":null,\"uv_chamber\":null,\"pipe_air\":null}}", b);
+  build_anomaly(s, b, sizeof b, true);
+  TEST_ASSERT_EQUAL_STRING("{\"low_pressure\":null,\"unmetered_draw\":null,\"hydrant\":null,"
+                           "\"decay_psi_min\":null,\"away_decay\":null,"
+                           "\"droplet\":{\"fresh\":null,\"flow_gpm\":null}}", b);
+  // With `pump` off, state/pump is what it was before FW-33.
+  s.features[static_cast<size_t>(config::Feature::Pump)] = config::FeatureMode::Off;
+  build_pump(s, b, sizeof b, true);
+  TEST_ASSERT_NULL(std::strstr(b, "ct_valid"));
+  TEST_ASSERT_EQUAL(3, parse(b, std::strlen(b)).size());
+}
+
+// The views' numbers reach the wire, and the largest payloads keep to §1.2.
+void test_feature_payloads_carry_values() {
+  auto s = base_snapshot();
+  for (auto& m : s.features) m = config::FeatureMode::On;
+  s.pump.source      = pump::Source::Ct;
+  s.pump.ct_valid    = 1;
+  s.pump.current_a   = 8.126f;
+  s.pump.run_h_total = 12345.678;
+  s.pump.starts_total = 99999;
+  s.pump.last_start  = {true, 19.99f, true, 480, 2};
+  s.pump.last_cycle  = {true, 1800000000, 185, 8.12f, 0.123f, 9.87f, 38.25f, 58.75f, 0.111f};
+  s.pump.baseline    = {19.99f, 480, 8.12f, 0.123f, 20};
+  char b[kStateMaxBytes];
+  auto p = parse(b, build_pump(s, b, sizeof b, false));
+  TEST_ASSERT_EQUAL_STRING("ct", p["source"]);
+  TEST_ASSERT_TRUE(p["ct_valid"].as<bool>());
+  TEST_ASSERT_EQUAL_FLOAT(8.13f, p["current_a"].as<float>());
+  TEST_ASSERT_EQUAL_FLOAT(12345.68f, p["run_h_total"].as<float>());
+  TEST_ASSERT_EQUAL(480, p["last_start"]["surge_ms"].as<int>());
+  TEST_ASSERT_EQUAL_STRING("2027-01-15T08:00:00Z", p["last_cycle"]["start_ts"]);
+  TEST_ASSERT_EQUAL(20, p["baseline"]["cycles_learned"].as<int>());
+  // At `observe` the CT is measured, but `running` still comes from DI 4.
+  s.features[static_cast<size_t>(config::Feature::Pump)] = config::FeatureMode::Observe;
+  p = parse(b, build_pump(s, b, sizeof b, false));
+  TEST_ASSERT_EQUAL_STRING("di4", p["source"]);
+  TEST_ASSERT_EQUAL_FLOAT(8.13f, p["current_a"].as<float>());
+  s.power.mains = 0;
+  s.power.mains_absent_s = 12;
+  s.power.last_ride_through_end = power::RideEnd::Restored;
+  s.power.vin_v = 12.084f;
+  auto w = parse(b, build_power(s, b, sizeof b, false));
+  TEST_ASSERT_TRUE(w["mains"].is<bool>());
+  TEST_ASSERT_FALSE(w["mains"].as<bool>());
+  TEST_ASSERT_EQUAL(12, w["mains_absent_s"].as<int>());
+  TEST_ASSERT_EQUAL_STRING("restored", w["last_ride_through_end"]);
+  TEST_ASSERT_EQUAL_FLOAT(12.08f, w["vin_v"].as<float>());
+  s.temperature.p[0].f     = 51.26f;
+  s.temperature.p[1]       = {70.0f, temperature::Fault::Short};  // a fault hides the number
+  auto t = parse(b, build_temperature(s, b, sizeof b, false));
+  TEST_ASSERT_EQUAL_FLOAT(51.3f, t["tank_f"].as<float>());
+  TEST_ASSERT_TRUE(t["uv_chamber_f"].isNull());
+  TEST_ASSERT_EQUAL_STRING("short", t["faults"]["uv_chamber"]);
+  s.droplet.fresh = 0;
+  s.droplet.state_age_s = 61;
+  s.droplet.interval = {3, 1800000000, 5.0f, 2.5f, 1.25f, true};
+  s.leaks.unmetered_draw = 1;
+  s.leaks.away = {true, 1800000000, 3600, 1.5f, 0.025f, 0.02f, 1};
+  auto a = parse(b, build_anomaly(s, b, sizeof b, false));
+  TEST_ASSERT_TRUE(a["droplet"]["fresh"].is<bool>());
+  TEST_ASSERT_FALSE(a["droplet"]["fresh"].as<bool>());
+  TEST_ASSERT_TRUE(a["droplet"]["flow_gpm"].isNull());
+  TEST_ASSERT_TRUE(a["unmetered_draw"].as<bool>());
+  TEST_ASSERT_TRUE(a["away_decay"]["exceeded"].as<bool>());
+  auto pr = parse(b, build_pressure(s, b, sizeof b));
+  TEST_ASSERT_EQUAL(3, pr["interval"]["seq"].as<int>());
+  TEST_ASSERT_TRUE(pr["interval"]["qualifying"].as<bool>());
 }
 
 // --- away ---------------------------------------------------------------------------------
@@ -884,6 +1139,11 @@ int main(int, char**) {
   RUN_TEST(test_retained_system_and_setting_are_refused);
   RUN_TEST(test_system_payload);
   RUN_TEST(test_discovery_worst_case_fits);
+  RUN_TEST(test_discovery_topics);
+  RUN_TEST(test_no_entity_is_lost_or_renamed);
+  RUN_TEST(test_discovery_run);
+  RUN_TEST(test_unbuilt_features_read_null);
+  RUN_TEST(test_feature_payloads_carry_values);
   RUN_TEST(test_discovery_follows_the_spares);
   RUN_TEST(test_spare_payload);
   RUN_TEST(test_pressure_payload);

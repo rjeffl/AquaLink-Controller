@@ -43,7 +43,9 @@ Needs needs(AlertId id) {
     case AlertId::PressureDecay:      return {kPressure | kDroplet, false};
     case AlertId::GeneratorFail:
     case AlertId::MainsLossShutdown:  return {kMains, false};
-    case AlertId::EnclosureFreeze:    return {kTemperature, false};
+    case AlertId::FreezeRisk:
+    case AlertId::UvChamberHot:
+    case AlertId::TempProbe:          return {kTemperature, false};
     case AlertId::TransducerRail:     return {kPressure | kTemperature, true};
     case AlertId::ModbusComm:         return {kPressure | kPump | kTemperature, true};
     // Always active. Listed so that a new alert has to be placed here (-Wswitch).
@@ -127,7 +129,8 @@ bool key_feature(Key key, Feature* out) {
     case Key::UnmeteredDebounceS:
     case Key::UnmeteredAlertS:
     case Key::HydrantExpireS:      *out = Feature::Droplet;     return true;
-    case Key::FreezeF:             *out = Feature::Temperature; return true;
+    case Key::FreezeF:
+    case Key::UvChamberHighF:      *out = Feature::Temperature; return true;
     case Key::UvWarmupTimeoutS:
     case Key::UvMinOnS:
     case Key::UvMinOffS:

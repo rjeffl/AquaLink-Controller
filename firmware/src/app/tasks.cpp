@@ -28,6 +28,7 @@
 #include "comms/away.h"
 #include "comms/commands.h"
 #include "comms/discovery.h"
+#include "comms/discovery_run.h"
 #include "comms/modbus.h"
 #include "comms/payloads.h"
 #include "comms/publish_gate.h"
@@ -657,6 +658,24 @@ void run_mqtt(const MqttRequest& rq, const comms::ConfigSet* set, clock::Now now
     case comms::Action::LampReplaced:
       g_ctl.lampReplaced(now);
       break;
+    case comms::Action::Hydrant: {
+      const auto cr = g_ctl.hydrantCommand(rq.in.arg != 0, now);
+      result        = interlock::wire(cr.result);
+      reason        = cr.reason;
+      break;
+    }
+    case comms::Action::FilterReplaced: {
+      const auto cr = g_ctl.filterReplaced(now);
+      result        = interlock::wire(cr.result);
+      reason        = cr.reason;
+      break;
+    }
+    case comms::Action::ResetBaseline: {
+      const auto cr = g_ctl.resetBaseline(static_cast<controller::Baseline>(rq.in.arg), now);
+      result        = interlock::wire(cr.result);
+      reason        = cr.reason;
+      break;
+    }
     case comms::Action::Config: {
       if (set == nullptr) break;
       const auto cr = g_ctl.configCommand(set->changes, set->n);
@@ -725,13 +744,13 @@ void logic_task(void*) {
     // FR-A8: until then the record that start-up saved stands, unless a command has changed a mode.
     if (g_ctl.warmRecordDue()) warm_boot::save(g_ctl.warmRecord(now));
     if (g_ctl.validated()) warm_boot::stop_backstop();
-    // The relays go out before any pressure work, so its flash writes can't hold up a close.
+    // The relays go out before any feature's work, so its flash writes can't hold up a close.
     const controller::Drive out = g_ctl.drive();
     xQueueOverwrite(q_out, &out);
     // Emptied whatever the feature setting, so a feature switched on starts with current frames.
     analog::Frame af;
-    while (xQueueReceive(q_frame, &af, 0) == pdTRUE) g_ctl.pressureFrame(af);
-    g_ctl.pressureTick(millis(), now);
+    while (xQueueReceive(q_frame, &af, 0) == pdTRUE) g_ctl.analogFrame(af);
+    g_ctl.featureTick(millis(), now);
     const controller::Snapshot snap = g_ctl.snapshot(now);
     const bool     restart   = g_ctl.restartDue(now);
     const uint32_t open_hold = g_ctl.interlock().restartHoldLeft(now);
@@ -959,6 +978,45 @@ void print_pressure() {
   reply(m);
 }
 
+// What a feature module has, a line at a time (FW-33). `show` is the module's own.
+template <typename V>
+void print_module(const V& v, bool (*show)(const V&, size_t, char*, size_t)) {
+  char m[log::kMaxLine - 4];
+  for (size_t i = 0; show(v, i, m, sizeof m); ++i) reply(m);
+}
+
+void print_feature(console::Kind k) {
+  controller::Snapshot s{};
+  if (xQueuePeek(q_state, &s, 0) != pdTRUE) {
+    reply("no state yet");
+    return;
+  }
+  auto off = [&s](config::Feature f) {
+    if (s.features[static_cast<size_t>(f)] != config::FeatureMode::Off) return false;
+    char m[48];
+    snprintf(m, sizeof m, "%s feature=off: not measured", config::wire(f));
+    reply(m);
+    return true;
+  };
+  switch (k) {
+    case console::Kind::DropletShow:
+      if (!off(config::Feature::Droplet)) print_module(s.droplet, droplet::show);
+      return;
+    case console::Kind::PumpShow:
+      if (!off(config::Feature::Pump)) print_module(s.pump, pump::show);
+      return;
+    case console::Kind::MainsShow:
+      if (!off(config::Feature::Mains)) print_module(s.power, power::show);
+      return;
+    case console::Kind::TemperatureShow:
+      if (!off(config::Feature::Temperature)) print_module(s.temperature, temperature::show);
+      return;
+    case console::Kind::LeaksShow:   print_module(s.leaks, leaks::show);     return;
+    case console::Kind::CaptureShow: print_module(s.capture, capture::show); return;
+    default: return;
+  }
+}
+
 // Asks the store task, which owns the rings. It answers through q_dump or the reply queue.
 bool ask_store(StoreRequest::What what, uint32_t arg) {
   const StoreRequest rq{what, arg};
@@ -1056,6 +1114,7 @@ void handle_line(const char* line, bool net) {
       reply("net mqtt <host> <port> <user> [<pass>] confirm");
       reply("device id <id> confirm | console password <pass> confirm");
       reply("pressure show (its volts are what cal takes)");
+      reply("droplet|pump|mains|temperature|leaks|capture show");
       reply("cal show | cal p1|p2 <volts>:<psi> ... confirm | cal p1|p2 clear confirm");
       reply("log on|off | log level error|warn|info|debug|trace");
       reply("ota status | ota begin <size> <sig> confirm (scripts/ota_upload.py)");
@@ -1140,6 +1199,14 @@ void handle_line(const char* line, bool net) {
     case console::Kind::PressureShow:
       print_pressure();
       return;
+    case console::Kind::DropletShow:
+    case console::Kind::PumpShow:
+    case console::Kind::MainsShow:
+    case console::Kind::TemperatureShow:
+    case console::Kind::LeaksShow:
+    case console::Kind::CaptureShow:
+      print_feature(c.kind);
+      return;
     case console::Kind::ModbusShow:
       print_modbus();
       return;
@@ -1195,14 +1262,15 @@ struct Link {
   bool                 outage_due    = false;  // ask store for the outage summary
   uint16_t             outage_packet = 0;      // event/outage waiting for its PUBACK
   bool                 force_all     = false;
-  bool                 disc_due      = false;
-  uint32_t             next_disc_ms  = 0;      // after a failed Discovery publish
-  config::FeatureMode  disc_features[config::kFeatureCount] = {};  // as Discovery has them
+  comms::DiscoveryRun  disc;                   // §6.1, §6.1a
+  bool                 force_states  = false;  // Discovery is out: HA may have new entities to fill
+  config::FeatureMode  disc_features[config::kFeatureCount] = {};  // as Discovery was asked for
   bool                 disc_spares[config::kSpareCount] = {};
   bool                 config_due    = false;  // state/config (§3.8)
   uint32_t             next_config_ms = 0;
   comms::AwayTracker   away;
-  comms::TopicGate     gate_system, gate_uv, gate_valve, gate_pump, gate_spare, gate_anomaly, gate_health;
+  comms::TopicGate     gate_system, gate_uv, gate_valve, gate_pump, gate_spare, gate_anomaly, gate_health,
+                       gate_power, gate_temperature;
   pressure::PublishGate gate_pressure;
   // Reassembly of a message the client hands over in pieces.
   uint8_t              in_buf[comms::kConfigMaxBytes];
@@ -1365,9 +1433,11 @@ void on_disconnect(espMqttClientTypes::DisconnectReason reason) {
   link_lost("mqtt");
 }
 
-// The broker has the outage summary: the outage is closed in the ring. Until then a dropped
-// connection or a reset leaves it open, and the next summary covers it too.
+// For Discovery, the next message can go. For the outage summary, the broker has it: the outage is
+// closed in the ring. Until then a dropped connection or a reset leaves it open, and the next
+// summary covers it too.
 void on_publish_ack(uint16_t packet) {
+  g_link.disc.acked(packet, millis());
   if (packet == 0 || packet != g_link.outage_packet) return;
   g_link.outage_packet = 0;
   post_event(storage::make_event(storage::EventKind::LinkUp, now_seen(), "mqtt"));
@@ -1391,7 +1461,7 @@ void publish_states(uint32_t ms) {
   Link& l = g_link;
   controller::Snapshot s{};
   if (xQueuePeek(q_state, &s, 0) != pdTRUE) return;
-  const bool force = l.force_all;
+  const bool force = l.force_all || l.force_states;
   char       t[96];
 
   struct Item {
@@ -1400,15 +1470,22 @@ void publish_states(uint32_t ms) {
     size_t (*build)(const controller::Snapshot&, char*, size_t, bool);
     bool              active = true;
   };
-  const bool pressure_on = s.features[static_cast<size_t>(config::Feature::Pressure)] !=
-                           config::FeatureMode::Off;
+  auto on = [&s](config::Feature f) {
+    return s.features[static_cast<size_t>(f)] != config::FeatureMode::Off;
+  };
+  const bool pressure_on = on(config::Feature::Pressure);
   // state/system first: HA then has `planned` before the UV or valve change it explains.
   const Item items[] = {{&l.gate_system, "state/system", comms::build_system},
                         {&l.gate_uv, "state/uv", comms::build_uv},
                         {&l.gate_valve, "state/valve", comms::build_valve},
                         {&l.gate_pump, "state/pump", comms::build_pump},
                         {&l.gate_spare, "state/spare", comms::build_spare},
-                        {&l.gate_anomaly, "state/anomaly", comms::build_anomaly, pressure_on}};
+                        {&l.gate_anomaly, "state/anomaly", comms::build_anomaly,
+                         pressure_on || on(config::Feature::Droplet)},
+                        {&l.gate_power, "state/power", comms::build_power,
+                         on(config::Feature::Mains)},
+                        {&l.gate_temperature, "state/temperature", comms::build_temperature,
+                         on(config::Feature::Temperature)}};
   for (const Item& it : items) {
     if (!it.active) {
       it.gate->reset();
@@ -1458,36 +1535,57 @@ void publish_states(uint32_t ms) {
 }
 
 // Discovery, on connect, on HA birth, and when a feature setting or a spare's enable changes
-// (FR-C8, FR-A9).
+// (FR-C8, FR-A9). One message a pass at most: comms/discovery_run has the order and the pace.
 void publish_discovery(uint32_t ms) {
   Link&                l = g_link;
   controller::Snapshot s{};
   if (xQueuePeek(q_state, &s, 0) != pdTRUE) return;
   if (l.force_all || std::memcmp(s.features, l.disc_features, sizeof s.features) != 0 ||
       std::memcmp(s.spare_enabled, l.disc_spares, sizeof s.spare_enabled) != 0) {
-    l.disc_due = true;
+    l.disc.request();
+    std::memcpy(l.disc_features, s.features, sizeof l.disc_features);
+    std::memcpy(l.disc_spares, s.spare_enabled, sizeof l.disc_spares);
   }
-  if (!l.disc_due || static_cast<int32_t>(ms - l.next_disc_ms) < 0) return;
-  const size_t n = comms::build_discovery(l.device_id, l.fw, s.features, s.spare_enabled, g_disc,
-                                          sizeof g_disc);
-  char         t[96];
-  snprintf(t, sizeof t, "homeassistant/device/%s/config", l.device_id);
-  if (n == 0 || l.mqtt.publish(t, 1, true, reinterpret_cast<const uint8_t*>(g_disc), n) == 0) {
-    LOG_E("comms", "discovery publish failed len=%u", static_cast<unsigned>(n));
-    l.next_disc_ms = ms + 10000;
-    return;
+  if (l.disc.finished()) {
+    l.force_states = true;
+    LOG_I("comms", "discovery sent");
   }
-  l.disc_due     = false;
-  l.next_disc_ms = ms;
-  std::memcpy(l.disc_features, s.features, sizeof l.disc_features);
-  std::memcpy(l.disc_spares, s.spare_enabled, sizeof l.disc_spares);
-  LOG_I("comms", "discovery len=%u", static_cast<unsigned>(n));
+  char        t[96];
+  const char* what = "marker";
+  const char* body = comms::kMigrateMarker;
+  size_t      n    = sizeof comms::kMigrateMarker - 1;
+  bool        ok   = false;
+  switch (l.disc.next(ms)) {
+    case comms::DiscoveryRun::Step::None: return;
+    case comms::DiscoveryRun::Step::Marker:
+      ok = comms::marker_topic(l.device_id, t, sizeof t);
+      break;
+    case comms::DiscoveryRun::Step::Group: {
+      const comms::Group g = l.disc.group();
+      what                 = comms::wire(g);
+      body                 = g_disc;
+      n  = comms::build_discovery(g, l.device_id, l.fw, s.features, s.spare_enabled, g_disc,
+                                  sizeof g_disc);
+      ok = n > 0 && comms::discovery_topic(g, l.device_id, t, sizeof t);
+      break;
+    }
+  }
+  const uint16_t packet =
+      ok ? l.mqtt.publish(t, 1, true, reinterpret_cast<const uint8_t*>(body), n) : 0;
+  l.disc.sent(packet, ms);
+  if (packet == 0) {
+    LOG_E("comms", "discovery %s publish failed len=%u", what, static_cast<unsigned>(n));
+  } else {
+    LOG_I("comms", "discovery %s len=%u", what, static_cast<unsigned>(n));
+  }
 }
 
 // §3.8: on connect, on HA birth, after every accepted cmd/config, and every 60 s.
 void publish_config(uint32_t ms) {
   Link& l = g_link;
-  if (l.force_all || static_cast<int32_t>(ms - l.next_config_ms) >= 0) l.config_due = true;
+  if (l.force_all || l.force_states || static_cast<int32_t>(ms - l.next_config_ms) >= 0) {
+    l.config_due = true;
+  }
   if (!l.config_due) return;
   static double values[config::kKeyCount];
   xSemaphoreTake(g_model, portMAX_DELAY);
@@ -1512,6 +1610,7 @@ void link_on_connected() {
   l.mqtt.subscribe(t, 1);
   l.mqtt.subscribe("homeassistant/status", 1);
   l.mqtt.publish(l.will, 1, true, "online");
+  l.disc.connected();
   l.force_all  = true;
   l.backoff_ms = 2000;
   l.up         = true;
@@ -1573,7 +1672,7 @@ void link_service(uint32_t ms) {
   }
   publish_config(ms);
   publish_states(ms);
-  l.force_all = false;
+  l.force_all = l.force_states = false;
   const StoreRequest rq{StoreRequest::What::Outage, l.gen};
   if (l.outage_due && xQueueSend(q_store, &rq, 0) == pdTRUE) l.outage_due = false;
   static OutageReply outage;

@@ -82,7 +82,7 @@ pressure data only drives that alert today. Pressures do show in HA from cutover
 ## 3. Critical path
 
 ```
-Done: FW-01–12, 19, 21–23, 25, 26 · BN-01–04, 06–08 · HA-01, 04
+Done: FW-01–12, 19, 21–23, 25, 26, 33 · BN-01–04, 06–08 · HA-01, 04
 
 Full build (before cutover)
   FW-25 activation ─► FW-26 spare I/O ───────────────────────────────┐
@@ -90,6 +90,7 @@ Full build (before cutover)
                   ├─► FW-13 ──────────┼──────────┼─► FW-16 ─► FW-17 ─┐
                   └─► FW-15 ──────────┼──────────┼───────────────────┤
                                       └─► FW-24 ─┴───────────────────┤
+  FW-33 foundation comes before FW-13, FW-14, FW-15, FW-16, FW-17 and FW-24
   FW-27 system control, interlock test ─► FW-28 panel screens ───────┤
                                                                      ▼
                    HA-02, HA-03, HA-08, HA-10 ◄────── BN-09 full-build bench test
@@ -106,8 +107,8 @@ Activation (no new firmware planned)
   Phase 3 — alerting from tuned analytics
 ```
 
-**Build order:** FW-25, FW-26, FW-09, FW-12, FW-13, FW-14, FW-15, FW-16, FW-24, FW-17. FW-25 goes
-first because every later task registers its feature with it. FW-27 and then FW-28 fit
+**Build order:** FW-25, FW-26, FW-09, FW-12, FW-33, FW-13, FW-14, FW-15, FW-16, FW-24, FW-17. FW-25 goes
+first because every later task registers its feature with it. FW-33 makes the shared edits of the six tasks after it, once. FW-27 and then FW-28 fit
 anywhere before BN-09. FW-29, the console app, gates nothing. FW-30, the panel lock, also comes before BN-09,
 and so do FW-31, the retry of a fault latch that couldn't be saved, and FW-32, the fixes from its review.
 
@@ -123,6 +124,7 @@ how the safety latches are saved, and FW-32 how they're read at boot. All get th
 ### What can run in parallel
 
 - After FW-25: FW-26, FW-09, FW-13 and FW-15 are separate modules.
+- After FW-33: FW-13, FW-14 and FW-24, each in its own module. Then FW-15 and FW-16, then FW-17.
 - DP-01 (site records) needs no firmware. It's still open and gates DP-02.
 - HA-02, HA-03 and HA-08 need the bench unit, so test them before it moves to the wall. HA-08
   can't finish without it.
@@ -838,7 +840,7 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
 
 #### [ ] BN-09 Full-build bench test
 
-- **Depends on:** FW-09, FW-12 to FW-17, FW-24 to FW-28, FW-30 to FW-32, BN-04, BN-08
+- **Depends on:** FW-09, FW-12 to FW-17, FW-24 to FW-28, FW-30 to FW-33, BN-04, BN-08
 - **Covers:** FR-A1, FR-A4, FR-C8, FR-C9, FR-UI3, FR-UI4, FR-PW1 to FR-PW5, FR-P6, FR-WP2
 - **Work:** The first run of the complete image, on the bench panel. Update the bench state in
   `docs/bench/README.md` first. Attended:
@@ -1232,9 +1234,35 @@ BN-09; only DP-04 is done on site.
 Activation starts once Phase 1B is stable. The firmware tasks here (FW-13 to FW-17 and FW-24)
 are part of the full build and finish before BN-09.
 
+#### [x] FW-33 Foundation for the Phase 2 firmware
+
+- **Depends on:** FW-12, FW-25, FW-32
+- **Covers:** FR-M2, FR-C8, contract §6.1 and revision 10's leftovers
+- **Work:** Make every edit that FW-13 to FW-17 and FW-24 share, so that each then stays in its own files.
+  Split Discovery into one message per group of entities, add an empty module for each task, run the
+  analog front end for any of its three features, and freeze what FW-16 reads. No behavior changes while the
+  features are `off`.
+- **Done when:** native tests hold each Discovery message under 16 KB with the longest device ID and everything
+  on, and show that no `uniq_id` was lost or renamed. The valve, UV, latch and warm-reset code is unchanged.
+- **Result (2026-12-24):** contract revision 18 and the code are in. Not on hardware yet.
+  - **Discovery:** eight messages, 12.2 KB at most, in a 16 KB buffer. It was one of 44.4 KB in a 48 KB
+    buffer. Static RAM fell by 31 KB, to 108,124 bytes. All of §6.2's entities are in.
+  - **Before it goes on the unit:** the broker's ACL needs `topic write homeassistant/device/aqualink/+/config`
+    beside the old line. HA's move of the entities is read from its source and not tried: check on the first run
+    that every entity comes back with its name and history. The way back to `70ac761` is in contract §6.1a.
+  - **Slots:** `comms/droplet`, `sensors/pump`, `sensors/temperature`, `sensors/power`, `logic/leaks` and
+    `storage/capture`, each with its view, topic, entities, `show` command and test folder. Each header says when
+    `Controller` calls it. Every value reads unknown until its task ships.
+  - **For FW-13:** the subscription and its queue in `app/tasks.cpp` are still to add. The broker user needs read
+    access to the Droplet's topics.
+  - **For FW-14:** `Controller::pumpOn()` moves to the CT by itself once `pump` is `on` and the view's
+    `source` is `Ct`.
+  - **For FW-15:** the slot is inert. Nothing calls `requestMainsLoss()`.
+  - **For FW-16:** home and away are known only to `comms/away`, and have to be brought to the logic task.
+
 #### [ ] FW-13 Droplet ingest
 
-- **Depends on:** FW-07, FW-25
+- **Depends on:** FW-07, FW-25, FW-33
 - **Covers:** FR-FL1 to FR-FL5, FR-FC1, FR-FC2
 - **Work:** `comms/droplet.cpp`: parse `state` and `health`, derive flow from
   `volume ÷ interval`, apply the deadband, track freshness, and produce the per-interval ΔP
@@ -1247,7 +1275,7 @@ are part of the full build and finish before BN-09.
 
 #### [ ] FW-14 Pump analytics
 
-- **Depends on:** FW-04, FW-12, FW-25
+- **Depends on:** FW-04, FW-12, FW-25, FW-33
 - **Covers:** FR-WP1 to FR-WP11
 - **Work:** `sensors/pump.cpp` and the pump rules in `diagnostics.cpp`, including FR-WP4's
   control-box trend. Scale AI4 with a
@@ -1260,7 +1288,7 @@ are part of the full build and finish before BN-09.
 
 #### [ ] FW-15 Power and UPS
 
-- **Depends on:** FW-03, FW-06, FW-25
+- **Depends on:** FW-03, FW-06, FW-25, FW-33
 - **Covers:** FR-PW1 to FR-PW7
 - **SAFETY-CRITICAL:** the mains-loss shutdown closes the valve and cuts UV, and its recovery
   restores them. Reviewed before merge, as for FW-03. It acts only with `mains` at `on`.
@@ -1470,7 +1498,7 @@ are part of the full build and finish before BN-09.
 
 #### [ ] FW-24 Water temperature
 
-- **Depends on:** FW-12, FW-25. The probes aren't needed for the firmware or the soak
+- **Depends on:** FW-12, FW-25, FW-33. The probes aren't needed for the firmware or the soak
 - **Covers:** §5.11, FR-T1 to FR-T4, FR-C7, D33; contract revision 10 (`state/temperature`)
 - **Work:** `sensors/temperature.cpp`, Arduino-free: ratio to AI3, thermistor conversion
   less the 1 kΩ series resistor, averaging, open and short detection, calibration per channel. The alerts, topic, Discovery
@@ -1600,6 +1628,7 @@ NUT; WellLink correlation in HA; leak sensors on DI 6–8.
 | Build | FW-30 | Panel lock | Bench |
 | Build | FW-31 | Retry of an unsaved fault latch | Bench |
 | Build | FW-32 | Fixes from FW-31's review | Bench |
+| Build | FW-33 | Foundation for the Phase 2 firmware | Host tests; bench before FW-13 to FW-17 are flashed |
 | Build | BN-09 | Full-build bench test | Bench |
 | Build | HA-09 | Bench activity driver (gates BN-05) | Bench |
 | Build | BN-05 | Release soak (gates DP-02) | Bench |

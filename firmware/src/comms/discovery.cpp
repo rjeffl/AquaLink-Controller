@@ -33,6 +33,8 @@ const char* platform(P p) {
 #define BOOL_TPL(f) "{{ None if value_json." f " is none else ('ON' if value_json." f " else 'OFF') }}"
 // A field that may be null, for a sensor.
 #define VAL_TPL(f) "{{ value_json." f " }}"
+// The same inside an object that may be null.
+#define SUB_TPL(o, f) "{{ value_json." o "." f " if value_json." o " else None }}"
 
 struct Spec {
   const char* key;
@@ -50,14 +52,13 @@ struct Spec {
   bool        diag;
   const char* attr;      // json_attr_t, relative
   const char* attr_tpl;
-  // Offered only while this feature isn't off (FR-C8). Count: always.
-  config::Feature feature = config::Feature::Count;
   // Offered only while this spare is enabled (FR-A9, FR-DI4). Count: always.
   config::Spare   spare   = config::Spare::Count;
 };
 
-// Contract §6.2, in order. The config numbers follow, from the §4.6 table.
-constexpr Spec kSpecs[] = {
+// Contract §6.2, one table per group. A new row goes in its feature's table, and an entity never
+// moves to another (§6.1).
+constexpr Spec kSystem[] = {
     {"health", P::Sensor, "Health", "state/health", VAL_TPL("rollup"), "enum", nullptr, nullptr,
      "ok,attention,fault", nullptr, nullptr, nullptr, false, "state/health",
      "{{ {'alerts': value_json.alerts} | tojson }}"},
@@ -80,6 +81,48 @@ constexpr Spec kSpecs[] = {
     {"interlock_fault", P::Binary, "Interlock fault", "state/health",
      "{{ 'ON' if value_json.alerts | selectattr('id', 'eq', 'interlock_fault') | list else 'OFF' }}",
      "problem", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, false, nullptr, nullptr},
+    {"ack_info_alerts", P::Button, "Acknowledge alerts", nullptr, nullptr, nullptr, nullptr,
+     nullptr, nullptr, "cmd/service", "{\"action\":\"ack_info_alerts\"}", nullptr, false,
+     nullptr, nullptr},
+    {"away_effective", P::Sensor, "Away", "state/health", VAL_TPL("away.effective"), "enum",
+     nullptr, nullptr, "home,away", nullptr, nullptr, nullptr, true, nullptr, nullptr},
+    {"wifi_rssi", P::Sensor, "Wi-Fi signal", "state/health", VAL_TPL("device.wifi_rssi"),
+     "signal_strength", "dBm", "measurement", nullptr, nullptr, nullptr, nullptr, true, nullptr,
+     nullptr},
+    {"heap_free", P::Sensor, "Heap free", "state/health", VAL_TPL("memory.free_b"), "data_size", "B",
+     "measurement", nullptr, nullptr, nullptr, nullptr, true, nullptr, nullptr},
+    {"heap_min", P::Sensor, "Heap lowest", "state/health", VAL_TPL("memory.min_free_b"), "data_size", "B",
+     "measurement", nullptr, nullptr, nullptr, nullptr, true, nullptr, nullptr},
+    {"heap_largest", P::Sensor, "Heap largest block", "state/health", VAL_TPL("memory.largest_block_b"), "data_size", "B",
+     "measurement", nullptr, nullptr, nullptr, nullptr, true, nullptr, nullptr},
+    {"feature_pressure", P::Sensor, "Feature pressure", "state/health", VAL_TPL("features.pressure"),
+     "enum", nullptr, nullptr, "off,observe,on", nullptr, nullptr, nullptr, true, nullptr, nullptr},
+    {"feature_pump", P::Sensor, "Feature pump", "state/health", VAL_TPL("features.pump"),
+     "enum", nullptr, nullptr, "off,observe,on", nullptr, nullptr, nullptr, true, nullptr, nullptr},
+    {"feature_mains", P::Sensor, "Feature mains", "state/health", VAL_TPL("features.mains"),
+     "enum", nullptr, nullptr, "off,observe,on", nullptr, nullptr, nullptr, true, nullptr, nullptr},
+    {"feature_droplet", P::Sensor, "Feature droplet", "state/health", VAL_TPL("features.droplet"),
+     "enum", nullptr, nullptr, "off,observe,on", nullptr, nullptr, nullptr, true, nullptr, nullptr},
+    {"feature_temperature", P::Sensor, "Feature temperature", "state/health", VAL_TPL("features.temperature"),
+     "enum", nullptr, nullptr, "off,observe,on", nullptr, nullptr, nullptr, true, nullptr, nullptr},
+    {"relay2", P::Switch, "Spare relay 2", "state/spare", BOOL_TPL("relay2"), nullptr, nullptr,
+     nullptr, nullptr, "cmd/relay2", "on", "off", false, nullptr, nullptr, config::Spare::Relay2},
+    {"relay3", P::Switch, "Spare relay 3", "state/spare", BOOL_TPL("relay3"), nullptr, nullptr,
+     nullptr, nullptr, "cmd/relay3", "on", "off", false, nullptr, nullptr, config::Spare::Relay3},
+    {"relay4", P::Switch, "Spare relay 4", "state/spare", BOOL_TPL("relay4"), nullptr, nullptr,
+     nullptr, nullptr, "cmd/relay4", "on", "off", false, nullptr, nullptr, config::Spare::Relay4},
+    {"input6", P::Binary, "Spare input 6", "state/spare", BOOL_TPL("input6"), nullptr, nullptr,
+     nullptr, nullptr, nullptr, nullptr, nullptr, false, nullptr, nullptr, config::Spare::Input6},
+    {"input7", P::Binary, "Spare input 7", "state/spare", BOOL_TPL("input7"), nullptr, nullptr,
+     nullptr, nullptr, nullptr, nullptr, nullptr, false, nullptr, nullptr, config::Spare::Input7},
+    {"input8", P::Binary, "Spare input 8", "state/spare", BOOL_TPL("input8"), nullptr, nullptr,
+     nullptr, nullptr, nullptr, nullptr, nullptr, false, nullptr, nullptr, config::Spare::Input8},
+    {"last_command", P::Sensor, "Last command", "event/command", VAL_TPL("result"), nullptr,
+     nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, true, "event/command", nullptr},
+    {"last_outage", P::Sensor, "Last outage", "event/outage", VAL_TPL("duration_s"), "duration",
+     "s", nullptr, nullptr, nullptr, nullptr, nullptr, true, "event/outage", nullptr},
+};
+constexpr Spec kWater[] = {
     {"uv_off_reason", P::Sensor, "UV off reason", "state/uv", VAL_TPL("off_reason"), "enum",
      nullptr, nullptr, "boot,command,mains_loss,panel_shutdown", nullptr, nullptr, nullptr, true,
      nullptr, nullptr},
@@ -134,76 +177,114 @@ constexpr Spec kSpecs[] = {
      nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, true, nullptr, nullptr},
     {"pump_running", P::Binary, "Pump running", "state/pump", BOOL_TPL("running"), "running",
      nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, false, nullptr, nullptr},
-    {"ack_info_alerts", P::Button, "Acknowledge alerts", nullptr, nullptr, nullptr, nullptr,
-     nullptr, nullptr, "cmd/service", "{\"action\":\"ack_info_alerts\"}", nullptr, false,
-     nullptr, nullptr},
-    {"away_effective", P::Sensor, "Away", "state/health", VAL_TPL("away.effective"), "enum",
-     nullptr, nullptr, "home,away", nullptr, nullptr, nullptr, true, nullptr, nullptr},
-    {"wifi_rssi", P::Sensor, "Wi-Fi signal", "state/health", VAL_TPL("device.wifi_rssi"),
-     "signal_strength", "dBm", "measurement", nullptr, nullptr, nullptr, nullptr, true, nullptr,
-     nullptr},
-    {"heap_free", P::Sensor, "Heap free", "state/health", VAL_TPL("memory.free_b"), "data_size", "B",
-     "measurement", nullptr, nullptr, nullptr, nullptr, true, nullptr, nullptr},
-    {"heap_min", P::Sensor, "Heap lowest", "state/health", VAL_TPL("memory.min_free_b"), "data_size", "B",
-     "measurement", nullptr, nullptr, nullptr, nullptr, true, nullptr, nullptr},
-    {"heap_largest", P::Sensor, "Heap largest block", "state/health", VAL_TPL("memory.largest_block_b"), "data_size", "B",
-     "measurement", nullptr, nullptr, nullptr, nullptr, true, nullptr, nullptr},
-    {"feature_pressure", P::Sensor, "Feature pressure", "state/health", VAL_TPL("features.pressure"),
-     "enum", nullptr, nullptr, "off,observe,on", nullptr, nullptr, nullptr, true, nullptr, nullptr},
-    {"feature_pump", P::Sensor, "Feature pump", "state/health", VAL_TPL("features.pump"),
-     "enum", nullptr, nullptr, "off,observe,on", nullptr, nullptr, nullptr, true, nullptr, nullptr},
-    {"feature_mains", P::Sensor, "Feature mains", "state/health", VAL_TPL("features.mains"),
-     "enum", nullptr, nullptr, "off,observe,on", nullptr, nullptr, nullptr, true, nullptr, nullptr},
-    {"feature_droplet", P::Sensor, "Feature droplet", "state/health", VAL_TPL("features.droplet"),
-     "enum", nullptr, nullptr, "off,observe,on", nullptr, nullptr, nullptr, true, nullptr, nullptr},
-    {"feature_temperature", P::Sensor, "Feature temperature", "state/health", VAL_TPL("features.temperature"),
-     "enum", nullptr, nullptr, "off,observe,on", nullptr, nullptr, nullptr, true, nullptr, nullptr},
-    {"relay2", P::Switch, "Spare relay 2", "state/spare", BOOL_TPL("relay2"), nullptr, nullptr,
-     nullptr, nullptr, "cmd/relay2", "on", "off", false, nullptr, nullptr, config::Feature::Count,
-     config::Spare::Relay2},
-    {"relay3", P::Switch, "Spare relay 3", "state/spare", BOOL_TPL("relay3"), nullptr, nullptr,
-     nullptr, nullptr, "cmd/relay3", "on", "off", false, nullptr, nullptr, config::Feature::Count,
-     config::Spare::Relay3},
-    {"relay4", P::Switch, "Spare relay 4", "state/spare", BOOL_TPL("relay4"), nullptr, nullptr,
-     nullptr, nullptr, "cmd/relay4", "on", "off", false, nullptr, nullptr, config::Feature::Count,
-     config::Spare::Relay4},
-    {"input6", P::Binary, "Spare input 6", "state/spare", BOOL_TPL("input6"), nullptr, nullptr,
-     nullptr, nullptr, nullptr, nullptr, nullptr, false, nullptr, nullptr, config::Feature::Count,
-     config::Spare::Input6},
-    {"input7", P::Binary, "Spare input 7", "state/spare", BOOL_TPL("input7"), nullptr, nullptr,
-     nullptr, nullptr, nullptr, nullptr, nullptr, false, nullptr, nullptr, config::Feature::Count,
-     config::Spare::Input7},
-    {"input8", P::Binary, "Spare input 8", "state/spare", BOOL_TPL("input8"), nullptr, nullptr,
-     nullptr, nullptr, nullptr, nullptr, nullptr, false, nullptr, nullptr, config::Feature::Count,
-     config::Spare::Input8},
-    {"last_command", P::Sensor, "Last command", "event/command", VAL_TPL("result"), nullptr,
-     nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, true, "event/command", nullptr},
-    {"last_outage", P::Sensor, "Last outage", "event/outage", VAL_TPL("duration_s"), "duration",
-     "s", nullptr, nullptr, nullptr, nullptr, nullptr, true, "event/outage", nullptr},
+};
+constexpr Spec kPressure[] = {
     {"p1", P::Sensor, "Pressure P1", "state/pressure", VAL_TPL("p1.psi"), "pressure", "psi",
-     "measurement", nullptr, nullptr, nullptr, nullptr, false, nullptr, nullptr,
-     config::Feature::Pressure},
+     "measurement", nullptr, nullptr, nullptr, nullptr, false, nullptr, nullptr},
     {"p2", P::Sensor, "Pressure P2", "state/pressure", VAL_TPL("p2.psi"), "pressure", "psi",
-     "measurement", nullptr, nullptr, nullptr, nullptr, false, nullptr, nullptr,
-     config::Feature::Pressure},
+     "measurement", nullptr, nullptr, nullptr, nullptr, false, nullptr, nullptr},
     {"dp", P::Sensor, "Pressure drop", "state/pressure", VAL_TPL("dp_psi"), "pressure", "psi",
-     nullptr, nullptr, nullptr, nullptr, nullptr, false, nullptr, nullptr,
-     config::Feature::Pressure},
+     nullptr, nullptr, nullptr, nullptr, nullptr, false, nullptr, nullptr},
     {"dp_offset", P::Sensor, "Pressure drop offset", "state/pressure", VAL_TPL("dp_offset_psi"),
-     "pressure", "psi", nullptr, nullptr, nullptr, nullptr, nullptr, true, nullptr, nullptr,
-     config::Feature::Pressure},
+     "pressure", "psi", nullptr, nullptr, nullptr, nullptr, nullptr, true, nullptr, nullptr},
     {"p1_valid", P::Binary, "Pressure P1 valid", "state/pressure", BOOL_TPL("p1.valid"), nullptr,
-     nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, true, nullptr, nullptr,
-     config::Feature::Pressure},
+     nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, true, nullptr, nullptr},
     {"p2_valid", P::Binary, "Pressure P2 valid", "state/pressure", BOOL_TPL("p2.valid"), nullptr,
-     nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, true, nullptr, nullptr,
-     config::Feature::Pressure},
+     nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, true, nullptr, nullptr},
     {"rail", P::Sensor, "Transducer rail", "state/pressure", VAL_TPL("rail_v"), "voltage", "V",
-     nullptr, nullptr, nullptr, nullptr, nullptr, true, nullptr, nullptr,
-     config::Feature::Pressure},
+     nullptr, nullptr, nullptr, nullptr, nullptr, true, nullptr, nullptr},
     {"low_pressure", P::Sensor, "Low pressure", "state/anomaly", VAL_TPL("low_pressure"), "enum",
      nullptr, nullptr, "ok,warning,alarm,tripped", nullptr, nullptr, nullptr, false, nullptr,
-     nullptr, config::Feature::Pressure},
+     nullptr},
+    {"filter_replaced", P::Button, "Filter replaced", nullptr, nullptr, nullptr, nullptr, nullptr,
+     nullptr, "cmd/service", "{\"action\":\"filter_replaced\"}", nullptr, false, nullptr, nullptr},
+    {"reset_baseline_dp_offset", P::Button, "Reset pressure drop offset", nullptr, nullptr,
+     nullptr, nullptr, nullptr, nullptr, "cmd/service",
+     "{\"action\":\"reset_baseline\",\"target\":\"dp_offset\"}", nullptr, false, nullptr, nullptr},
+    {"reset_baseline_away_decay", P::Button, "Reset away decay baseline", nullptr, nullptr,
+     nullptr, nullptr, nullptr, nullptr, "cmd/service",
+     "{\"action\":\"reset_baseline\",\"target\":\"away_decay\"}", nullptr, false, nullptr,
+     nullptr},
+};
+constexpr Spec kPump[] = {
+    {"pump_current", P::Sensor, "Pump current", "state/pump", VAL_TPL("current_a"), "current",
+     "A", "measurement", nullptr, nullptr, nullptr, nullptr, false, nullptr, nullptr},
+    {"ct_valid", P::Binary, "Pump CT valid", "state/pump", BOOL_TPL("ct_valid"), nullptr, nullptr,
+     nullptr, nullptr, nullptr, nullptr, nullptr, true, nullptr, nullptr},
+    {"pump_cycles_today", P::Sensor, "Pump cycles today", "state/pump", VAL_TPL("cycles_today"),
+     nullptr, nullptr, "total_increasing", nullptr, nullptr, nullptr, nullptr, false, nullptr,
+     nullptr},
+    {"pump_cycles_per_h", P::Sensor, "Pump cycles per hour", "state/pump",
+     VAL_TPL("cycles_per_h"), nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+     false, nullptr, nullptr},
+    {"pump_run_hours", P::Sensor, "Pump run hours", "state/pump", VAL_TPL("run_h_total"),
+     "duration", "h", "total_increasing", nullptr, nullptr, nullptr, nullptr, false, nullptr,
+     nullptr},
+    {"pump_starts", P::Sensor, "Pump starts", "state/pump", VAL_TPL("starts_total"), nullptr,
+     nullptr, "total_increasing", nullptr, nullptr, nullptr, nullptr, false, nullptr, nullptr},
+    {"pump_duty", P::Sensor, "Pump duty", "state/pump", VAL_TPL("duty_pct"), nullptr, "%",
+     nullptr, nullptr, nullptr, nullptr, nullptr, false, nullptr, nullptr},
+    {"pump_surge_peak", P::Sensor, "Pump surge peak", "state/pump",
+     SUB_TPL("last_start", "surge_peak_a"), "current", "A", "measurement", nullptr, nullptr,
+     nullptr, nullptr, false, "state/pump", "{{ (value_json.last_start or {}) | tojson }}"},
+    {"pump_surge_duration", P::Sensor, "Pump surge duration", "state/pump",
+     SUB_TPL("last_start", "surge_ms"), "duration", "ms", "measurement", nullptr, nullptr,
+     nullptr, nullptr, false, nullptr, nullptr},
+    {"pump_steady_current", P::Sensor, "Pump steady current", "state/pump",
+     SUB_TPL("last_cycle", "steady_a"), "current", "A", "measurement", nullptr, nullptr, nullptr,
+     nullptr, false, "state/pump", "{{ (value_json.last_cycle or {}) | tojson }}"},
+    {"pump_steady_deviation", P::Sensor, "Pump steady deviation", "state/pump",
+     SUB_TPL("last_cycle", "steady_dev_a"), "current", "A", "measurement", nullptr, nullptr,
+     nullptr, nullptr, false, nullptr, nullptr},
+    {"pump_baseline", P::Sensor, "Pump baseline cycles", "state/pump",
+     SUB_TPL("baseline", "cycles_learned"), nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+     nullptr, true, "state/pump", "{{ (value_json.baseline or {}) | tojson }}"},
+    {"reset_baseline_pump_start", P::Button, "Reset pump start baseline", nullptr, nullptr,
+     nullptr, nullptr, nullptr, nullptr, "cmd/service",
+     "{\"action\":\"reset_baseline\",\"target\":\"pump_start\"}", nullptr, false, nullptr,
+     nullptr},
+    {"reset_baseline_pump_current", P::Button, "Reset pump current baseline", nullptr, nullptr,
+     nullptr, nullptr, nullptr, nullptr, "cmd/service",
+     "{\"action\":\"reset_baseline\",\"target\":\"pump_current\"}", nullptr, false, nullptr,
+     nullptr},
+};
+constexpr Spec kMains[] = {
+    {"mains", P::Binary, "Mains", "state/power", BOOL_TPL("mains"), "power", nullptr, nullptr,
+     nullptr, nullptr, nullptr, nullptr, false, nullptr, nullptr},
+    {"mains_loss_shutdown", P::Binary, "Mains-loss shutdown", "state/power",
+     BOOL_TPL("mains_loss_shutdown"), "problem", nullptr, nullptr, nullptr, nullptr, nullptr,
+     nullptr, false, nullptr, nullptr},
+    {"ride_through", P::Sensor, "UPS ride-through", "state/power", VAL_TPL("last_ride_through_s"),
+     "duration", "s", nullptr, nullptr, nullptr, nullptr, nullptr, false, nullptr, nullptr},
+    {"enclosure_temp", P::Sensor, "Enclosure temperature", "state/power", VAL_TPL("enclosure_f"),
+     "temperature", "°F", nullptr, nullptr, nullptr, nullptr, nullptr, false, nullptr, nullptr},
+    {"supply_voltage", P::Sensor, "Supply voltage", "state/power", VAL_TPL("vin_v"), "voltage",
+     "V", nullptr, nullptr, nullptr, nullptr, nullptr, true, nullptr, nullptr},
+};
+constexpr Spec kDroplet[] = {
+    {"unmetered_draw", P::Binary, "Unmetered draw", "state/anomaly", BOOL_TPL("unmetered_draw"),
+     nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, false, nullptr, nullptr},
+    {"hydrant", P::Binary, "Hydrant in use", "state/anomaly", BOOL_TPL("hydrant"), nullptr,
+     nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, false, nullptr, nullptr},
+    {"hydrant_on", P::Button, "Hydrant on", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+     "cmd/hydrant", "on", nullptr, false, nullptr, nullptr},
+    {"hydrant_off", P::Button, "Hydrant off", nullptr, nullptr, nullptr, nullptr, nullptr,
+     nullptr, "cmd/hydrant", "off", nullptr, false, nullptr, nullptr},
+    {"decay_rate", P::Sensor, "Pressure decay rate", "state/anomaly", VAL_TPL("decay_psi_min"),
+     nullptr, "psi/min", nullptr, nullptr, nullptr, nullptr, nullptr, false, nullptr, nullptr},
+    {"droplet_fresh", P::Binary, "Droplet fresh", "state/anomaly", BOOL_TPL("droplet.fresh"),
+     "connectivity", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, true, nullptr, nullptr},
+};
+constexpr Spec kTemperature[] = {
+    {"tank_temp", P::Sensor, "Tank temperature", "state/temperature", VAL_TPL("tank_f"),
+     "temperature", "°F", "measurement", nullptr, nullptr, nullptr, nullptr, false, nullptr,
+     nullptr},
+    {"uv_chamber_temp", P::Sensor, "UV chamber temperature", "state/temperature",
+     VAL_TPL("uv_chamber_f"), "temperature", "°F", "measurement", nullptr, nullptr, nullptr,
+     nullptr, false, nullptr, nullptr},
+    {"pipe_air_temp", P::Sensor, "Pipe air temperature", "state/temperature",
+     VAL_TPL("pipe_air_f"), "temperature", "°F", "measurement", nullptr, nullptr, nullptr,
+     nullptr, false, nullptr, nullptr},
 };
 
 // Entity names for the config numbers. nullptr: no entity (the booleans, §6.2). The switch has
@@ -255,6 +336,7 @@ const char* number_name(config::Key k) {
     case Key::LpHoldS:              return "Low pressure hold time";
     case Key::AiFrozenS:            return "Analog frozen limit";
     case Key::InterlockTestS:       return "Interlock test limit";
+    case Key::UvChamberHighF:       return "UV chamber high temperature";
     case Key::DiagRaw:
     case Key::Buzzer:
     case Key::Count:                break;
@@ -331,17 +413,80 @@ void add_options(JsonObject o, const char* csv) {
   }
 }
 
+struct Table {
+  const Spec* rows;
+  size_t      n;
+};
+template <size_t N>
+constexpr Table table(const Spec (&rows)[N]) { return Table{rows, N}; }
+
+Table rows(Group g) {
+  switch (g) {
+    case Group::System:      return table(kSystem);
+    case Group::Water:       return table(kWater);
+    case Group::Pressure:    return table(kPressure);
+    case Group::Pump:        return table(kPump);
+    case Group::Mains:       return table(kMains);
+    case Group::Droplet:     return table(kDroplet);
+    case Group::Temperature: return table(kTemperature);
+    case Group::Settings:
+    case Group::Count:       break;
+  }
+  return Table{nullptr, 0};
+}
+
+// The feature a group follows (FR-C8). Count: always offered.
+config::Feature feature_of(Group g) {
+  switch (g) {
+    case Group::Pressure:    return config::Feature::Pressure;
+    case Group::Pump:        return config::Feature::Pump;
+    case Group::Mains:       return config::Feature::Mains;
+    case Group::Droplet:     return config::Feature::Droplet;
+    case Group::Temperature: return config::Feature::Temperature;
+    case Group::System:
+    case Group::Water:
+    case Group::Settings:
+    case Group::Count:       break;
+  }
+  return config::Feature::Count;
+}
+
 }  // namespace
 
+const char* wire(Group g) {
+  switch (g) {
+    case Group::System:      return "system";
+    case Group::Water:       return "water";
+    case Group::Settings:    return "settings";
+    case Group::Pressure:    return "pressure";
+    case Group::Pump:        return "pump";
+    case Group::Mains:       return "mains";
+    case Group::Droplet:     return "droplet";
+    case Group::Temperature: return "temperature";
+    case Group::Count:       break;
+  }
+  return "";
+}
+
+bool discovery_topic(Group g, const char* device_id, char* out, size_t cap) {
+  const int n = std::snprintf(out, cap, "homeassistant/device/%s/%s/config", device_id, wire(g));
+  return n > 0 && static_cast<size_t>(n) < cap;
+}
+
+bool marker_topic(const char* device_id, char* out, size_t cap) {
+  const int n = std::snprintf(out, cap, "homeassistant/device/%s/config", device_id);
+  return n > 0 && static_cast<size_t>(n) < cap;
+}
+
 // One component at a time, so the heap holds one small document, not the whole payload.
-size_t build_discovery(const char* device_id, const char* fw, const config::FeatureMode* features,
-                       const bool* spares, char* out, size_t cap) {
+size_t build_discovery(Group group, const char* device_id, const char* fw,
+                       const config::FeatureMode* features, const bool* spares, char* out,
+                       size_t cap) {
   const std::string base = std::string("aqualink/") + device_id + "/";
   Writer            w(out, cap);
-  auto              offered = [&](config::Feature f) {
-    return f == config::Feature::Count ||
-           features[static_cast<size_t>(f)] != config::FeatureMode::Off;
-  };
+  const config::Feature feature = feature_of(group);
+  const bool            offered = feature == config::Feature::Count ||
+                       features[static_cast<size_t>(feature)] != config::FeatureMode::Off;
 
   {
     JsonDocument doc;
@@ -367,10 +512,12 @@ size_t build_discovery(const char* device_id, const char* fw, const config::Feat
     w.text(",\"qos\":1,\"cmps\":{");
   }
 
-  for (const Spec& s : kSpecs) {
+  const Table t = rows(group);
+  for (size_t i = 0; i < t.n; ++i) {
+    const Spec&  s = t.rows[i];
     JsonDocument c;
     c["p"] = platform(s.p);
-    if (!offered(s.feature) ||
+    if (!offered ||
         (s.spare != config::Spare::Count && !spares[static_cast<size_t>(s.spare)])) {
       w.component(s.key, c);  // the platform alone removes it (§6.1)
       continue;
@@ -418,40 +565,43 @@ size_t build_discovery(const char* device_id, const char* fw, const config::Feat
     add_options(c.as<JsonObject>(), options);
     w.component(key.c_str(), c);
   };
-  choice("set_control_mode", "Set control mode", "control_mode", "control_mode", "manual,auto");
-  choice("set_uv_reset", "UV at a reset", "reset.uv_reset", "uv_reset", "off,hold");
-  choice("set_valve_reset", "Valve at a reset", "reset.valve_reset", "valve_reset",
-         "close,reopen,hold");
-  for (size_t i = 0; i < config::kFeatureCount; ++i) {
-    const std::string n = config::wire(static_cast<config::Feature>(i));
-    choice("set_feature_" + n, "Set feature " + n, "features." + n, "feature." + n,
-           "off,observe,on");
-  }
-  for (size_t i = 0; i < config::kSpareCount; ++i) {
-    const std::string n   = config::wire(static_cast<config::Spare>(i));
-    const std::string key = "set_spare_" + n;
-    const std::string pl  = "{\"setting\":\"spare." + n + "\",\"value\":\"";
-    JsonDocument      c   = setting(key, P::Switch, "Enable " + n, "state/spare",
-                                    "{{ 'ON' if '" + n + "' in value_json.enabled else 'OFF' }}");
-    c["pl_on"]    = pl + "enable\"}";
-    c["pl_off"]   = pl + "disable\"}";
-    c["stat_on"]  = "ON";
-    c["stat_off"] = "OFF";
-    w.component(key.c_str(), c);
+  if (group == Group::Settings) {
+    choice("set_control_mode", "Set control mode", "control_mode", "control_mode", "manual,auto");
+    choice("set_uv_reset", "UV at a reset", "reset.uv_reset", "uv_reset", "off,hold");
+    choice("set_valve_reset", "Valve at a reset", "reset.valve_reset", "valve_reset",
+           "close,reopen,hold");
+    for (size_t i = 0; i < config::kFeatureCount; ++i) {
+      const std::string n = config::wire(static_cast<config::Feature>(i));
+      choice("set_feature_" + n, "Set feature " + n, "features." + n, "feature." + n,
+             "off,observe,on");
+    }
+    for (size_t i = 0; i < config::kSpareCount; ++i) {
+      const std::string n   = config::wire(static_cast<config::Spare>(i));
+      const std::string key = "set_spare_" + n;
+      const std::string pl  = "{\"setting\":\"spare." + n + "\",\"value\":\"";
+      JsonDocument      c   = setting(key, P::Switch, "Enable " + n, "state/spare",
+                                      "{{ 'ON' if '" + n + "' in value_json.enabled else 'OFF' }}");
+      c["pl_on"]    = pl + "enable\"}";
+      c["pl_off"]   = pl + "disable\"}";
+      c["stat_on"]  = "ON";
+      c["stat_off"] = "OFF";
+      w.component(key.c_str(), c);
+    }
   }
 
-  // FR-M2: a number per tunable, wrapped in the §4.6 envelope.
+  // FR-M2: a number per tunable, wrapped in the §4.6 envelope, with its feature's group.
   for (size_t i = 0; i < config::kKeyCount; ++i) {
     const config::Key      k    = static_cast<config::Key>(i);
     const config::KeyInfo& ki   = config::info(k);
     const char*            name = number_name(k);
     if (name == nullptr) continue;
-    const std::string key = std::string("cfg_") + ki.name;
-    config::Feature   f   = config::Feature::Count;
+    config::Feature f = config::Feature::Count;
     features::key_feature(k, &f);
+    if (f == config::Feature::Count ? group != Group::Settings : f != feature) continue;
+    const std::string key = std::string("cfg_") + ki.name;
     JsonDocument c;
     c["p"] = "number";
-    if (!offered(f)) {
+    if (!offered) {
       w.component(key.c_str(), c);
       continue;
     }
