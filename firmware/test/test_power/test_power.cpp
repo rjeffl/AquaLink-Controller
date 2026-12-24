@@ -706,6 +706,10 @@ struct Device {
   }
   controller::Snapshot snap() { return ctl().snapshot(now()); }
   Phase phase() { return snap().system.phase; }
+  void  control(ControlMode m) {
+    mode = m;
+    ctl().setControlMode(m);
+  }
   void  set(FeatureMode m) {
     mains = m;
     ctl().setFeature(Feature::Mains, m, now());
@@ -1403,15 +1407,167 @@ void test_control_mode_changes_in_a_shutdown() {
   d.plant.mains = true;
   d.run_s(400);
   d.expect_off("the shutdown ended manual's commands");
-  Device e(ControlMode::Auto);
-  e.open();
-  e.lose();
-  e.ctl().setControlMode(ControlMode::Manual);
-  e.plant.mains = true;
-  e.run_s(400);
-  // UV does come back: the interlock turns `auto` into `on` at the change, as a command in force
-  // (contract §4.0). The valve needs a request.
-  TEST_ASSERT_FALSE(e.k1);
+}
+
+namespace {
+
+// Nothing moves until a command, and then UV and the valve both take one.
+void expect_waits_for_a_command(Device& d) {
+  d.counts();
+  d.run_s(900);
+  TEST_ASSERT_EQUAL(0, d.strikes);
+  TEST_ASSERT_EQUAL(0, d.opens);
+  d.expect_off("it waits for a command");
+  TEST_ASSERT_FALSE(d.snap().system.on);
+  TEST_ASSERT_TRUE(d.snap().uv.mode == interlock::UvMode::Off);
+  TEST_ASSERT_TRUE(d.snap().valve.mode == interlock::ValveMode::Closed || d.mode == ControlMode::Auto);
+  TEST_ASSERT_TRUE(d.ctl().uvCommand(UvCmd::On, d.now()).result == interlock::Result::Accepted);
+  d.run_s(100);
+  TEST_ASSERT_TRUE_MESSAGE(d.ac, "UV can be turned back on");
+  TEST_ASSERT_TRUE(d.ctl().valveCommand(ValveCmd::OpenRequest, d.now()).result ==
+                   interlock::Result::Accepted);
+  d.run_s(5);
+  d.expect_on("and the valve opened");
+}
+
+}  // namespace
+
+// FR-PW5, contract §4.0: `auto` to `manual` in a shutdown leaves UV `off`, so that both wait for a command.
+void test_auto_to_manual_in_a_shutdown() {
+  for (int then = 0; then < 5; ++then) {
+    Device d(ControlMode::Auto);
+    d.open();
+    d.lose();
+    d.run_s(20);
+    d.control(ControlMode::Manual);
+    d.run_s(1);
+    TEST_ASSERT_TRUE(d.phase() == Phase::MainsLoss);
+    TEST_ASSERT_TRUE(d.snap().uv.mode == interlock::UvMode::Off);
+    TEST_ASSERT_TRUE(d.snap().uv.off_reason == interlock::UvOffReason::MainsLoss);
+    TEST_ASSERT_TRUE(d.ctl().interlock().persistedModes().uv == interlock::UvMode::Off);
+    // Back to `auto` before mains returns: the modes stay (contract §4.0), so it waits too.
+    if (then == 1) d.control(ControlMode::Auto);
+    if (then >= 2) d.boot(kKinds[then - 2]);
+    d.run_s(5);
+    d.expect_off();
+    d.plant.mains = true;
+    expect_waits_for_a_command(d);
+  }
+}
+
+// The change at every tick around the shutdown and around the end of it, with the valve still closing or
+// UV inside its minimum on-time. Only a change after the end finds UV wanted, and that's as before.
+void test_auto_to_manual_at_any_instant() {
+  for (bool min_on : {false, true}) {
+    for (uint32_t at = 0; at < 4000; at += 120) {
+      Device d(ControlMode::Auto);
+      d.open();
+      if (min_on) d.fw->cfg.set(Key::UvMinOnS, 3600);
+      d.plant.mains = false;
+      d.run_ms((kDelayS - 1) * 1000 + at);
+      d.control(ControlMode::Manual);
+      d.run_s(5);
+      d.expect_off();
+      d.plant.mains = true;
+      expect_waits_for_a_command(d);
+    }
+  }
+  int waits = 0, comes_back = 0;
+  for (uint32_t at = 0; at < 4000; at += 120) {
+    Device d(ControlMode::Auto);
+    d.open();
+    d.lose();
+    d.run_s(5);
+    d.plant.mains = true;
+    d.run_ms((kRestoreS - 1) * 1000 + at);
+    const bool in_force = d.phase() == Phase::MainsLoss;
+    d.control(ControlMode::Manual);
+    if (in_force) {
+      expect_waits_for_a_command(d);
+    } else {
+      d.run_s(400);
+      TEST_ASSERT_TRUE(d.snap().uv.mode == interlock::UvMode::On);
+      TEST_ASSERT_TRUE(d.ac);
+      TEST_ASSERT_FALSE(d.k1);
+    }
+    (in_force ? waits : comes_back)++;
+  }
+  TEST_ASSERT_GREATER_THAN(5, waits);
+  TEST_ASSERT_GREATER_THAN(5, comes_back);
+}
+
+void test_auto_to_manual_in_a_shutdown_with_a_latch() {
+  for (int then = 0; then < 4; ++then) {
+    Device d(ControlMode::Auto);
+    d.open();
+    d.lose();
+    d.plant.nc_open = true;  // DI 2 reads ready with UV off
+    d.run_s(20);
+    d.plant.nc_open = false;
+    TEST_ASSERT_TRUE(d.ctl().interlock().latched(AlertId::UvSenseFault));
+    d.control(ControlMode::Manual);
+    d.run_s(1);
+    if (then > 0) d.boot(kKinds[then - 1]);
+    d.plant.mains = true;
+    d.counts();
+    d.run_s(600);
+    TEST_ASSERT_TRUE(d.ctl().interlock().latched(AlertId::UvSenseFault));
+    TEST_ASSERT_TRUE(d.ctl().systemCommand(SystemCmd::On, d.now()).result == interlock::Result::Rejected);
+    d.ctl().panelClear(d.now());
+    expect_waits_for_a_command(d);
+  }
+}
+
+// What was off or closed stays so, and an `off` in the shutdown isn't lost by the change.
+void test_auto_to_manual_keeps_what_was_off() {
+  for (bool valve : {false, true}) {
+    Device d(ControlMode::Auto);
+    d.open();
+    d.lose();
+    if (valve) {
+      d.ctl().valveCommand(ValveCmd::Closed, d.now());
+    } else {
+      d.ctl().uvCommand(UvCmd::Off, d.now());
+    }
+    d.control(ControlMode::Manual);
+    d.run_s(5);
+    d.plant.mains = true;
+    expect_waits_for_a_command(d);
+  }
+  // A command after the change and before mains returns still counts: UV only.
+  Device d(ControlMode::Auto);
+  d.open();
+  d.lose();
+  d.control(ControlMode::Manual);
+  d.run_s(1);
+  const auto r = d.ctl().uvCommand(UvCmd::On, d.now());
+  TEST_ASSERT_TRUE(r.result == interlock::Result::Deferred);
+  TEST_ASSERT_EQUAL_STRING("mains_loss", r.reason);
+  d.run_s(100);
+  d.expect_off();
+  d.plant.mains = true;
+  d.run_s(400);
+  TEST_ASSERT_TRUE(d.ac);
+  TEST_ASSERT_FALSE(d.k1);
+}
+
+// Outside a shutdown the change moves nothing: with mains present, in an outage before the delay, and at
+// `observe` past it.
+void test_auto_to_manual_outside_a_shutdown() {
+  for (int when = 0; when < 3; ++when) {
+    Device d(ControlMode::Auto, when == 2 ? FeatureMode::Observe : FeatureMode::On);
+    d.open();
+    d.plant.mains = when == 0;
+    d.run_s(when == 2 ? 100 : 20);
+    d.control(ControlMode::Manual);
+    d.run_s(10);
+    d.expect_on();
+    TEST_ASSERT_TRUE(d.snap().uv.mode == interlock::UvMode::On);
+    TEST_ASSERT_TRUE(d.snap().valve.mode == interlock::ValveMode::OpenRequest);
+    d.plant.mains = true;
+    d.run_s(100);
+    d.expect_on();
+  }
 }
 
 // FR-C9, and a planned restart in the outage.
@@ -1481,6 +1637,11 @@ int main(int, char**) {
   RUN_TEST(test_the_observe_notice_is_never_sent);
   RUN_TEST(test_data_reset_in_an_interlock_test);
   RUN_TEST(test_control_mode_changes_in_a_shutdown);
+  RUN_TEST(test_auto_to_manual_in_a_shutdown);
+  RUN_TEST(test_auto_to_manual_at_any_instant);
+  RUN_TEST(test_auto_to_manual_in_a_shutdown_with_a_latch);
+  RUN_TEST(test_auto_to_manual_keeps_what_was_off);
+  RUN_TEST(test_auto_to_manual_outside_a_shutdown);
   RUN_TEST(test_data_reset_and_restart_in_a_shutdown);
   return UNITY_END();
 }
