@@ -14,7 +14,8 @@
 //   state: no 12 V, not ready, branch dead. So a bus outage past
 //   `valve_fault_debounce_s` latches `valve_branch_fault`: with no inputs, nothing about
 //   the valve can be trusted.
-// - **Pump on/off** is DI 4, the Hawkeye H800 current switch (FR-WP2), until FW-14.
+// - **Pump on/off** is DI 4, the Hawkeye H800 current switch, until the `pump` feature is `on` and
+//   its module reads the CT (FR-WP2).
 // - **Modes** persist in an NVS record, "modes", written whenever the interlock's
 //   modesRevision() moves. Commands are rare, so it's written through. The panel lock (FR-A10) is
 //   in it. A record that's there but can't be read starts off and unlocked, and raises
@@ -36,6 +37,10 @@
 // - **Pressure** (FW-12) is in sensors/analog and sensors/pressure. It runs while the `pressure`
 //   feature measures, before the interlock's inputs have settled too, and its results go only
 //   to the snapshot and the alerts.
+// - **The other feature modules** (FW-33) run the same way: comms/droplet, sensors/pump,
+//   sensors/temperature, sensors/power, logic/leaks and storage/capture. Each has its own small
+//   function below, so tasks that build them don't edit the same lines. sensors/analog runs while
+//   any of `pressure`, `pump` and `temperature` measures.
 // - **No method here clears a latch except panelClear() and panelClearShown()**, which the ui
 //   task's confirmed clear calls (FR-UI3). Commands pass straight to the interlock, which refuses.
 
@@ -43,16 +48,23 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <type_traits>
 
 #include "clock/clock.h"
 #include "config/config.h"
+#include "comms/droplet.h"
 #include "logic/alerts.h"
 #include "logic/interlock.h"
 #include "logic/lamp.h"
+#include "logic/leaks.h"
 #include "logic/spare_io.h"
 #include "logic/warm_reset.h"
 #include "sensors/analog.h"
+#include "sensors/power.h"
 #include "sensors/pressure.h"
+#include "sensors/pump.h"
+#include "sensors/temperature.h"
+#include "storage/capture.h"
 #include "storage/nvs_store.h"
 
 namespace aqualink::controller {
@@ -98,7 +110,7 @@ struct Snapshot {
   interlock::UvView     uv;
   interlock::ValveView  valve;
   lamp::View            lamp;
-  int8_t                pump_on;        // 1, 0, or -1 for null (DI 4 invalid or branch lost)
+  int8_t                pump_on;        // 1, 0, or -1 for null (sensors/pump.h has the source)
   int8_t                mains;          // 1, 0, or -1 (DI 3 invalid)
   alerts::Rollup        rollup;
   char                  rollup_reason[96];
@@ -118,7 +130,20 @@ struct Snapshot {
   uint8_t               di_levels;
   uint8_t               di_valid;
   pressure::View        pressure;     // all zero while the `pressure` feature is off
+  // Each reads unknown while its feature is off.
+  droplet::View         droplet;
+  pump::View            pump;
+  temperature::View     temperature;
+  power::View           power;
+  leaks::View           leaks;
+  capture::View         capture;
 };
+// The tasks pass it through FreeRTOS queues, which copy bytes.
+static_assert(std::is_trivially_copyable<Snapshot>::value, "Snapshot goes through queues");
+
+// `reset_baseline`'s target (contract §4.4).
+enum class Baseline : uint8_t { PumpStart, PumpCurrent, AwayDecay, DpOffset, Count };
+const char* wire(Baseline b);  // "pump_start" | "pump_current" | "away_decay" | "dp_offset"
 
 class Controller {
  public:
@@ -135,10 +160,10 @@ class Controller {
   // One logic tick with the latest debounced inputs.
   void tick(const DiFrame& di, Now now);
 
-  // Pressure (FR-P1 to FR-P9), after tick(): every Waveshare frame in order, then one
-  // pressureTick() with the same millisecond clock. Both do nothing while `pressure` is off.
-  void pressureFrame(const analog::Frame& f);
-  void pressureTick(uint32_t t_ms, Now now);
+  // The feature modules, after tick(): every Waveshare frame in order, then one featureTick() with
+  // the same millisecond clock. A module whose feature is off isn't called.
+  void analogFrame(const analog::Frame& f);
+  void featureTick(uint32_t t_ms, Now now);
 
   interlock::Outputs outputs() const;
   // The same with K2-K4.
@@ -156,6 +181,10 @@ class Controller {
   interlock::CmdResult settingCommand(const config::SettingChange& c, Now now);
   interlock::CmdResult spareCommand(config::Spare relay, bool on);  // §4.2a
   bool                 lampReplaced(Now now);
+  // Contract §4.4, §4.5. `rejected` with `unknown_value` until their tasks ship (FW-16, FW-17).
+  interlock::CmdResult hydrantCommand(bool on, Now now);
+  interlock::CmdResult filterReplaced(Now now);
+  interlock::CmdResult resetBaseline(Baseline b, Now now);
   alerts::AckResult    ack(alerts::AlertId id, alerts::AckSource src, Now now);
   size_t               ackAllInfo(alerts::AckSource src, Now now);
   // Operating settings: `cmd/setting` and the console (FR-C1, contract §4.6a).
@@ -171,7 +200,7 @@ class Controller {
   // FR-A9, FR-DI4, the same rule. Disabling a relay that's on turns it off.
   void                 setSpareEnabled(config::Spare s, bool on);
   // FR-PW4: the power module's mains-loss decision (FW-15). features::mains_loss_hold() lets it
-  // reach the interlock only with `mains` at `on`.
+  // reach the interlock only with `mains` at `on`. Nothing calls it before FW-15.
   void                 requestMainsLoss(bool lost) { mains_loss_request_ = lost; }
 
   // `cmd/config` (contract §4.6): all the changes or none. Rejected with `out_of_range` and the
@@ -251,7 +280,23 @@ class Controller {
   void              followReopen();
   uint8_t           spareRelays() const;
   int8_t            pumpOn() const;  // Snapshot::pump_on
-  bool              pressureMeasures() const;
+  int8_t            pumpDi4() const;
+  bool              measures(config::Feature f) const;
+  bool              analogMeasures() const;
+  bool              railWatched() const;
+  bool              leaksMeasure() const;
+  // One per feature module, in featureTick()'s order.
+  void              dropletTick(uint32_t t_ms, Now now);
+  void              pumpTick(uint32_t t_ms, Now now);
+  void              pressureTick(Now now);
+  void              temperatureTick(uint32_t t_ms, Now now);
+  void              mainsTick(uint32_t t_ms, Now now);
+  void              leaksTick(uint32_t t_ms, Now now);
+  void              captureTick(uint32_t t_ms, Now now);
+  void              stopFeature(config::Feature f, Now now);
+  bool              forgetFeatures(Now now);  // FR-C9
+  bool              flushFeatures(Now now);
+  void              viewFeatures(Snapshot* s) const;
 
   config::Config&        cfg_;
   storage::Backend&      be_;
@@ -262,6 +307,12 @@ class Controller {
   spare::Relays          spares_;
   analog::FrontEnd       analog_;
   pressure::Pipeline     pressure_;
+  droplet::Monitor       droplet_;
+  pump::Monitor          pump_;
+  temperature::Monitor   temperature_;
+  power::Monitor         power_;
+  leaks::Monitor         leaks_;
+  capture::Recorder      capture_;
 
   BootReason boot_reason_  = BootReason::PowerOn;
   bool       started_      = false;

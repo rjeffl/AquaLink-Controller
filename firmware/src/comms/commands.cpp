@@ -10,6 +10,7 @@
 #include <cstring>
 #include <initializer_list>
 
+#include "logic/controller.h"
 #include "logic/interlock.h"
 
 namespace aqualink::comms {
@@ -66,6 +67,13 @@ Inbound system(const uint8_t* p, size_t len) {
   using interlock::SystemCmd;
   if (bare_is(p, len, "on"))  return with(Action::System, static_cast<uint8_t>(SystemCmd::On));
   if (bare_is(p, len, "off")) return with(Action::System, static_cast<uint8_t>(SystemCmd::Off));
+  return reject("malformed");
+}
+
+// §4.5.
+Inbound hydrant(const uint8_t* p, size_t len) {
+  if (bare_is(p, len, "on"))  return with(Action::Hydrant, 1);
+  if (bare_is(p, len, "off")) return with(Action::Hydrant, 0);
   return reject("malformed");
 }
 
@@ -189,7 +197,17 @@ Inbound service(const uint8_t* p, size_t len) {
   }
   if (std::strcmp(a, "ack_info_alerts") == 0) return with(Action::AckInfoAlerts);
   if (std::strcmp(a, "lamp_replaced") == 0) return with(Action::LampReplaced);
-  // filter_replaced and reset_baseline are Phase 2; anything else is unknown.
+  if (std::strcmp(a, "filter_replaced") == 0) return with(Action::FilterReplaced);
+  if (std::strcmp(a, "reset_baseline") == 0) {
+    JsonVariantConst target = doc["target"];
+    if (!target.is<const char*>()) return reject("malformed");
+    for (uint8_t i = 0; i < static_cast<uint8_t>(controller::Baseline::Count); ++i) {
+      if (std::strcmp(target.as<const char*>(),
+                      controller::wire(static_cast<controller::Baseline>(i))) == 0) {
+        return with(Action::ResetBaseline, i);
+      }
+    }
+  }
   return reject("unknown_value");
 }
 
@@ -250,7 +268,8 @@ Inbound validate(const char* rel_topic, const uint8_t* payload, size_t len, bool
   if (config && set != nullptr) return config_values(payload, len, set);
   config::Spare relay;
   if (spare_topic(rel_topic, &relay)) return spare_relay(relay, payload, len);
-  // cmd/hydrant (2) and anything unlisted.
+  if (std::strcmp(rel_topic, "cmd/hydrant") == 0) return hydrant(payload, len);
+  // Anything unlisted.
   return reject("unknown_value");
 }
 

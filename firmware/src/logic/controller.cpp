@@ -74,6 +74,17 @@ const char* wire(BootReason r) {
   return "other";
 }
 
+const char* wire(Baseline b) {
+  switch (b) {
+    case Baseline::PumpStart:   return "pump_start";
+    case Baseline::PumpCurrent: return "pump_current";
+    case Baseline::AwayDecay:   return "away_decay";
+    case Baseline::DpOffset:    return "dp_offset";
+    case Baseline::Count:       break;
+  }
+  return "";
+}
+
 Controller::Controller(config::Config& cfg, storage::Backend& backend,
                        alerts::AlertRegistry& alerts)
     : cfg_(cfg),
@@ -84,7 +95,12 @@ Controller::Controller(config::Config& cfg, storage::Backend& backend,
       lamp_(cfg, backend, alerts),
       spares_(cfg),
       analog_(cfg, alerts),
-      pressure_(cfg, backend, alerts, analog_) {}
+      pressure_(cfg, backend, alerts, analog_),
+      droplet_(cfg),
+      pump_(cfg, backend, alerts, analog_),
+      temperature_(cfg, alerts, analog_),
+      power_(cfg, backend, alerts),
+      leaks_(cfg, backend, alerts) {}
 
 void Controller::Retry::failed(uint32_t mono_s) {
   uint32_t wait = kRetryMinS;
@@ -318,6 +334,9 @@ void Controller::begin(BootReason reason, const storage::LoadReport& cfg_report,
 
   lamp_.begin(now, held.uv_power);
   pressure_.begin(now);
+  pump_.begin(now);
+  power_.begin(now);
+  leaks_.begin(now);
 
   if (reason == BootReason::Watchdog || reason == BootReason::Panic ||
       reason == BootReason::Brownout) {
@@ -396,31 +415,171 @@ void Controller::tick(const DiFrame& di, Now now) {
   driven_valve_ = ilk_.outputs().valve_relay;
 }
 
-// FW-14 and FW-24 also need analog_. They then have to run it, and stop it, by whether any of
-// the three features measures (sensors/analog.h).
-bool Controller::pressureMeasures() const {
-  return features::measures(cfg_, config::Feature::Pressure);
+// --- the feature modules ------------------------------------------------------------------
+// Nothing in this section reaches the interlock.
+
+bool Controller::measures(config::Feature f) const { return features::measures(cfg_, f); }
+
+// The Waveshare's shared health (sensors/analog.h), as contract §5.4 lists `modbus_comm`.
+bool Controller::analogMeasures() const {
+  return measures(config::Feature::Pressure) || measures(config::Feature::Pump) ||
+         measures(config::Feature::Temperature);
 }
 
-void Controller::pressureFrame(const analog::Frame& f) {
-  if (!pressureMeasures()) return;
+// The features of `transducer_rail` (§5.4). The CT doesn't use the rail.
+bool Controller::railWatched() const {
+  return measures(config::Feature::Pressure) || measures(config::Feature::Temperature);
+}
+
+bool Controller::leaksMeasure() const {
+  return measures(config::Feature::Droplet) || measures(config::Feature::Pressure);
+}
+
+void Controller::analogFrame(const analog::Frame& f) {
+  if (!analogMeasures()) return;
   analog_.sample(f);
-  pressure_.sample(f);
+  if (measures(config::Feature::Pressure)) pressure_.sample(f);
+  if (measures(config::Feature::Pump)) pump_.sample(f);
+  if (measures(config::Feature::Temperature)) temperature_.sample(f);
+  capture_.sample(f);
 }
 
-void Controller::pressureTick(uint32_t t_ms, Now now) {
-  if (!pressureMeasures()) return;
-  // DI 4 until FW-14 reads the CT (FR-P9). No flow until FW-13, so FR-P7 uses its longer dwell.
+// Each module before the ones that read it.
+void Controller::featureTick(uint32_t t_ms, Now now) {
+  if (analogMeasures()) analog_.tick(t_ms, now);
+  if (measures(config::Feature::Droplet)) dropletTick(t_ms, now);
+  if (measures(config::Feature::Pump)) pumpTick(t_ms, now);
+  if (measures(config::Feature::Pressure)) pressureTick(now);
+  if (measures(config::Feature::Temperature)) temperatureTick(t_ms, now);
+  if (measures(config::Feature::Mains)) mainsTick(t_ms, now);
+  if (leaksMeasure()) leaksTick(t_ms, now);
+  if (analogMeasures()) captureTick(t_ms, now);
+}
+
+void Controller::dropletTick(uint32_t t_ms, Now now) {
+  droplet::Inputs in;
+  in.t_ms = t_ms;
+  if (measures(config::Feature::Pressure)) {
+    const pressure::View v = pressure_.view();
+    if (v.dp_valid) in.dp_psi = v.dp;
+    in.stable = v.stable;
+  }
+  droplet_.tick(in, now);
+}
+
+void Controller::pumpTick(uint32_t t_ms, Now now) {
+  pump::Inputs in;
+  in.t_ms = t_ms;
+  in.di4  = pumpDi4();
+  if (measures(config::Feature::Pressure)) {
+    const pressure::Channel p1 = pressure_.view().p[0];
+    if (p1.valid) in.p1_psi = p1.psi;
+  }
+  pump_.tick(in, now);
+}
+
+void Controller::pressureTick(Now now) {
   pressure::Inputs in;
   const int8_t     pump = pumpOn();
   in.pump = pump < 0 ? pressure::Pump::Unknown : pump ? pressure::Pump::On : pressure::Pump::Off;
-  analog_.tick(t_ms, now);
+  if (measures(config::Feature::Droplet)) {
+    const droplet::View d = droplet_.view();
+    in.droplet_fresh      = d.fresh == 1;
+    in.flow_gpm           = d.flow_gpm;
+  }
   pressure_.tick(in, now);
 }
 
-int8_t Controller::pumpOn() const {
+void Controller::temperatureTick(uint32_t t_ms, Now now) { temperature_.tick(t_ms, now); }
+
+// INERT until FW-15: its decision would go to requestMainsLoss(), and nothing makes one.
+void Controller::mainsTick(uint32_t t_ms, Now now) {
+  power::Inputs in;
+  in.t_ms = t_ms;
+  in.di3  = !(di_.valid & kDiMains) ? -1 : (di_.levels & kDiMains) ? 1 : 0;
+  power_.tick(in, now);
+}
+
+void Controller::leaksTick(uint32_t t_ms, Now now) {
+  leaks::Inputs in;
+  in.t_ms    = t_ms;
+  in.pump_on = pumpOn();
+  if (measures(config::Feature::Droplet)) in.droplet = droplet_.view();
+  if (measures(config::Feature::Pressure)) in.pressure = pressure_.view();
+  in.valve_powered = ilk_.valveView(now).state == interlock::ValveState::Open;
+  leaks_.tick(in, now);
+}
+
+void Controller::captureTick(uint32_t t_ms, Now now) { capture_.tick(t_ms, now); }
+
+// `f` has just gone off.
+void Controller::stopFeature(config::Feature f, Now now) {
+  switch (f) {
+    case config::Feature::Pressure:
+      pressure_.flush(now);  // nothing ticks it from here on
+      pressure_.stop(now);
+      break;
+    case config::Feature::Pump:
+      pump_.flush(now);
+      pump_.stop(now);
+      break;
+    case config::Feature::Mains:
+      power_.flush(now);
+      power_.stop(now);
+      break;
+    case config::Feature::Droplet:     droplet_.stop(now);     break;
+    case config::Feature::Temperature: temperature_.stop(now); break;
+    case config::Feature::Count:       break;
+  }
+  if (!leaksMeasure()) {
+    leaks_.flush(now);
+    leaks_.stop(now);
+  }
+  if (!analogMeasures()) {
+    capture_.stop(now);
+    analog_.stop(now);
+  }
+}
+
+bool Controller::forgetFeatures(Now now) {
+  bool ok = pressure_.forget(now);
+  ok      = pump_.forget(now) && ok;
+  ok      = power_.forget(now) && ok;
+  ok      = leaks_.forget(now) && ok;
+  ok      = capture_.forget(now) && ok;
+  return ok;
+}
+
+bool Controller::flushFeatures(Now now) {
+  bool ok = pressure_.flush(now);
+  ok      = pump_.flush(now) && ok;
+  ok      = power_.flush(now) && ok;
+  ok      = leaks_.flush(now) && ok;
+  return ok;
+}
+
+void Controller::viewFeatures(Snapshot* s) const {
+  if (measures(config::Feature::Pressure)) s->pressure = pressure_.view();
+  if (measures(config::Feature::Droplet)) s->droplet = droplet_.view();
+  if (measures(config::Feature::Pump)) s->pump = pump_.view();
+  if (measures(config::Feature::Temperature)) s->temperature = temperature_.view();
+  if (measures(config::Feature::Mains)) s->power = power_.view();
+  if (leaksMeasure()) s->leaks = leaks_.view();
+  s->capture = capture_.view();
+}
+
+int8_t Controller::pumpDi4() const {
   const bool branch = (di_.valid & kDiBranch) && (di_.levels & kDiBranch);
   return !(di_.valid & kDiPump) || !branch ? -1 : (di_.levels & kDiPump) ? 1 : 0;
+}
+
+// FR-WP2: DI 4 until the feature is `on` and the CT is being read.
+int8_t Controller::pumpOn() const {
+  if (cfg_.feature(config::Feature::Pump) == config::FeatureMode::On) {
+    const pump::View v = pump_.view();
+    if (v.source == pump::Source::Ct) return v.running;
+  }
+  return pumpDi4();
 }
 
 interlock::Outputs Controller::outputs() const {
@@ -546,6 +705,17 @@ void Controller::setSpareEnabled(config::Spare s, bool on) {
 
 bool Controller::lampReplaced(Now now) { return lamp_.replaced(now); }
 
+// Contract §4.7: a later phase's action, until its task ships.
+interlock::CmdResult Controller::hydrantCommand(bool, Now) {
+  return {interlock::Result::Rejected, "unknown_value"};
+}
+interlock::CmdResult Controller::filterReplaced(Now) {
+  return {interlock::Result::Rejected, "unknown_value"};
+}
+interlock::CmdResult Controller::resetBaseline(Baseline, Now) {
+  return {interlock::Result::Rejected, "unknown_value"};
+}
+
 alerts::AckResult Controller::ack(alerts::AlertId id, alerts::AckSource src, Now now) {
   return alerts_.ack(id, src, now);
 }
@@ -562,12 +732,10 @@ void Controller::setControlMode(config::ControlMode m) {
 
 void Controller::setFeature(config::Feature f, config::FeatureMode m, Now now) {
   if (cfg_.feature(f) == m) return;
+  const bool rail = railWatched();
   cfg_.setFeature(f, m);
-  if (f == config::Feature::Pressure && m == config::FeatureMode::Off) {
-    pressure_.flush(now);  // nothing ticks it from here on
-    pressure_.stop(now);
-    analog_.stop(now);
-  }
+  if (m == config::FeatureMode::Off) stopFeature(f, now);
+  if (!rail && railWatched()) analog_.rewatchRail();
   features::apply(cfg_, alerts_, now);
   LOG_I(kTag, "feature %s=%s", config::wire(f), config::wire(m));
 }
@@ -599,9 +767,9 @@ bool Controller::benchDataReset(Now now) {
   const config::ChannelCal none{};
   for (size_t ch = 0; ch < config::kCalChannels; ++ch) cfg_.setCalibration(ch, none);
   LOG_W(kTag, "bench data reset");
-  const bool zeros = pressure_.forget(now);
+  const bool learned = forgetFeatures(now);
   ilk_.forgetTest();  // written on the next tick
-  return lamp_.forget(now) && zeros;
+  return lamp_.forget(now) && learned;
 }
 
 void Controller::panelClear(Now now) { ilk_.panelClear(now); }
@@ -632,7 +800,7 @@ uint32_t Controller::requestRestart(Now now) {
 
 bool Controller::flush(Now now) {
   bool ok = lamp_.flush(now);
-  ok      = pressure_.flush(now) && ok;
+  ok      = flushFeatures(now) && ok;
   saveModes(now, true);
   saveLatches(now, true);
   ok = ok && !modesUnsaved() && !latches_.unsaved();
@@ -671,7 +839,7 @@ Snapshot Controller::snapshot(Now now) const {
   s.restart_s     = restart_wanted_ ? static_cast<int32_t>(ilk_.restartHoldLeft(now)) : -1;
   s.di_levels     = di_.levels;
   s.di_valid      = di_.valid;
-  if (pressureMeasures()) s.pressure = pressure_.view();
+  viewFeatures(&s);
   return s;
 }
 

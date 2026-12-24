@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <string>
 
 #include "config/config.h"
 #include "logic/interlock.h"
@@ -80,6 +81,80 @@ void add_alert(JsonArray arr, const alerts::AlertRecord& r) {
   o["reason"] = r.reason;  // copied
 }
 
+// 1, 0, or -1 for null.
+template <typename V>
+void tri_or_null(V v, int8_t value) {
+  set_or_null(v, value >= 0, value == 1);
+}
+
+// Negative: null.
+template <typename V>
+void count_or_null(V v, int32_t value) {
+  set_or_null(v, value >= 0, value);
+}
+
+template <typename V>
+void time_or_null(V v, int64_t unix_s) {
+  char ts[24];
+  if (iso8601(unix_s, ts, sizeof ts)) {
+    v = ts;  // copied
+  } else {
+    v = nullptr;
+  }
+}
+
+// §3.4's phase 2 fields.
+void add_pump_metrics(JsonDocument& doc, const pump::View& v, bool compare) {
+  number_or_null(doc["current_a"], true, v.current_a, compare ? 5 : 100);  // deadband 0.2 A
+  tri_or_null(doc["ct_valid"], v.ct_valid);
+  count_or_null(doc["cycles_today"], v.cycles_today);
+  number_or_null(doc["cycles_per_h"], true, v.cycles_per_h, 10);
+  if (!compare) {
+    if (std::isnan(v.run_h_total)) {
+      doc["run_h_total"] = nullptr;
+    } else {
+      doc["run_h_total"] = std::round(v.run_h_total * 100) / 100;
+    }
+  }
+  count_or_null(doc["starts_total"], v.starts_total);
+  count_or_null(doc["mean_cycle_s"], v.mean_cycle_s);
+  if (!compare) number_or_null(doc["duty_pct"], true, v.duty_pct, 10);
+  if (v.last_start.have) {
+    JsonObject o = doc["last_start"].to<JsonObject>();
+    number_or_null(o["surge_peak_a"], true, v.last_start.surge_peak_a, 100);
+    o["surge_peak_clipped"] = v.last_start.surge_peak_clipped;
+    count_or_null(o["surge_ms"], v.last_start.surge_ms);
+    count_or_null(o["surges"], v.last_start.surges);
+  } else {
+    doc["last_start"] = nullptr;
+  }
+  if (v.last_cycle.have) {
+    const pump::Cycle& c = v.last_cycle;
+    JsonObject         o = doc["last_cycle"].to<JsonObject>();
+    time_or_null(o["start_ts"], c.start_unix_s);
+    count_or_null(o["run_s"], c.run_s);
+    number_or_null(o["steady_a"], true, c.steady_a, 100);
+    number_or_null(o["steady_dev_a"], true, c.steady_dev_a, 1000);
+    number_or_null(o["steady_max_a"], true, c.steady_max_a, 100);
+    number_or_null(o["p1_start_psi"], true, c.p1_start_psi, 100);
+    number_or_null(o["p1_end_psi"], true, c.p1_end_psi, 100);
+    number_or_null(o["rise_psi_s"], true, c.rise_psi_s, 1000);
+  } else {
+    doc["last_cycle"] = nullptr;
+  }
+  if (v.baseline.cycles_learned >= 0) {
+    JsonObject o = doc["baseline"].to<JsonObject>();
+    number_or_null(o["surge_peak_a"], true, v.baseline.surge_peak_a, 100);
+    count_or_null(o["surge_ms"], v.baseline.surge_ms);
+    number_or_null(o["steady_a"], true, v.baseline.steady_a, 100);
+    number_or_null(o["steady_dev_a"], true, v.baseline.steady_dev_a, 1000);
+    o["cycles_learned"] = v.baseline.cycles_learned;
+  } else {
+    doc["baseline"] = nullptr;
+  }
+  doc["ext"].to<JsonObject>();
+}
+
 }  // namespace
 
 size_t build_uv(const controller::Snapshot& s, char* out, size_t cap, bool compare) {
@@ -138,9 +213,12 @@ size_t build_pump(const controller::Snapshot& s, char* out, size_t cap, bool com
   JsonDocument doc;
   if (!compare) stamp(doc, s.mono_s, s.unix_s);
   set_or_null(doc["running"], s.pump_on >= 0, s.pump_on == 1);
-  doc["source"] = "di4";
+  doc["source"] = pump::wire(s.pump.source);
   const bool di4_valid = (s.di_valid & controller::kDiPump) != 0;
   set_or_null(doc["legacy_switch"], di4_valid, (s.di_levels & controller::kDiPump) != 0);
+  if (s.features[static_cast<size_t>(config::Feature::Pump)] != config::FeatureMode::Off) {
+    add_pump_metrics(doc, s.pump, compare);
+  }
   return emit(doc, out, cap);
 }
 
@@ -214,7 +292,18 @@ size_t build_pressure(const controller::Snapshot& s, char* out, size_t cap) {
   number_or_null(doc["dp_offset_psi"], v.have_offset, v.dp_offset, kPsi);
   number_or_null(doc["rail_v"], v.rail_valid, v.rail_v, kMilli);
   doc["stable"]   = v.stable;
-  doc["interval"] = nullptr;  // FW-13
+  const droplet::Interval& iv = s.droplet.interval;
+  if (iv.seq != 0) {
+    JsonObject o = doc["interval"].to<JsonObject>();
+    o["seq"]     = iv.seq;
+    time_or_null(o["end_ts"], iv.end_unix_s);
+    number_or_null(o["dur_s"], true, iv.dur_s, 10);
+    number_or_null(o["flow_gpm"], true, iv.flow_gpm, 1000);
+    number_or_null(o["dp_mean_psi"], true, iv.dp_mean_psi, kPsi);
+    o["qualifying"] = iv.qualifying;
+  } else {
+    doc["interval"] = nullptr;
+  }
   return emit(doc, out, cap);
 }
 
@@ -222,6 +311,61 @@ size_t build_anomaly(const controller::Snapshot& s, char* out, size_t cap, bool 
   JsonDocument doc;
   if (!compare) stamp(doc, s.mono_s, s.unix_s);
   enum_or_null(doc["low_pressure"], pressure::wire(s.pressure.low));
+  const leaks::View& l = s.leaks;
+  tri_or_null(doc["unmetered_draw"], l.unmetered_draw);
+  if (!compare) count_or_null(doc["unmetered_draw_s"], l.unmetered_draw_s);
+  tri_or_null(doc["hydrant"], l.hydrant);
+  if (!compare) count_or_null(doc["hydrant_expires_s"], l.hydrant_expires_s);
+  number_or_null(doc["decay_psi_min"], true, l.decay_psi_min, compare ? 10 : 1000);
+  if (l.away.have) {
+    JsonObject o = doc["away_decay"].to<JsonObject>();
+    time_or_null(o["start_ts"], l.away.start_unix_s);
+    count_or_null(o["dur_s"], l.away.dur_s);
+    number_or_null(o["drop_psi"], true, l.away.drop_psi, 100);
+    number_or_null(o["rate_psi_min"], true, l.away.rate_psi_min, 1000);
+    number_or_null(o["baseline_psi_min"], true, l.away.baseline_psi_min, 1000);
+    tri_or_null(o["exceeded"], l.away.exceeded);
+  } else {
+    doc["away_decay"] = nullptr;
+  }
+  const droplet::View& d = s.droplet;
+  JsonObject           o = doc["droplet"].to<JsonObject>();
+  tri_or_null(o["fresh"], d.fresh);
+  if (!compare) {
+    count_or_null(o["state_age_s"], d.state_age_s);
+    count_or_null(o["health_age_s"], d.health_age_s);
+  }
+  number_or_null(o["flow_gpm"], true, d.flow_gpm, 1000);
+  return emit(doc, out, cap);
+}
+
+size_t build_power(const controller::Snapshot& s, char* out, size_t cap, bool compare) {
+  const power::View& v = s.power;
+  JsonDocument       doc;
+  if (!compare) stamp(doc, s.mono_s, s.unix_s);
+  tri_or_null(doc["mains"], v.mains);
+  if (!compare) count_or_null(doc["mains_absent_s"], v.mains_absent_s);
+  tri_or_null(doc["mains_loss_shutdown"], v.mains_loss_shutdown);
+  count_or_null(doc["last_ride_through_s"], v.last_ride_through_s);
+  enum_or_null(doc["last_ride_through_end"], power::wire(v.last_ride_through_end));
+  count_or_null(doc["ride_throughs"], v.ride_throughs);
+  number_or_null(doc["enclosure_f"], true, v.enclosure_f, compare ? 1 : 10);
+  number_or_null(doc["vin_v"], true, v.vin_v, compare ? 5 : 100);
+  return emit(doc, out, cap);
+}
+
+size_t build_temperature(const controller::Snapshot& s, char* out, size_t cap, bool compare) {
+  JsonDocument doc;
+  if (!compare) stamp(doc, s.mono_s, s.unix_s);
+  JsonDocument faults;
+  for (size_t i = 0; i < temperature::kProbes; ++i) {
+    const temperature::Reading& r    = s.temperature.p[i];
+    const std::string           name = temperature::wire(static_cast<temperature::Probe>(i));
+    number_or_null(doc[name + "_f"], r.fault == temperature::Fault::None, r.f,
+                   compare ? 2 : 10);  // deadband 0.5 °F
+    enum_or_null(faults[name], temperature::wire(r.fault));
+  }
+  doc["faults"] = faults;
   return emit(doc, out, cap);
 }
 

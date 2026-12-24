@@ -42,6 +42,7 @@ enum class Key : uint8_t {
   ValveMinOpenS,
   PStableBandPsi, PAutozeroMaxPsi, LpHoldS, AiFrozenS,
   InterlockTestS,
+  UvChamberHighF,
   Count
 };
 

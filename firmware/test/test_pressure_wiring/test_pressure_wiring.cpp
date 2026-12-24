@@ -89,9 +89,9 @@ struct Unit {
   }
   void tick() {
     ctl.tick(DiFrame{di.levels(), di.valid()}, now());
-    for (const analog::Frame& f : queue) ctl.pressureFrame(f);
+    for (const analog::Frame& f : queue) ctl.analogFrame(f);
     queue.clear();
-    ctl.pressureTick(ms, now());
+    ctl.featureTick(ms, now());
   }
   void run_s(uint32_t s) {
     for (uint32_t i = 0; i < s * 25; ++i) step();

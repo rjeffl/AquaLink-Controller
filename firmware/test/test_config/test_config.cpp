@@ -57,7 +57,14 @@ void test_every_default_is_in_range_and_unique_ids() {
     TEST_ASSERT_TRUE(key_for_store_id(ki.store_id, &parsed));
     TEST_ASSERT_TRUE(parsed == k);
   }
-  TEST_ASSERT_EQUAL(46, kKeyCount);
+  TEST_ASSERT_EQUAL(47, kKeyCount);
+  // FR-T4: no default, so no alert until it's set.
+  Config c;
+  TEST_ASSERT_FALSE(c.isSet(Key::UvChamberHighF));
+  TEST_ASSERT_TRUE(check(Key::UvChamberHighF, 70) == SetError::Ok);
+  TEST_ASSERT_TRUE(check(Key::UvChamberHighF, 160) == SetError::Ok);
+  TEST_ASSERT_TRUE(check(Key::UvChamberHighF, 69) == SetError::OutOfRange);
+  TEST_ASSERT_TRUE(check(Key::UvChamberHighF, 161) == SetError::OutOfRange);
   Key k = Key::Buzzer;
   TEST_ASSERT_FALSE(parse_key("uv_warmup_timeout", &k));
   TEST_ASSERT_FALSE(key_for_store_id(0, &k));

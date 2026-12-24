@@ -38,6 +38,9 @@ enum class Action : uint8_t {
   Config,        // the changes are in the ConfigSet
   System,        // arg: interlock::SystemCmd
   Setting,       // setting
+  Hydrant,       // arg: 1 on, 0 off
+  FilterReplaced,
+  ResetBaseline,  // arg: controller::Baseline
 };
 
 // A whole `cmd/config` message: every value already checked against its type and range.

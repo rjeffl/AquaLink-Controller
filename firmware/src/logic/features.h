@@ -16,7 +16,7 @@
 // - Run the module, and publish its topics, only while measures() is true.
 // - Raise its alerts in the registry as usual. gate() already drops or mutes them; give a new
 //   alert its row in features.cpp and contract §5.4.
-// - Give its Discovery rows the feature (comms/discovery.cpp), and a new §4.6 key its feature
+// - Put its Discovery rows in the feature's table (comms/discovery.cpp), and a new §4.6 key its feature
 //   in key_feature().
 // - Clear what it learns or counts in Controller::benchDataReset() (FR-C9).
 // - Pass nothing to logic/interlock.
