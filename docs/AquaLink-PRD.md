@@ -15,6 +15,8 @@ below are not used in this document)
 > **Changes from v0.35.** What building the mains-loss shutdown and leak detection settled (FW-15, FW-16). Neither has
 > run on hardware yet.
 > - **Outages:** when one ends, and what an unknown DI 3, a reset or a change of the `mains` setting does (FR-PW1, FR-PW4).
+> - **Recovery with a fault latched** brings UV back and keeps the valve closed. The PRD said that the fault blocks all of
+>   it. The firmware has always held only the valve (FR-PW5).
 > - **Recovery** in `manual` waits for a command, also when the mode changes during the shutdown (FR-PW5).
 > - **Ride-through:** which outages are recorded (FR-PW6).
 > - **The night leak alert** waits until an unmetered draw has lasted 5 minutes, a new setting (FR-D3). This changes a
@@ -944,7 +946,8 @@ feature at `on` (FR-C8).
   with mains out can strike the lamp and then cut it.
 
 **FR-PW5.** On mains restore, run a defined recovery: verify sensors, power UV, await ready, then
-return the valve to `auto`. A latched fault from §5.4 blocks recovery. In `manual`, UV and the valve stay off until each gets
+return the valve to `auto`. A latched fault from §5.4 or §5.5 blocks the valve
+only: UV comes back in `auto`, and the valve stays closed until the panel clears the fault. In `manual`, UV and the valve stay off until each gets
 a command. That's also so when the mode changes from `auto` to `manual` during the shutdown.
 
 **FR-PW6. Passive UPS health.** Time every ride-through — how long the UPS carried the load before
