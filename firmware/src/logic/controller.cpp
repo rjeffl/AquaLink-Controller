@@ -538,7 +538,7 @@ void Controller::stopFeature(config::Feature f, Now now) {
       pump_.stop(now);
       break;
     case config::Feature::Mains:
-      power_.stop(now);  // saves too
+      power_.stop(now, retryAllowed());  // saves too
       requestMainsLoss(power_.shutdown());  // or it would fire again at the change back to `on`
       break;
     case config::Feature::Droplet:     droplet_.stop(now);     break;

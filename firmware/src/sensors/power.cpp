@@ -116,14 +116,14 @@ void Monitor::tell(Told what, clock::Now now) {
   if (what == Told::Nothing) return;
   alerts_.raise(AlertId::MainsLossShutdown, alerts::Severity::Alarm,
                 what == Told::Did ? "Mains is out: valve closed, UV off"
-                                  : "Mains is out past the delay. Not acting: mains isn't on",
+                                  : "Mains is out past the delay. Set to observe: nothing closed",
                 now);
 }
 
 void Monitor::tick(const Inputs& in, clock::Now now) {
   // First, with what the last tick decided: the relays have gone out since (app/tasks.cpp).
   if (in.may_write && (dirty_ || unread_) &&
-      (urgent_ || !tried_ || now.mono_s - last_commit_s_ >= kCommitIntervalS)) {
+      (urgent_ || !tried_ || now.mono_s - last_commit_s_ >= wait_s_)) {
     commit(now);
   }
 
@@ -182,7 +182,7 @@ void Monitor::publish(int8_t di3, uint32_t t_ms) {
   view_.vin_v       = v >= kMinV && v <= kMaxV ? v : NAN;
 }
 
-void Monitor::stop(clock::Now now) {
+void Monitor::stop(clock::Now now, bool may_write) {
   setShutdown(false);
   tell(Told::Nothing, now);
   if (gen_told_) alerts_.resolve(AlertId::GeneratorFail, now);
@@ -191,7 +191,7 @@ void Monitor::stop(clock::Now now) {
   absent_ms_  = 0;
   present_ms_ = 0;
   view_       = View{};
-  flush(now);  // nothing ticks it from here on
+  if (may_write) flush(now);  // nothing ticks it from here on
 }
 
 // Adds the record to what's been counted since boot, which is nothing the first time. `*shutdown`: it
@@ -226,15 +226,27 @@ bool Monitor::load(bool* shutdown) {
   return true;
 }
 
+void Monitor::saved() {
+  failed_ = false;
+  wait_s_ = kCommitIntervalS;
+}
+
 bool Monitor::commit(clock::Now now) {
   tried_         = true;
-  last_commit_s_ = now.mono_s;  // a failure waits out the interval too
+  last_commit_s_ = now.mono_s;
   urgent_        = false;
+  // Until this succeeds.
+  const uint32_t again = failed_ ? wait_s_ * 2 : kRetryMinS;
+  failed_ = true;
+  wait_s_ = again < kCommitIntervalS ? again : kCommitIntervalS;
   if (unread_) {  // never over a record that may be sound
     bool stale;
     if (!load(&stale)) return false;
     dirty_ = dirty_ || stale != shutdown_;
-    if (!dirty_) return true;
+    if (!dirty_) {
+      saved();
+      return true;
+    }
   }
   uint8_t buf[kLen];
   std::memcpy(buf, kMagic, 4);
@@ -248,6 +260,7 @@ bool Monitor::commit(clock::Now now) {
     return false;
   }
   dirty_ = false;
+  saved();
   return true;
 }
 

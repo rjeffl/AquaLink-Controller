@@ -40,9 +40,9 @@
 //
 // **Flash.** One record: the count, the latest ride-through and whether a shutdown is in force. A change
 // of the last is written on the next tick, after the relays have gone out; the rest at most every
-// kCommitIntervalS. A failed write is tried again after that time. A record that flash can't read
-// isn't overwritten: the history reads unknown until it's read, no shutdown is taken from it, and what's
-// counted meanwhile is added. A corrupt one starts from 0.
+// kCommitIntervalS. A failed write is tried again from kRetryMinS, doubling up to that. A record that flash
+// can't read isn't overwritten: the history reads unknown until it's read, no shutdown is taken from it,
+// and what's counted meanwhile is added. A corrupt one starts from 0.
 //
 // **The LM75 and the INA226** are reported only (FR-PW7). The board library can't say that a read failed, so
 // a value outside the part's range, 0 V included, reads unknown, and so does one older than kBoardStaleMs.
@@ -90,6 +90,7 @@ inline constexpr uint32_t kRestoreMs       = 10000;
 inline constexpr uint32_t kBoardReadMs     = 10000;  // how often the io task reads the two
 inline constexpr uint32_t kBoardStaleMs    = 35000;
 inline constexpr uint32_t kCommitIntervalS = 60;
+inline constexpr uint32_t kRetryMinS       = 5;
 
 class Monitor {
  public:
@@ -103,7 +104,8 @@ class Monitor {
   void begin(clock::Now now, bool uv_held = false);
   void board(const Board& b, uint32_t t_ms);
   void tick(const Inputs& in, clock::Now now);
-  void stop(clock::Now now);
+  // Without `may_write` what's unsaved waits for flush(), or for the next tick.
+  void stop(clock::Now now, bool may_write = true);
   bool forget(clock::Now now);
   bool flush(clock::Now now);
   View view() const { return view_; }
@@ -125,6 +127,7 @@ class Monitor {
   void publish(int8_t di3, uint32_t t_ms);
   bool load(bool* shutdown);
   bool commit(clock::Now now);
+  void saved();
 
   const config::Config& cfg_;
   storage::Backend&     be_;
@@ -153,6 +156,8 @@ class Monitor {
   bool     urgent_ = false;  // the shutdown's state changed
   bool     tried_  = false;
   uint32_t last_commit_s_ = 0;
+  bool     failed_ = false;  // the last write, or the read before it
+  uint32_t wait_s_ = kCommitIntervalS;
 
   Board    board_{};
   bool     have_board_ = false;

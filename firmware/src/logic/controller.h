@@ -41,6 +41,8 @@
 //   sensors/temperature, sensors/power, logic/leaks and storage/capture. Each has its own small
 //   function below, so tasks that build them don't edit the same lines. sensors/analog runs while
 //   any of `pressure`, `pump` and `temperature` measures.
+// - **Except the mains-loss decision** (FR-PW4, FW-15): sensors/power's reaches the interlock through
+//   mainsTick() and requestMainsLoss(), and only with `mains` at `on`. SAFETY-CRITICAL.
 // - **No method here clears a latch except panelClear() and panelClearShown()**, which the ui
 //   task's confirmed clear calls (FR-UI3). Commands pass straight to the interlock, which refuses.
 

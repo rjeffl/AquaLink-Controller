@@ -322,11 +322,11 @@ void test_failed_flash() {
   nvs.fail_write = true;
   r.run(0, 46);
   TEST_ASSERT_TRUE(r.m.shutdown());  // the decision doesn't wait for flash
-  r.run(0, 30);
-  TEST_ASSERT_EQUAL(1, nvs.writes);
+  r.run(0, 7);
+  TEST_ASSERT_EQUAL(2, nvs.writes);  // again after 5 s
   TEST_ASSERT_FALSE(r.m.flush(r.now()));
-  r.run(0, 180);
-  TEST_ASSERT_LESS_OR_EQUAL(6, nvs.writes);  // one a minute
+  r.run(0, 600);
+  TEST_ASSERT_LESS_OR_EQUAL(17, nvs.writes);  // then up to a minute apart
   TEST_ASSERT_TRUE(r.m.shutdown());
   nvs.fail_write = false;
   r.run(0, 61);
@@ -1107,6 +1107,28 @@ void test_off_and_observe_never_move_a_relay() {
   }
 }
 
+// FR-UV9: turning the feature off in an interlock test writes nothing before the relay opens.
+void test_feature_off_in_a_test_writes_nothing() {
+  Device d(ControlMode::Auto);
+  d.open();
+  for (int i = 0; i < 2; ++i) {  // the second is still waiting to be saved
+    d.plant.mains = false;
+    d.run_s(3);
+    d.plant.mains = true;
+    d.run_s(kRestoreS + 2);
+  }
+  d.plant.contact_stuck = true;
+  d.ctl().systemCommand(SystemCmd::Off, d.now());
+  d.run_s(1);
+  TEST_ASSERT_TRUE(d.phase() == Phase::Testing);
+  const int n = d.nvs.writes;
+  d.set(FeatureMode::Off);
+  TEST_ASSERT_EQUAL(n, d.nvs.writes);
+  d.run_s(20);
+  TEST_ASSERT_TRUE(d.ctl().flush(d.now()));
+  TEST_ASSERT_EQUAL(n + 1, d.nvs.writes);
+}
+
 // The control mode changes while a shutdown holds.
 void test_control_mode_changes_in_a_shutdown() {
   Device d(ControlMode::Manual);
@@ -1122,7 +1144,8 @@ void test_control_mode_changes_in_a_shutdown() {
   e.ctl().setControlMode(ControlMode::Manual);
   e.plant.mains = true;
   e.run_s(400);
-  printf("auto to manual: uv=%d valve=%d mode=%s\n", e.ac, e.k1, interlock::wire(e.snap().uv.mode));
+  // UV does come back: the interlock turns `auto` into `on` at the change, as a command in force
+  // (contract §4.0). The valve needs a request.
   TEST_ASSERT_FALSE(e.k1);
 }
 
@@ -1181,6 +1204,7 @@ int main(int, char**) {
   RUN_TEST(test_flash_failure_never_holds_up_the_valve);
   RUN_TEST(test_wrap_in_the_whole_firmware);
   RUN_TEST(test_off_and_observe_never_move_a_relay);
+  RUN_TEST(test_feature_off_in_a_test_writes_nothing);
   RUN_TEST(test_control_mode_changes_in_a_shutdown);
   RUN_TEST(test_data_reset_and_restart_in_a_shutdown);
   return UNITY_END();
