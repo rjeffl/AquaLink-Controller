@@ -1442,9 +1442,10 @@ are part of the full build and finish before BN-09.
     of the rail, is a shorted probe, so don't test for a reading at the rail.
   - **Probe stand-in:** one per channel in place of the thermistor, for the bench only. 10 kΩ
     reads as 77 °F and about 33 kΩ as about 32 °F with a β 3950 probe.
-- **Probes:** 10 kΩ NTC thermistors on 2 m leads, in hand 2026-12-24 (PRD §13.1). **Still needed:**
-  the part number, or its β or resistance table, for the conversion constants. Before use, check
-  that each reads about 10 kΩ at 77 °F and is open circuit from both leads to its metal sleeve.
+- **Probes:** generic 10 kΩ NTC, β 3950, in a 5 × 25 mm stainless can on 2 m leads, in hand
+  2026-12-24 (PRD §13.1). Convert with the β equation: 10 kΩ at 25 °C, β 3950. There's no
+  datasheet, and generic 3950 tables differ from the equation by about 1 °F at freezing, which the
+  FR-C7 ice-bath point corrects. Before use, check that each reads about 10 kΩ at 77 °F and is open circuit from both leads to its metal sleeve.
 - **Done when:** native tests cover the conversion, each probe fault, a bad rail and each alert,
   and on the bench fixed resistors on AI6–AI8 read as the temperatures they stand for.
 

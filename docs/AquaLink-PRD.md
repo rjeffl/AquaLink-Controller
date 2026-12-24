@@ -1889,7 +1889,7 @@ Prices are indicative only. Items marked **verify** have open selection criteria
 | *(Fallback)* 12 V → 5 V linear regulator, DIN carrier | Transducer 5 V | Only if bench step 6 calls for it |
 | Spare Honeywell MIPAN2XX100PSAAX | Bench transducer, then installed spare | On order. Lets §6.2 steps 4 and 6 run on the bench (D28) |
 | Input buffer parts, if needed | FR-DI2 outcome | BSS138/2N7002, 1 kΩ, 100 kΩ per channel, plus a small 24 V supply |
-| 10 kΩ NTC probes, waterproof, insulated ×3, plus a spare | Tank, UV chamber and pipe-air temperature (§5.11) | In hand 2026-12-24. Fitted after Phase 1B (DP-08). 1 % or better, with published constants. Thermistors, not thermocouples, which the Waveshare can't read |
+| 10 kΩ NTC probes, waterproof, insulated ×3, plus a spare | Tank, UV chamber and pipe-air temperature (§5.11) | In hand 2026-12-24: generic 10 kΩ, β 3950, 5 × 25 mm stainless can, 2 m leads, box label X004L9VZ4R. No datasheet, so the tolerance is unknown and FR-C7 calibrates each one. Fitted after Phase 1B (DP-08). Thermistors, not thermocouples, which the Waveshare can't read |
 | 10 kΩ 1 % resistors ×3, measured | Thermistor dividers, R2 (§6.2) | In hand. On the input board, fitted on the bench (BN-09) |
 | 1 kΩ 1 % resistors ×3, measured | Thermistor dividers, R1 (§6.2) | On the input board. Protects the transducer rail |
 | 100 nF X7R ceramic capacitors ×3, 16 V or more | Thermistor inputs, C1 (§6.2) | On the input board, close to the AIN terminals |
