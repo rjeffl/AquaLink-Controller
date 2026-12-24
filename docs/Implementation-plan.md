@@ -1273,8 +1273,8 @@ are part of the full build and finish before BN-09.
 - **Done when:** native tests pass on the fixtures, including FR-FL3's 4.91 → 0.00 L/min
   case and negative idle deltas.
 - **Result (2026-12-24):** built, with host tests on made-up payloads of Droplet's shapes. Not on hardware yet.
-  - **Needs before it's switched on:** the broker user needs read access to Droplet's `state` and `health`.
-    The prefix is a build setting, `AQUALINK_DROPLET_PREFIX`, default `droplet-49B0`. There's no runtime setting for it yet.
+  - **Broker access:** the ACL in `mc-home-assistant` already has `topic read droplet-49B0/#`. Check the live one
+    before it's switched on. The prefix is a build setting, `AQUALINK_DROPLET_PREFIX`, default `droplet-49B0`. There's no runtime setting for it yet.
   - **Subscribed only while `droplet` measures.** The first message after a start, a reconnect, a lapse of
     freshness or an unreadable message gives no flow, because nothing says when its volume began.
   - **FR-FC2's stability rule:** throughout the interval, P1 and P2 each move at 0.5 psi/s or less and ΔP at
