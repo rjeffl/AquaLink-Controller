@@ -164,6 +164,9 @@ class Controller {
   // the same millisecond clock. A module whose feature is off isn't called.
   void analogFrame(const analog::Frame& f);
   void featureTick(uint32_t t_ms, Now now);
+  // Droplet's messages, before featureTick(). `link` numbers the subscription in force.
+  void dropletLink(uint32_t link) { droplet_.link(link); }
+  void dropletMessage(const droplet::Message& m, Now now);
 
   interlock::Outputs outputs() const;
   // The same with K2-K4.

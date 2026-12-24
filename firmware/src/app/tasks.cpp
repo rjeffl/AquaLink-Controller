@@ -29,6 +29,7 @@
 #include "comms/commands.h"
 #include "comms/discovery.h"
 #include "comms/discovery_run.h"
+#include "comms/droplet.h"
 #include "comms/modbus.h"
 #include "comms/payloads.h"
 #include "comms/publish_gate.h"
@@ -115,6 +116,7 @@ QueueHandle_t q_health = nullptr;  // comms::HealthAlerts, mailbox
 QueueHandle_t q_net    = nullptr;  // ui::NetView, mailbox, comms -> ui
 QueueHandle_t q_mb     = nullptr;  // modbus::View, mailbox, io -> comms
 QueueHandle_t q_frame  = nullptr;  // analog::Frame, io -> logic
+QueueHandle_t q_droplet = nullptr;  // droplet::Message, comms -> logic
 QueueHandle_t q_mbcmd  = nullptr;  // uint32_t commissioning baud, comms -> io
 QueueHandle_t q_event  = nullptr;  // storage::Event, any task -> store
 QueueHandle_t q_flog   = nullptr;  // LogLine, any task -> store, for the log ring
@@ -125,6 +127,7 @@ QueueHandle_t q_rtc    = nullptr;  // int64_t unix seconds, mailbox, logic -> io
 std::atomic<uint32_t> g_event_dropped{0};  // q_event was full: a gap the ring can't show
 std::atomic<uint32_t> g_flog_dropped{0};
 std::atomic<uint32_t> g_frame_dropped{0};
+std::atomic<uint32_t> g_droplet_link{0};     // droplet::Monitor::link(); comms counts it up
 std::atomic<bool>     g_ntp_synced{false};   // SNTP set the system clock; logic takes it
 std::atomic<bool>     g_dump_cancel{false};  // the session that asked has gone
 volatile uint32_t g_log_dropped = 0;
@@ -546,6 +549,12 @@ void run_command(const console::Command& c, clock::Now now) {
       reply(ok ? "device id saved; reconnecting" : "rejected: invalid value");
       note_setting("device_id", ok, now);
       break;
+    case console::Kind::DropletPrefix:
+      // Comms reloads it within 2 s and moves its subscription.
+      ok = g_cfg.setDropletPrefix(c.s1);
+      reply(ok ? "droplet prefix saved; in use within 2 s" : "rejected: invalid value");
+      note_setting("droplet_prefix", ok, now);
+      break;
     case console::Kind::ConsolePass:
       ok = g_cfg.setConsolePass(c.s1);
       reply(ok ? "console password saved" : "rejected: invalid value");
@@ -769,6 +778,10 @@ void logic_task(void*) {
     // Emptied whatever the feature setting, so a feature switched on starts with current frames.
     analog::Frame af;
     while (xQueueReceive(q_frame, &af, 0) == pdTRUE) g_ctl.analogFrame(af);
+    // Emptied whatever the setting, for the same reason.
+    g_ctl.dropletLink(g_droplet_link.load());
+    droplet::Message dm;
+    while (xQueueReceive(q_droplet, &dm, 0) == pdTRUE) g_ctl.dropletMessage(dm, now);
     g_ctl.featureTick(millis(), now);
     const controller::Snapshot snap = g_ctl.snapshot(now);
     const bool     restart   = g_ctl.restartDue(now);
@@ -1004,6 +1017,14 @@ void print_module(const V& v, bool (*show)(const V&, size_t, char*, size_t)) {
   for (size_t i = 0; show(v, i, m, sizeof m); ++i) reply(m);
 }
 
+void print_droplet_prefix() {
+  char m[24 + config::kDropletPrefixMax];
+  xSemaphoreTake(g_model, portMAX_DELAY);
+  snprintf(m, sizeof m, "droplet prefix=%s", g_cfg.dropletPrefix());
+  xSemaphoreGive(g_model);
+  reply(m);
+}
+
 void print_feature(console::Kind k) {
   controller::Snapshot s{};
   if (xQueuePeek(q_state, &s, 0) != pdTRUE) {
@@ -1019,6 +1040,7 @@ void print_feature(console::Kind k) {
   };
   switch (k) {
     case console::Kind::DropletShow:
+      print_droplet_prefix();
       if (!off(config::Feature::Droplet)) print_module(s.droplet, droplet::show);
       return;
     case console::Kind::PumpShow:
@@ -1134,6 +1156,7 @@ void handle_line(const char* line, bool net) {
       reply("device id <id> confirm | console password <pass> confirm");
       reply("pressure show (its volts are what cal takes)");
       reply("droplet|pump|mains|temperature|leaks|capture show");
+      reply("droplet prefix <prefix> confirm");
       reply("cal show | cal p1|p2 <volts>:<psi> ... confirm | cal p1|p2 clear confirm");
       reply("cal tank|uv_chamber|pipe_air <r1> <r2> [<offset F>]|clear confirm");
       reply("log on|off | log level error|warn|info|debug|trace");
@@ -1297,8 +1320,12 @@ struct Link {
   char                 in_topic[96]  = {};
   size_t               in_total      = 0;
   bool                 in_overflow   = false;
+  bool                 droplet_sub   = false;  // subscribed on this connection
+  char                 droplet_prefix[config::kDropletPrefixMax + 1] = {};  // the one in use
 };
 Link g_link;
+
+static_assert(sizeof Link::in_buf >= droplet::kMaxPayload, "on_message passes on what overflows");
 
 char g_out[comms::kLargeStateMaxBytes + 64];
 char g_cmp[comms::kLargeStateMaxBytes + 64];
@@ -1319,8 +1346,29 @@ void publish_event(const char* rel, const uint8_t* p, size_t len, const char* re
   if (n > 0) g_link.mqtt.publish(t, 1, false, reinterpret_cast<const uint8_t*>(buf), n);
 }
 
+// Droplet's `state` or `health`, to logic. A message that can't be queued takes its volume with it, so
+// logic starts again as after a reconnect.
+void on_droplet(const char* t, const uint8_t* p, size_t len, bool retained) {
+  droplet::Message m;
+  if (!g_link.droplet_sub || !droplet::parse(g_link.droplet_prefix, t, p, len, retained, &m)) return;
+  m.link = g_droplet_link.load();
+  m.t_ms = millis();
+  if (m.kind == droplet::Kind::Bad) {
+    static uint32_t warned_at = 0;  // once a minute at most
+    if (warned_at == 0 || m.t_ms - warned_at > 60000) {
+      warned_at = m.t_ms;
+      LOG_W("comms", "droplet state unreadable len=%u", static_cast<unsigned>(len));
+    }
+  }
+  if (xQueueSend(q_droplet, &m, 0) != pdTRUE) ++g_droplet_link;
+}
+
 void handle_message(const char* full_topic, const uint8_t* p, size_t len, bool retained) {
   const size_t base_len = std::strlen(g_link.base);
+  if (droplet::is_topic(g_link.droplet_prefix, full_topic)) {
+    on_droplet(full_topic, p, len, retained);
+    return;
+  }
   if (std::strcmp(full_topic, "homeassistant/status") == 0) {
     const bool online = len == 6 && std::memcmp(p, "online", 6) == 0;
     g_link.away.onHaStatus(online);
@@ -1380,9 +1428,14 @@ void on_message(const espMqttClientTypes::MessageProperties& props, const char* 
     std::memcpy(g_link.in_buf + index, p, len);
   }
   if (index + len == total) {
-    if (g_link.in_overflow) {
-      const char* rel = g_link.in_topic + std::strlen(g_link.base);
-      publish_event(rel, p, 0, "rejected", "too_large");
+    if (g_link.in_overflow && droplet::is_topic(g_link.droplet_prefix, g_link.in_topic)) {
+      on_droplet(g_link.in_topic, nullptr, total, props.retain);  // over kMaxPayload: not read
+    } else if (g_link.in_overflow) {
+      // Only our own: one from a Droplet prefix just given up can still be on its way.
+      const size_t base_len = std::strlen(g_link.base);
+      if (std::strncmp(g_link.in_topic, g_link.base, base_len) == 0) {
+        publish_event(g_link.in_topic + base_len, p, 0, "rejected", "too_large");
+      }
     } else {
       handle_message(g_link.in_topic, g_link.in_buf, total, props.retain);
     }
@@ -1401,6 +1454,31 @@ void link_configure() {
   l.mqtt.setWill(l.will, 1, true, "offline");
 }
 
+// Both of the Droplet's topics, subscribed or unsubscribed. False if either call failed.
+bool droplet_topics(bool subscribe) {
+  Link& l = g_link;
+  bool  ok = true;
+  char  t[sizeof l.droplet_prefix + 8];
+  for (const char* leaf : {"state", "health"}) {
+    snprintf(t, sizeof t, "%s/%s", l.droplet_prefix, leaf);
+    // QoS 0: a repeat would count a volume twice.
+    ok = (subscribe ? l.mqtt.subscribe(t, 0) : l.mqtt.unsubscribe(t)) != 0 && ok;
+  }
+  return ok;
+}
+
+// follow_droplet() then subscribes to the new topics. What still comes in on the old ones no longer
+// matches, and the new number makes logic start from unknown at once.
+void use_droplet_prefix(const char* prefix) {
+  Link& l = g_link;
+  if (std::strcmp(prefix, l.droplet_prefix) == 0) return;
+  if (l.droplet_sub) droplet_topics(false);
+  l.droplet_sub = false;
+  snprintf(l.droplet_prefix, sizeof l.droplet_prefix, "%s", prefix);
+  ++g_droplet_link;
+  LOG_I("comms", "droplet prefix=%s", l.droplet_prefix);
+}
+
 void link_reload() {
   // The settings can change from the console; take a copy under the model lock.
   config::NetSettings net;
@@ -1408,11 +1486,14 @@ void link_reload() {
   xSemaphoreTake(g_model, portMAX_DELAY);
   net = g_cfg.net();
   snprintf(id, sizeof id, "%s", g_cfg.deviceId());
+  char prefix[sizeof g_link.droplet_prefix];
+  snprintf(prefix, sizeof prefix, "%s", g_cfg.dropletPrefix());
   g_link.away_stale_s = g_cfg.u32(config::Key::AwayStaleS);
   g_link.diag_raw     = g_cfg.flag(config::Key::DiagRaw);
   g_link.p_deadband   = g_cfg.real(config::Key::PDeadbandPsi);
   snprintf(g_link.console_pass, sizeof g_link.console_pass, "%s", g_cfg.consolePass());
   xSemaphoreGive(g_model);
+  use_droplet_prefix(prefix);
   if (std::memcmp(&net, &g_link.net, sizeof net) == 0 && std::strcmp(id, g_link.device_id) == 0) {
     return;
   }
@@ -1620,6 +1701,21 @@ void publish_config(uint32_t ms) {
   }
 }
 
+// FR-FL2. Subscribed only while the feature measures. Every subscription gets a new number first, so
+// nothing from before it can be joined to what comes after.
+void follow_droplet() {
+  Link& l = g_link;
+  controller::Snapshot s{};
+  if (xQueuePeek(q_state, &s, 0) != pdTRUE) return;
+  const bool want =
+      s.features[static_cast<size_t>(config::Feature::Droplet)] != config::FeatureMode::Off;
+  if (want == l.droplet_sub) return;
+  if (want) ++g_droplet_link;
+  // If either topic fails, both are tried again next pass.
+  if (droplet_topics(want)) l.droplet_sub = want;
+  if (want == l.droplet_sub) LOG_I("comms", "droplet %s", want ? "subscribed" : "unsubscribed");
+}
+
 void link_on_connected() {
   Link& l = g_link;
   char  t[96];
@@ -1631,6 +1727,7 @@ void link_on_connected() {
   l.mqtt.subscribe("homeassistant/status", 1);
   l.mqtt.publish(l.will, 1, true, "online");
   l.disc.connected();
+  l.droplet_sub = false;
   l.force_all  = true;
   l.backoff_ms = 2000;
   l.up         = true;
@@ -1682,6 +1779,7 @@ void link_service(uint32_t ms) {
   }
   if (!l.mqtt.connected()) return;
 
+  follow_droplet();
   publish_discovery(ms);
   MqttResult r;
   while (xQueueReceive(q_result, &r, 0) == pdTRUE) {
@@ -1938,6 +2036,7 @@ void start(controller::BootReason reason, int64_t rtc_unix, const char* fw,
   q_net    = xQueueCreate(1, sizeof(ui::NetView));
   q_mb     = xQueueCreate(1, sizeof(modbus::View));
   q_frame  = xQueueCreate(50, sizeof(analog::Frame));  // 2 s: logic's tick can wait on a flash write
+  q_droplet = xQueueCreate(16, sizeof(droplet::Message));  // 13 s of them
   q_mbcmd  = xQueueCreate(2, sizeof(uint32_t));
   q_event  = xQueueCreate(16, sizeof(storage::Event));
   q_store  = xQueueCreate(4, sizeof(StoreRequest));

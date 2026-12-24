@@ -456,13 +456,18 @@ void Controller::featureTick(uint32_t t_ms, Now now) {
   if (analogMeasures()) captureTick(t_ms, now);
 }
 
+void Controller::dropletMessage(const droplet::Message& m, Now now) {
+  if (measures(config::Feature::Droplet)) droplet_.message(m, now);
+}
+
 void Controller::dropletTick(uint32_t t_ms, Now now) {
   droplet::Inputs in;
   in.t_ms = t_ms;
   if (measures(config::Feature::Pressure)) {
     const pressure::View v = pressure_.view();
     if (v.dp_valid) in.dp_psi = v.dp;
-    in.stable = v.stable;
+    if (v.p[0].valid) in.p1_slope = v.p[0].slope;
+    if (v.p[1].valid) in.p2_slope = v.p[1].slope;
   }
   droplet_.tick(in, now);
 }
