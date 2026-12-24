@@ -1356,8 +1356,8 @@ are part of the full build and finish before BN-09.
   - **A missing modes record** raises `config_reset` if any other record exists. The first boot writes it. A unit from
     firmware that never wrote it is told once.
   - **An off before the inputs settle** is saved, and reaches the reset's record.
-  - **Failed saves** raise the new alert `save_failed`, and are retried from 5 s up to every 5 min. The HA package needs
-    a level for it.
+  - **Failed saves** raise the new alert `save_failed`, and are retried from 5 s up to every 5 min. HA has
+    a level for it (Normal).
   - **The Lock screen** goes by the valve's relay and the countdown.
 
 #### [x] BN-07 CT loading on AI4
