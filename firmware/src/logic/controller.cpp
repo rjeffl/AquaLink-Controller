@@ -523,8 +523,12 @@ void Controller::leaksTick(uint32_t t_ms, Now now) {
   in.valve_powered = ilk_.valveView(now).state == interlock::ValveState::Open;
   const interlock::Outputs o = outputs();
   in.away       = away_;
-  // A mains-loss shutdown sets the UV mode to off in `manual`, but nobody turned the system off.
-  in.system_off = !ilk_.systemOn() && !o.uv_power && !o.valve_relay && !power_.shutdown();
+  // A mains-loss shutdown sets the UV mode to off in `manual`, but nobody turned the system off. After a
+  // reset the reason is the boot, so the shutdown itself has to say so.
+  const interlock::UvOffReason why = ilk_.uvView(now).off_reason;
+  const bool by_shutdown = why == interlock::UvOffReason::MainsLoss ||
+                           (why == interlock::UvOffReason::Boot && power_.shutdown());
+  in.system_off = !ilk_.systemOn() && !o.uv_power && !o.valve_relay && !by_shutdown;
   leaks_.tick(in, now);
 }
 
@@ -765,8 +769,9 @@ void Controller::setFeature(config::Feature f, config::FeatureMode m, Now now) {
   cfg_.setFeature(f, m);
   if (m == config::FeatureMode::Off) stopFeature(f, now);
   if (!rail && railWatched()) analog_.rewatchRail();
-  if (f == config::Feature::Mains && m == config::FeatureMode::On) {
-    // The notice that `observe` listed isn't true at `on`: withdrawn here, or apply() would send it.
+  if (f == config::Feature::Mains && m == config::FeatureMode::On && !power_.shutdown()) {
+    // The notice that `observe` listed isn't true at `on`: withdrawn here, or apply() would send it. With a
+    // shutdown in force the alert is a true one: `observe` and back came between two ticks.
     alerts_.setSuppressed(alerts::AlertId::MainsLossShutdown, true, now);
   }
   features::apply(cfg_, alerts_, now);

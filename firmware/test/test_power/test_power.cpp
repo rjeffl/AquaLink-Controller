@@ -1367,35 +1367,82 @@ void test_data_reset_in_an_interlock_test() {
   TEST_ASSERT_EQUAL(n + 2, d.nvs.writes);
 }
 
-// FR-D5: a shutdown isn't the user turning the system off, so it starts no away test. The same hour with
-// the system turned off does.
+namespace {
+
+// Away, with P1 falling slowly: what an away test (FR-D5) needs besides the system off. Again after a boot.
+void away_and_leaking(Device& d) {
+  d.ctl().setFeature(Feature::Pressure, FeatureMode::Observe, d.now());
+  d.ctl().setAway(true);
+  d.before_features = [&d] {
+    const double  p1 = 50 - 0.05 / 60 * static_cast<double>(d.wall_ms) / 1000;
+    analog::Frame f{};
+    f.t_ms  = d.base + static_cast<uint32_t>(d.ms);
+    f.fresh = 0xFF;
+    f.mv[0] = f.mv[1] = static_cast<uint16_t>((0.1 + 0.8 * p1 / 100) * 5000 + d.ms / 500 % 3);
+    f.mv[2] = 5000;
+    d.ctl().analogFrame(f);
+  };
+}
+
+}  // namespace
+
+// FR-D5: a shutdown isn't the user turning the system off, so it starts no away test: not in it, not after a
+// reset in it, and not after mains returns.
 void test_a_shutdown_starts_no_away_test() {
   for (ControlMode m : kModes) {
-    for (bool commanded : {false, true}) {
+    for (int reset = 0; reset < 4; ++reset) {
       Device d(m);
-      double p1 = 50;
-      d.ctl().setFeature(Feature::Pressure, FeatureMode::Observe, d.now());
-      d.ctl().setAway(true);
-      d.before_features = [&] {
-        p1 -= 0.05 / 120;
-        analog::Frame f{};
-        f.t_ms  = d.base + static_cast<uint32_t>(d.ms);
-        f.fresh = 0xFF;
-        f.mv[0] = f.mv[1] = static_cast<uint16_t>((0.1 + 0.8 * p1 / 100) * 5000 + d.ms / 500 % 3);
-        f.mv[2] = 5000;
-        d.ctl().analogFrame(f);
-      };
+      away_and_leaking(d);
       d.open();
-      if (commanded) {
-        d.ctl().systemCommand(SystemCmd::Off, d.now());
-      } else {
-        d.lose();
+      d.lose();
+      if (reset > 0) {
+        d.run_s(2);
+        d.boot(kKinds[reset - 1]);
+        away_and_leaking(d);
       }
       d.run_s(3600);
       d.expect_off();
-      TEST_ASSERT_EQUAL(commanded, d.snap().leaks.away.have);
+      TEST_ASSERT_FALSE(d.snap().leaks.away.have);
+      if (reset > 0) continue;
+      d.plant.mains = true;
+      d.run_s(3600);
+      TEST_ASSERT_EQUAL(m == ControlMode::Auto, d.ac && d.k1);
+      TEST_ASSERT_FALSE(d.snap().leaks.away.have);
     }
   }
+}
+
+// One that the user's own off started goes on through an outage.
+void test_an_away_test_goes_on_through_an_outage() {
+  for (ControlMode m : kModes) {
+    Device d(m);
+    away_and_leaking(d);
+    d.open();
+    d.ctl().systemCommand(SystemCmd::Off, d.now());
+    d.run_s(1500);
+    d.plant.mains = false;
+    d.run_s(600);
+    TEST_ASSERT_EQUAL(1, d.snap().power.mains_loss_shutdown);
+    d.plant.mains = true;
+    d.run_s(1500);
+    d.expect_off();
+    TEST_ASSERT_TRUE(d.snap().leaks.away.have);
+    TEST_ASSERT_GREATER_THAN(2700, d.snap().leaks.away.dur_s);
+  }
+}
+
+// `observe` and back to `on` between two ticks, in a shutdown: its alert stays.
+void test_a_quick_observe_and_on_keeps_the_alert() {
+  Device d(ControlMode::Auto);
+  d.open();
+  d.lose();
+  d.run_s(2);
+  d.set(FeatureMode::Observe);
+  d.set(FeatureMode::On);
+  d.run_s(30);
+  d.expect_off();
+  TEST_ASSERT_EQUAL(1, d.snap().power.mains_loss_shutdown);
+  TEST_ASSERT_TRUE(d.fw->reg.listed(AlertId::MainsLossShutdown));
 }
 
 // The control mode changes while a shutdown holds.
@@ -1634,6 +1681,8 @@ int main(int, char**) {
   RUN_TEST(test_nothing_is_written_in_an_interlock_test);
   RUN_TEST(test_data_reset_as_the_shutdown_fires);
   RUN_TEST(test_a_shutdown_starts_no_away_test);
+  RUN_TEST(test_an_away_test_goes_on_through_an_outage);
+  RUN_TEST(test_a_quick_observe_and_on_keeps_the_alert);
   RUN_TEST(test_the_observe_notice_is_never_sent);
   RUN_TEST(test_data_reset_in_an_interlock_test);
   RUN_TEST(test_control_mode_changes_in_a_shutdown);
