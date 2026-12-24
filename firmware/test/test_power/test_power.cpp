@@ -614,6 +614,7 @@ struct Device {
   uint64_t    ms = 0, wall_ms = 0;
   bool        di3_unknown = false;
   std::unique_ptr<Firmware> fw;
+  std::function<void()> before_features;
   int         strikes = 0, opens = 0;     // UV and valve switched on
   uint64_t    uv_off_ms = 0;              // the last time UV went off
   uint64_t    shortest_off_ms = UINT64_MAX;
@@ -687,6 +688,7 @@ struct Device {
       ctl().tick(controller::DiFrame{fw->di.levels(), valid}, now());
       if (ctl().warmRecordDue()) warm::save(mem, ctl().warmRecord(now()));
       out();  // as app/tasks.cpp: the relays first
+      if (before_features) before_features();
       ctl().featureTick(base + static_cast<uint32_t>(ms), now());
     }
     out();
@@ -1361,6 +1363,37 @@ void test_data_reset_in_an_interlock_test() {
   TEST_ASSERT_EQUAL(n + 2, d.nvs.writes);
 }
 
+// FR-D5: a shutdown isn't the user turning the system off, so it starts no away test. The same hour with
+// the system turned off does.
+void test_a_shutdown_starts_no_away_test() {
+  for (ControlMode m : kModes) {
+    for (bool commanded : {false, true}) {
+      Device d(m);
+      double p1 = 50;
+      d.ctl().setFeature(Feature::Pressure, FeatureMode::Observe, d.now());
+      d.ctl().setAway(true);
+      d.before_features = [&] {
+        p1 -= 0.05 / 120;
+        analog::Frame f{};
+        f.t_ms  = d.base + static_cast<uint32_t>(d.ms);
+        f.fresh = 0xFF;
+        f.mv[0] = f.mv[1] = static_cast<uint16_t>((0.1 + 0.8 * p1 / 100) * 5000 + d.ms / 500 % 3);
+        f.mv[2] = 5000;
+        d.ctl().analogFrame(f);
+      };
+      d.open();
+      if (commanded) {
+        d.ctl().systemCommand(SystemCmd::Off, d.now());
+      } else {
+        d.lose();
+      }
+      d.run_s(3600);
+      d.expect_off();
+      TEST_ASSERT_EQUAL(commanded, d.snap().leaks.away.have);
+    }
+  }
+}
+
 // The control mode changes while a shutdown holds.
 void test_control_mode_changes_in_a_shutdown() {
   Device d(ControlMode::Manual);
@@ -1444,6 +1477,7 @@ int main(int, char**) {
   RUN_TEST(test_feature_off_in_a_test_writes_nothing);
   RUN_TEST(test_nothing_is_written_in_an_interlock_test);
   RUN_TEST(test_data_reset_as_the_shutdown_fires);
+  RUN_TEST(test_a_shutdown_starts_no_away_test);
   RUN_TEST(test_the_observe_notice_is_never_sent);
   RUN_TEST(test_data_reset_in_an_interlock_test);
   RUN_TEST(test_control_mode_changes_in_a_shutdown);

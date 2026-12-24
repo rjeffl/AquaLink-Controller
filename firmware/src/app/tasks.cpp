@@ -130,6 +130,7 @@ std::atomic<uint32_t> g_flog_dropped{0};
 std::atomic<uint32_t> g_frame_dropped{0};
 std::atomic<uint32_t> g_droplet_link{0};     // droplet::Monitor::link(); comms counts it up
 std::atomic<bool>     g_board_wanted{false};  // `mains` measures: io reads the LM75 and INA226
+std::atomic<bool>     g_away{false};         // effective away (FR-HA2), comms -> logic
 std::atomic<bool>     g_ntp_synced{false};   // SNTP set the system clock; logic takes it
 std::atomic<bool>     g_dump_cancel{false};  // the session that asked has gone
 volatile uint32_t g_log_dropped = 0;
@@ -807,6 +808,9 @@ void logic_task(void*) {
     g_ctl.dropletLink(g_droplet_link.load());
     droplet::Message dm;
     while (xQueueReceive(q_droplet, &dm, 0) == pdTRUE) g_ctl.dropletMessage(dm, now);
+    // A stalled comms task can't tell that it has gone stale: home.
+    const uint32_t beat = g_comms_beat;
+    g_ctl.setAway(g_away.load() && millis() - beat <= 60000);
     const uint32_t feature_ms = millis();
     g_board_wanted = g_cfg.feature(config::Feature::Mains) != config::FeatureMode::Off;
     power::Board board;
@@ -1923,6 +1927,7 @@ void comms_task(void*) {
       link_reload();
     }
     link_service(ms);
+    g_away = g_link.away.effectiveAway(millis() / 1000, g_link.away_stale_s);
 
     // The network console (FR-DX6), independent of the broker.
     if (WiFi.status() == WL_CONNECTED) {

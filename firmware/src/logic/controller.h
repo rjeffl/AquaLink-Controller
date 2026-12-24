@@ -171,6 +171,8 @@ class Controller {
   void dropletMessage(const droplet::Message& m, Now now);
   // The LM75 and the INA226 (FR-PW7), before featureTick(), with its clock.
   void boardReading(const power::Board& b, uint32_t t_ms);
+  // Effective home/away (FR-HA2), before featureTick(). Only logic/leaks reads it.
+  void setAway(bool away) { away_ = away; }
 
   interlock::Outputs outputs() const;
   // The same with K2-K4.
@@ -188,8 +190,8 @@ class Controller {
   interlock::CmdResult settingCommand(const config::SettingChange& c, Now now);
   interlock::CmdResult spareCommand(config::Spare relay, bool on);  // §4.2a
   bool                 lampReplaced(Now now);
-  // Contract §4.4, §4.5. `rejected` with `unknown_value` until their tasks ship (FW-16, FW-17),
-  // `away_decay` included.
+  // Contract §4.4, §4.5. The hydrant toggle is `rejected` with `disabled` while `droplet` is off, and
+  // filterReplaced() with `unknown_value` until FW-17.
   interlock::CmdResult hydrantCommand(bool on, Now now);
   interlock::CmdResult filterReplaced(Now now);
   interlock::CmdResult resetBaseline(Baseline b, Now now);
@@ -332,6 +334,7 @@ class Controller {
   warm::Reason   reset_why_  = warm::Reason::ColdBoot;
   uint32_t       crash_age_s_[warm::kPriorCrashes] = {warm::kNoCrash, warm::kNoCrash};  // at boot
   bool       mains_loss_request_ = false;
+  bool       away_         = false;
   char       cfg_reason_[48]     = {};
   DiFrame    di_{0, 0};
   Now        now_{0, 0};  // the last tick's, for what the panel changes between two

@@ -521,6 +521,10 @@ void Controller::leaksTick(uint32_t t_ms, Now now) {
   if (measures(config::Feature::Droplet)) in.droplet = droplet_.view();
   if (measures(config::Feature::Pressure)) in.pressure = pressure_.view();
   in.valve_powered = ilk_.valveView(now).state == interlock::ValveState::Open;
+  const interlock::Outputs o = outputs();
+  in.away       = away_;
+  // A mains-loss shutdown sets the UV mode to off in `manual`, but nobody turned the system off.
+  in.system_off = !ilk_.systemOn() && !o.uv_power && !o.valve_relay && !power_.shutdown();
   leaks_.tick(in, now);
 }
 
@@ -545,8 +549,9 @@ void Controller::stopFeature(config::Feature f, Now now) {
     case config::Feature::Temperature: temperature_.stop(now); break;
     case config::Feature::Count:       break;
   }
-  if (!leaksMeasure()) {
-    leaks_.flush(now);
+  if (leaksMeasure()) {
+    leaks_.featureOff(now);
+  } else {
     leaks_.stop(now);
   }
   if (!analogMeasures()) {
@@ -719,10 +724,12 @@ void Controller::setSpareEnabled(config::Spare s, bool on) {
 
 bool Controller::lampReplaced(Now now) { return lamp_.replaced(now); }
 
-// Contract §4.7: a later phase's action, until its task ships.
-interlock::CmdResult Controller::hydrantCommand(bool, Now) {
-  return {interlock::Result::Rejected, "unknown_value"};
+interlock::CmdResult Controller::hydrantCommand(bool on, Now now) {
+  const bool was = leaks_.hydrantOn();
+  if (!leaks_.hydrant(on, now)) return {interlock::Result::Rejected, "disabled"};
+  return {on || was ? interlock::Result::Accepted : interlock::Result::Ignored, ""};
 }
+// Contract §4.7: a later phase's action, until its task ships.
 interlock::CmdResult Controller::filterReplaced(Now) {
   return {interlock::Result::Rejected, "unknown_value"};
 }
@@ -732,7 +739,7 @@ interlock::CmdResult Controller::resetBaseline(Baseline b, Now now) {
     case Baseline::PumpStart:   pump_.resetStart(now);   break;
     case Baseline::PumpCurrent: pump_.resetCurrent(now); break;
     case Baseline::DpOffset:    pressure_.forget(now);   break;
-    case Baseline::AwayDecay:  // FW-16
+    case Baseline::AwayDecay:   leaks_.resetBaseline(now); break;
     case Baseline::Count:       return {interlock::Result::Rejected, "unknown_value"};
   }
   return {interlock::Result::Accepted, ""};

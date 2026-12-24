@@ -325,16 +325,13 @@ void test_slots_measure_nothing() {
   TEST_ASSERT_TRUE(u.ctl.flush(u.now()));
   TEST_ASSERT_TRUE(u.ctl.benchDataReset(u.now()));
   // The commands of later tasks do nothing (contract §4.7).
-  for (const interlock::CmdResult& r :
-       {u.ctl.hydrantCommand(true, u.now()), u.ctl.filterReplaced(u.now()),
-        u.ctl.resetBaseline(controller::Baseline::AwayDecay, u.now())}) {
-    TEST_ASSERT_TRUE(r.result == interlock::Result::Rejected);
-    TEST_ASSERT_EQUAL_STRING("unknown_value", r.reason);
-  }
+  const interlock::CmdResult r = u.ctl.filterReplaced(u.now());
+  TEST_ASSERT_TRUE(r.result == interlock::Result::Rejected);
+  TEST_ASSERT_EQUAL_STRING("unknown_value", r.reason);
 }
 
 // FW-14: AI4 decides `pump_on` once `pump` is `on` and commissioned, DI 4 until then, and a dead CT is
-// unknown, which stops the tripped-state detection. The three resets work and `away_decay` is FW-16's.
+// unknown, which stops the tripped-state detection. The three resets work.
 void test_pump_on_follows_the_ct() {
   Unit u(FeatureMode::On);
   const config::Change c[] = {{config::Key::PumpOnA, 3.0}, {config::Key::PumpOffA, 2.0}};

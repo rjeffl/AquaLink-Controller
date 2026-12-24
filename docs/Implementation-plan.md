@@ -1338,7 +1338,7 @@ are part of the full build and finish before BN-09.
   - **For BN-09 step 4:** UV returns only after `uv_min_off_s`. The LM75 and INA226 readings need a look too: the
     host can't show a failed read.
 
-#### [ ] FW-16 Leak and anomaly detection
+#### [x] FW-16 Leak and anomaly detection
 
 - **Depends on:** FW-09, FW-13, FW-14
 - **Covers:** FR-D1 to FR-D5
@@ -1346,6 +1346,18 @@ are part of the full build and finish before BN-09.
   home, and the away decay test with its baseline. Unknown, not true, while Droplet is stale.
 - **Done when:** native tests cover hydrant use, a stale Droplet, a quiet-window draw, and
   decay above baseline.
+- **Result (2026-12-24):** built, with host tests on synthetic inputs. Not on hardware yet. The rules are in the
+  header of `logic/leaks.h`.
+  - **Night refills alert:** FR-D3 escalates any unmetered draw from 01:00 to 06:00 or while away. The pump topping
+    up the tank after someone has used water counts as one. The alert is log-only. Settle this before it notifies.
+  - **A draw is confirmed by the next Droplet message** after `unmetered_debounce_s`, so it can take 45 s to show.
+  - **Away test:** one per shutdown, up to 24 hours. It starts 5 minutes after the system is off with the pump off,
+    if HA says `away` by then or later. A result needs 30 minutes, or a fall of 5 psi.
+  - **Away baseline:** the first test of 30 minutes or more after a reset, unless the tank ran empty. A later test
+    is exceeded at 2 psi below what the baseline rate explains.
+  - **Passive decay** needs `decay_rate_psi_min`, which has no default. A draw below `flow_deadband_gpm` also lowers
+    the pressure, so set the limit above what that does to the tank.
+  - **A restart** ends the hydrant toggle, the draw's timer and the away test. The away test's result is kept.
 
 #### [ ] FW-17 High-rate capture, commissioning support
 
