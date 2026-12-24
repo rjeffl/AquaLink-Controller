@@ -221,7 +221,10 @@ size_t build_pump(const controller::Snapshot& s, char* out, size_t cap, bool com
   JsonDocument doc;
   if (!compare) stamp(doc, s.mono_s, s.unix_s);
   set_or_null(doc["running"], s.pump_on >= 0, s.pump_on == 1);
-  doc["source"] = pump::wire(s.pump.source);
+  // What `running` comes from: the CT only at `on` (Controller::pumpOn()).
+  const bool ct = s.pump.source == pump::Source::Ct &&
+                  s.features[static_cast<size_t>(config::Feature::Pump)] == config::FeatureMode::On;
+  doc["source"] = pump::wire(ct ? pump::Source::Ct : pump::Source::Di4);
   const bool di4_valid = (s.di_valid & controller::kDiPump) != 0;
   set_or_null(doc["legacy_switch"], di4_valid, (s.di_levels & controller::kDiPump) != 0);
   if (s.features[static_cast<size_t>(config::Feature::Pump)] != config::FeatureMode::Off) {

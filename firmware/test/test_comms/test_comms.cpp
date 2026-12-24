@@ -1009,6 +1009,11 @@ void test_feature_payloads_carry_values() {
   TEST_ASSERT_EQUAL(480, p["last_start"]["surge_ms"].as<int>());
   TEST_ASSERT_EQUAL_STRING("2027-01-15T08:00:00Z", p["last_cycle"]["start_ts"]);
   TEST_ASSERT_EQUAL(20, p["baseline"]["cycles_learned"].as<int>());
+  // At `observe` the CT is measured, but `running` still comes from DI 4.
+  s.features[static_cast<size_t>(config::Feature::Pump)] = config::FeatureMode::Observe;
+  p = parse(b, build_pump(s, b, sizeof b, false));
+  TEST_ASSERT_EQUAL_STRING("di4", p["source"]);
+  TEST_ASSERT_EQUAL_FLOAT(8.13f, p["current_a"].as<float>());
   s.power.mains = 0;
   s.power.mains_absent_s = 12;
   s.power.last_ride_through_end = power::RideEnd::Restored;
