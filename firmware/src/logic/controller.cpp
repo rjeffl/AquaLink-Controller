@@ -42,6 +42,11 @@ constexpr uint32_t kRetryMinS  = 5;
 constexpr uint32_t kRetryMaxS  = 300;
 constexpr uint8_t  kFailsAlert = 3;
 
+// `save_failed`, the most important first.
+constexpr char kLatchNotSaved[] = "Fault latch not saved. A power cut may lose it";
+constexpr char kClearNotSaved[] = "Fault clear not saved. A power cut may undo it";
+constexpr char kModesNotSaved[] = "On/off and lock not saved. A power cut may undo them";
+
 constexpr uint8_t kTestMagic[4] = {'A', 'Q', 'I', 'T'};
 constexpr uint8_t kTestVersion  = 1;
 constexpr size_t  kTestLen      = 4 + 1 + 1 + 4 + 8 + 4;
@@ -159,18 +164,48 @@ bool Controller::persistModes(Now now) {
     modes_dirty_     = false;
     modes_retry_     = Retry{};
     ++modes_writes_;
-    alerts_.resolve(alerts::AlertId::SaveFailed, now);
+    updateSaveAlert(now);
     LOG_I(kTag, "modes saved uv=%s valve=%s locked=%d", interlock::wire(m.uv),
           interlock::wire(m.valve), m.locked);
     return true;
   }
   modes_retry_.failed(now.mono_s);
   LOG_E(kTag, "modes write failed count=%u", static_cast<unsigned>(modes_retry_.fails));
-  if (modes_retry_.fails == kFailsAlert) {
-    alerts_.raise(alerts::AlertId::SaveFailed, alerts::Severity::Warning,
-                  "On/off and lock not saved. A power cut may undo them", now);
-  }
+  updateSaveAlert(now);
   return false;
+}
+
+// The interlock has already tried each change once, as it made it: a failure of that counts here,
+// and the retries follow.
+void Controller::saveLatches(Now now, bool at_once) {
+  if (latches_.unsaved() && latches_.writeFailures() != seen_latch_fails_) {
+    latch_retry_.failed(now.mono_s);
+  }
+  // No flash write between an interlock test and the relay.
+  if (latches_.unsaved() && (at_once || (!ilk_.testing() && !latch_retry_.wait(now.mono_s))) &&
+      !latches_.save()) {
+    latch_retry_.failed(now.mono_s);
+  }
+  seen_latch_fails_ = latches_.writeFailures();
+  if (!latches_.unsaved()) latch_retry_ = Retry{};
+  updateSaveAlert(now);
+}
+
+// One alert for both records, so one that recovers can't hide the other.
+void Controller::updateSaveAlert(Now now) {
+  const char* why = nullptr;
+  if (latch_retry_.fails >= kFailsAlert) {
+    why = latches_.latchUnsaved() ? kLatchNotSaved : kClearNotSaved;
+  } else if (modes_retry_.fails >= kFailsAlert) {
+    why = kModesNotSaved;
+  }
+  if (why == save_alert_) return;
+  save_alert_ = why;
+  if (why != nullptr) {
+    alerts_.raise(alerts::AlertId::SaveFailed, alerts::Severity::Warning, why, now);
+  } else {
+    alerts_.resolve(alerts::AlertId::SaveFailed, now);
+  }
 }
 
 void Controller::loadTest() {
@@ -227,16 +262,19 @@ void Controller::begin(BootReason reason, const storage::LoadReport& cfg_report,
                                         anyOtherRecord()));
   loadTest();
   saved_test_rev_ = ilk_.testRevision();
-  ilk_.begin(stored, now, boot.start);
+  modes_retry_ = test_retry_ = latch_retry_ = Retry{};
+  save_alert_       = nullptr;
+  seen_latch_fails_ = latches_.writeFailures();
+  ilk_.begin(stored, now, boot.start);  // may write a latch that only the reset's record had
   // begin() may change the modes (manual control, contract §4.0): store what's in force.
   saved_modes_rev_ = begin_modes_rev_ = ilk_.modesRevision();
-  modes_retry_ = test_retry_ = Retry{};
   const interlock::PersistedModes in_force = ilk_.persistedModes();
   modes_dirty_ =
       stored.uv != in_force.uv || stored.valve != in_force.valve ||
       stored.locked != in_force.locked ||
       stored.requested != in_force.requested || stored.missing || stored.unreadable;
   saveModes(now, true);
+  saveLatches(now);
 
   const interlock::Outputs held = ilk_.outputs();
   spares_.begin(boot.hold_spares);
@@ -322,6 +360,7 @@ void Controller::tick(const DiFrame& di, Now now) {
         reset_why_ = warm::Reason::NotValidated;
       }
       saveModes(now);  // an off can come before the inputs do, or without them
+      saveLatches(now);
       return;  // relays stay off, or as held
     }
     started_ = true;
@@ -335,6 +374,7 @@ void Controller::tick(const DiFrame& di, Now now) {
   ilk_.tick(mapInputs(di), now);
   lamp_.tick(ilk_.outputs().uv_power, now);
   followReopen();
+  saveLatches(now);
   saveModes(now);
 }
 
@@ -576,7 +616,8 @@ bool Controller::flush(Now now) {
   bool ok = lamp_.flush(now);
   ok      = pressure_.flush(now) && ok;
   saveModes(now, true);
-  ok = ok && !modesUnsaved();
+  saveLatches(now, true);
+  ok = ok && !modesUnsaved() && !latches_.unsaved();
   if (ilk_.testRevision() != saved_test_rev_) ok = persistTest() && ok;
   return ok;
 }

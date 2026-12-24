@@ -4,8 +4,12 @@
 **Implements:** [PRD v0.7](./AquaLink-PRD.md) §8.1, §8.2, FR-M1 to FR-M4, FR-D6, FR-D7
 **Consumers:** FW-04 (alert registry), FW-03 (interlock, through the alert interface),
 FW-07 and later comms tasks, HA-01 and later HA tasks
-**Status:** Accepted, revision 15 (2026-12-23). Later changes are numbered revisions with a
+**Status:** Accepted, revision 16 (2026-12-24). Later changes are numbered revisions with a
 note here.
+
+> **Revision 16.** From PRD v0.31 (FW-31). In firmware, not yet run on hardware.
+> - **`save_failed`** (§5.4) also covers a safety latch, or a panel clear, that couldn't be saved. Its `reason` says
+>   which. No topic or payload changes.
 
 > **Revision 15.** From PRD v0.30 (FW-30), the panel lock. In firmware. Passed on the bench,
 > 2026-12-23 and 2026-12-24.
@@ -941,7 +945,8 @@ is listed, active and unacked notifies then.
 - **Clear (safety).** Only the panel's confirm-guarded clear (FR-UI3). The interlock owns
   the latch and persists it (FR-UV7, FW-02); the registry mirrors it. A panel clear resets
   the interlock latch, and the interlock then resolves and acks the alert. If the condition
-  is still present after the clear, the interlock raises it again as a new record.
+  is still present after the clear, the interlock raises it again as a new record. If a write of
+  the latch or the clear fails, firmware retries it and raises `save_failed` (FR-UV7).
 - **Withdraw (info).** When a feature the alert needs goes to `off`, its record leaves the list,
   acked or not. A safety record is never withdrawn.
 - **Reboot.** Safety records are rebuilt at boot from the persisted latches, with `raised_ts`
@@ -972,7 +977,7 @@ with `". Clear at the panel"`.
 | `unexpected_reset` | info | warning → alarm | 1A | FR-A4, FR-A8 | Boot reason is `watchdog`, `panic` or `brownout`. An alarm if the crash-loop guard turned the relays off |
 | `valve_close_unconfirmed` | info | warning | 1A | FR-V10 | The valve lost power before `valve_min_open_s`, so it may not have closed fully. Resolves once it has been powered for the full minimum |
 | `config_reset` | info | warning | 1A | FR-C2 | Config schema mismatch forced defaults, or the saved on/off and panel lock couldn't be read, or are missing though the unit has saved something else (FR-A10) |
-| `save_failed` | info | warning | 1A | FR-A10 | Three writes in a row of the on/off and panel lock failed, about 15 s after the first. A power cut may undo the latest change. Resolves when a write succeeds; firmware keeps trying, at least every 5 min |
+| `save_failed` | info | warning | 1A | FR-A10, FR-UV7 | Three writes in a row of the on/off and panel lock, or of the safety latches, failed, about 15 s after the first. A power cut may undo the latest change, lose a latched fault or bring back a cleared one. `reason` says which, with latches first. Resolves when nothing is left to save; firmware keeps trying, at least every 5 min |
 | `pressure_sensor_p1` | info | alarm | 1B | FR-P4 | P1 `open_or_short_low` or `short_high` |
 | `pressure_sensor_p2` | info | warning | 1B | FR-P4 | P2 `open_or_short_low` or `short_high` |
 | `transducer_rail` | info | alarm | 1B | FR-P4 | Rail outside 4.5–5.5 V > 1 s |

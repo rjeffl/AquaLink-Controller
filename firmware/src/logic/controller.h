@@ -22,6 +22,9 @@
 //   boot writes it, so it was lost, or the flash couldn't be read, which looks the same. A failed
 //   write is tried again at growing intervals, and at once with the next change, and raises
 //   `save_failed` from the third in a row until one succeeds.
+// - **Latches** are written by the interlock as they change. A write that failed, of a latch or of a
+//   panel clear, is tried again here in the same way (FR-UV7), except during an interlock test. A
+//   retry only writes what's in force: it can't set or clear a latch.
 // - **The latest interlock test** (FR-UV9) persists in its own record, "iltest", written on the
 //   tick after it ends, so that no flash write comes between the test and the relay.
 // - **Alerts at boot:** `unexpected_reset` for a watchdog, panic or brownout reset (FR-A4),
@@ -206,7 +209,7 @@ class Controller {
   }
   warm::Record warmRecord(Now now) const;
 
-  // Before an OTA reboot: commits what's pending.
+  // Before an OTA reboot: commits what's pending, latches included.
   bool flush(Now now);
 
   Snapshot snapshot(Now now) const;
@@ -217,6 +220,9 @@ class Controller {
   bool     modesUnsaved() const {
     return modes_dirty_ || ilk_.modesRevision() != saved_modes_rev_;
   }
+
+  // A latch or a panel clear that flash may not have.
+  bool     latchesUnsaved() const { return latches_.unsaved(); }
 
  private:
   interlock::Inputs mapInputs(const DiFrame& di) const;
@@ -231,6 +237,8 @@ class Controller {
   };
   void              saveModes(Now now, bool at_once = false);
   bool              persistModes(Now now);
+  void              saveLatches(Now now, bool at_once = false);
+  void              updateSaveAlert(Now now);
   bool              anyOtherRecord() const;
   void              loadTest();
   bool              persistTest();
@@ -269,6 +277,9 @@ class Controller {
   bool       modes_dirty_     = false;  // flash doesn't have what begin() started with
   Retry      modes_retry_;
   Retry      test_retry_;
+  Retry      latch_retry_;
+  uint32_t   seen_latch_fails_ = 0;     // LatchStore::writeFailures() already counted
+  const char* save_alert_     = nullptr;  // the `save_failed` reason in force
   uint32_t   modes_writes_    = 0;
   uint32_t   saved_test_rev_  = 0;
 };
