@@ -1,7 +1,7 @@
 # AquaLink — Implementation plan
 
 **Date:** 2026-12-06
-**Implements:** [PRD v0.25](./AquaLink-PRD.md)
+**Implements:** [PRD v0.34](./AquaLink-PRD.md)
 **Status:** Active. Tick each task's checkbox when it's done
 
 This plan breaks the PRD into tasks that each fit one working session. A session ends in
@@ -846,8 +846,8 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
      switch, not K4,** so the controller doesn't drive the input under test.
   2. **What BN-05 left open:** lift the NC wire (DI 2). With WiFi off, raise a UV fault, then
      check the latch, the panel clear, and the panel shutdown and enable.
-  3. **P2:** put a signal on AI2, which has never had one (the pot wiper, or a jumper from AI1),
-     and check ΔP and auto-zero.
+  3. **P2:** AI2 has only been jumpered to AI1, so ΔP has always read about zero. Take the jumper out, put a
+     different signal on AI2 (the pot wiper), and check ΔP and auto-zero.
   4. **Mains sense:** the real adapter on DI 3 in place of the pot. Unplug it for less than
      `mains_loss_delay_s`, then for longer, with `mains` at `observe` and then at `on`. Only
      `on` closes the valve and turns UV off. Move the Viqua switch to not ready when UV goes
@@ -1382,7 +1382,7 @@ are part of the full build and finish before BN-09.
     be dropped there, on the assumption that flash had them.
   - **What's left:** a real power cut before the first successful write still loses a latch, and still brings back a
     cleared one. A warm reset also brings back a clear that flash missed, on purpose.
-  - **HA** still titles `save_failed` "On/off or lock not saved". Reword it in `mc-home-assistant`.
+  - **HA** titles `save_failed` "On/off, lock or fault not saved" since 2026-12-24.
 
 #### [x] FW-32 Fixes from the review of FW-31
 

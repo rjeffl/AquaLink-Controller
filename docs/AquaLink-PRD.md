@@ -1,8 +1,8 @@
 # AquaLink — Water System Controller PRD
 
-**Version:** 0.33
+**Version:** 0.34
 **Date:** 2026-12-24
-**Supersedes:** v0.32 (2026-12-24). Earlier versions are in [`archive/`](./archive/) and git history
+**Supersedes:** v0.33 (2026-12-24). Earlier versions are in [`archive/`](./archive/) and git history
 **Status:** Draft for review
 **Review record:** [`archive/AquaLink-PRD-v0.2-review.md`](./archive/AquaLink-PRD-v0.2-review.md)
 **Hardware selection:** [`Hardware-selection-v0.4.md`](./Hardware-selection-v0.4.md),
@@ -12,6 +12,10 @@ below are not used in this document)
 **Implementation plan:** [`Implementation-plan.md`](./Implementation-plan.md)
 **MQTT and interface contract:** [`mqtt-contract.md`](./mqtt-contract.md)
 
+> **Changes from v0.33.** Corrections only, no requirement changes. The spare MIPAN is in hand (§13.1), and the
+> source layout (§7.1) matches the firmware: MQTT runs in the `comms` task, and the valve and UV timing is in the
+> interlock.
+>
 > **Changes from v0.32.** From the review of FW-31 (FW-32, FR-UV7). If flash gives an error when the latches are read,
 > every latch is set. That used to read as no latch, and in `auto` the valve could open. No retry of a failed save
 > comes ahead of a valve change.
@@ -1387,12 +1391,13 @@ interlock or the features reads them.
 ```
 src/
   main.cpp              — setup (early relay-off first), task creation
+  app/tasks.cpp         — the tasks (§7.2); broker connection and LWT
   config/               — compile-time defaults, NVS-backed runtime config
   board/                — StamPLC board layer, copied from GateLink (relays, DI, display,
                           buttons, RTC, INA226, LM75); AC module relay expander
   comms/
     modbus.cpp          — RS485 master, Waveshare driver, polling scheduler, staleness
-    mqtt.cpp            — connection, LWT, publish throttling
+    publish_gate.cpp    — publish throttling
     discovery.cpp       — HA MQTT Discovery payloads
     commands.cpp        — inbound command handling and validation
     droplet.cpp         — Droplet subscription, derived flow, deadband, freshness
@@ -1402,9 +1407,9 @@ src/
     pump.cpp            — current, cycle detection, start-transient capture
     power.cpp           — mains sense, ride-through timing
   logic/
-    interlock.cpp       — UV/valve state machine, latched faults, UV sense plausibility
+    interlock.cpp       — UV/valve state machine, dwell and min on/off times, latched faults,
+                          UV sense plausibility
     diagnostics.cpp     — pump, tank, decay, unmetered-draw rules
-    scheduler.cpp       — dwell, min on/off, timeouts
   ui/
     display.cpp         — status pages
     buttons.cpp         — local actions, physical fault clear
@@ -1909,7 +1914,7 @@ Prices are indicative only. Items marked **verify** have open selection criteria
 | PWR-485 3.96 mm connector | RS485 A/B and Waveshare power (§6.3) | Fitted 2026-12-18 |
 | *(Fallback)* RC filter parts | Transducer 5 V | 10 Ω, 100 µF, 100 nF. Only if bench step 6 calls for it |
 | *(Fallback)* 12 V → 5 V linear regulator, DIN carrier | Transducer 5 V | Only if bench step 6 calls for it |
-| Spare Honeywell MIPAN2XX100PSAAX | Bench transducer, then installed spare | On order. Lets §6.2 steps 4 and 6 run on the bench (D28) |
+| Spare Honeywell MIPAN2XX100PSAAX | Bench transducer, then installed spare | In hand, on the bench. Lets §6.2 steps 4 and 6 run there (D28) |
 | Input buffer parts, if needed | FR-DI2 outcome | BSS138/2N7002, 1 kΩ, 100 kΩ per channel, plus a small 24 V supply |
 | 10 kΩ NTC probes, waterproof, insulated ×3, plus a spare | Tank, UV chamber and pipe-air temperature (§5.11) | In hand 2026-12-24: generic 10 kΩ, β 3950, 5 × 25 mm stainless can, 2 m leads, box label X004L9VZ4R. No datasheet, so the tolerance is unknown and FR-C7 calibrates each one. Fitted after Phase 1B (DP-08). Thermistors, not thermocouples, which the Waveshare can't read |
 | 10 kΩ 1 % resistors ×3, measured | Thermistor dividers, R2 (§6.2) | In hand. On the input board, fitted on the bench (BN-09) |

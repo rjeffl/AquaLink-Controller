@@ -19,3 +19,6 @@ firmware/src/secrets.h
 
 # Python
 __pycache__/
+
+# Raw Droplet data: household water use, so keep it out of this public repo
+docs/data/
