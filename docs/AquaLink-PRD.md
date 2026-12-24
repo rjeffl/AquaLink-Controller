@@ -1,8 +1,8 @@
 # AquaLink — Water System Controller PRD
 
-**Version:** 0.34
+**Version:** 0.35
 **Date:** 2026-12-24
-**Supersedes:** v0.33 (2026-12-24). Earlier versions are in [`archive/`](./archive/) and git history
+**Supersedes:** v0.34 (2026-12-24). Earlier versions are in [`archive/`](./archive/) and git history
 **Status:** Draft for review
 **Review record:** [`archive/AquaLink-PRD-v0.2-review.md`](./archive/AquaLink-PRD-v0.2-review.md)
 **Hardware selection:** [`Hardware-selection-v0.4.md`](./Hardware-selection-v0.4.md),
@@ -12,6 +12,16 @@ below are not used in this document)
 **Implementation plan:** [`Implementation-plan.md`](./Implementation-plan.md)
 **MQTT and interface contract:** [`mqtt-contract.md`](./mqtt-contract.md)
 
+> **Changes from v0.34.** What building the Droplet, pump and temperature features settled (FW-13, FW-14, FW-24, on
+> FW-33's groundwork). None of it has run on hardware with real signals yet. No protective behavior changes.
+> - **Droplet:** what "pressures stable" means for a qualifying sample (FR-FC2), when flow is known again after a
+>   reconnect (FR-FL5), and when the "Open the ball valve" reminder ends (FR-UI4).
+> - **Pump:** the CT gain is a console setting that the bench data reset keeps (FR-WP1, FR-C9). The learned
+>   baseline, the trend rule, short cycling and dry running are defined (FR-WP3, FR-WP4, FR-WP7, FR-WP8), and the on
+>   and off currents must be set before `pump` goes to `on` (FR-WP2). "Today" is US Eastern (FR-WP6).
+> - **Temperature:** the averaging, fault and alert limits (FR-T2 to FR-T4), and the order of calibration (FR-C7).
+> - **Discovery** is one message per group of entities (§8.1).
+>
 > **Changes from v0.33.** Corrections only, no requirement changes. The spare MIPAN is in hand (§13.1), and the
 > source layout (§7.1) matches the firmware: MQTT runs in the `comms` task, and the valve and UV timing is in the
 > interlock.
@@ -613,8 +623,8 @@ configurable deadband as zero. The default is 0.05 gpm, to be set from a night o
 
 **FR-FL5. Staleness.** Droplet data is *fresh* while `health` has arrived within 5 s and a
 `state` message within 45 s. Otherwise flow is `unknown`, and the logic that depends on it
-falls back as each requirement states. Nothing is retained, so flow is also unknown after a
-reconnect until the first message arrives.
+falls back as each requirement states. Nothing is retained, and FR-FL3 needs the time between two
+messages, so flow is also unknown after a reconnect until the second `state` message arrives.
 
 **FR-FL6.** Cumulative totals are accumulated in HA (§5.10), not in firmware NVS.
 
@@ -633,7 +643,9 @@ same window.
 
 **FR-FC2.** Firmware publishes a qualifying-sample flag. It's true when derived flow over
 the interval is above a minimum (default 1 gpm), pressures are stable, and Droplet is
-fresh. A true flag means the sample is usable for curve fitting.
+fresh. A true flag means the sample is usable for curve fitting. "Stable" here isn't FR-P7's: a draw
+moves the tank several psi a minute, so that test is rarely met during one. It means that at every logic tick of
+the interval P1 and P2 each change by 0.5 psi/s or less, and ΔP by 0.1 psi/s or less.
 
 ### 5.4 UV system control
 
@@ -824,17 +836,22 @@ richness.
 (Dwyer CCT40-203, §6.4) on Waveshare AI4, sampled with the other channels (FR-P1). **The transducer's response
 time shall be 250 ms or faster** (§6.4). Scale AI4 with a configurable gain, default 0.473 V
 per amp on the 20 A range instead of the nominal 0.5, because the Waveshare's input loads the
-CT's output (BN-07). Check it against a clamp meter after replacing the CT or the Waveshare.
+CT's output (BN-07). Check it against a clamp meter after replacing the CT or the Waveshare. The gain is
+set from the service console (0.30 to 0.70 V per amp). A change drops the cycle in progress and rescales the
+learned currents. After a new CT, reset both pump baselines too.
 
 **FR-WP2.** Derive pump on/off from a current threshold with hysteresis and debounce, replacing
 the legacy current switch. Retain the switch on DI 4 through commissioning for cross-validation.
-DI 4 stays the source until the `pump` feature is `on` (FR-C8).
+DI 4 stays the source until the `pump` feature is `on` (FR-C8). The on and off currents have no default: choose them from
+`current_a` with `pump` at `observe`, before `on`. Until they're set the CT's pump state is unknown, never "off", and at
+`on` that also stops FR-P9's tripped state and FR-P7's auto-zero. The off current must be below FR-WP8's dry-run
+level, or a dry run reads as a stop.
 
 **FR-WP3. Start transient capture.** On each pump start, capture the current envelope at full
 rate for a configurable window (default 2 s) and record: surge peak current, surge duration
 (time to fall below a configurable multiple of steady running current), and whether more than
 one surge occurred. Learn the
-normal profile over the first N healthy starts. On the Phase 2 path, the resolution is one
+normal profile as the mean of the first 10 healthy cycles. On the Phase 2 path, the resolution is one
 sample per 40 ms smoothed by the transducer's lag. That's enough to detect a start that
 doubles in length, but not to measure the surge's shape. The Phase 3 fast path (§6.4) gives
 8.3 ms per point. On the Phase 2 path the 20 A range clips the surge, so peak current is
@@ -842,7 +859,9 @@ recorded as clipped and used only as a relative value.
 
 **FR-WP4. Control box degradation alert.** Alert when start-transient duration exceeds the learned
 baseline by a configurable margin (default 2×), when repeated surges appear within a single start,
-or when the trend in start duration rises monotonically over a configurable number of cycles.
+or when the trend in start duration rises monotonically over a configurable number of cycles. The trend rule looks at the last 10
+starts: none shorter than the one before, and at least 3 longer. **Open:** the 10 is still fixed in firmware, not
+a setting. A change of less than 80 ms, two samples, isn't a change.
 
 **FR-WP5.** Per pump cycle, record start time, run duration, steady (mean), maximum and
 deviation of running current, pressure at start and end, pressure rise rate, and the start-transient metrics.
@@ -854,18 +873,21 @@ against a baseline learned over the first healthy cycles. The contract reserves 
 further metrics (contract §3.4).
 
 **FR-WP6.** Maintain cycles today, cycles per hour rolling, total run hours, total starts, mean
-cycle duration, and duty cycle.
+cycle duration, and duty cycle. Today starts at midnight US Eastern, daylight saving included, which is
+fixed in firmware. The rolling figures start again at a boot, and stay unknown until enough time has been seen.
 
 **FR-WP7. Short-cycle detection.** Alert when cycles per hour during sustained draw exceeds a
 threshold (default 10/hr) or mean cycle duration falls below a threshold (default 30 s) — the
-signature of a waterlogged tank or failed bladder.
+signature of a waterlogged tank or failed bladder. Both are judged over the last hour. The pump only starts on a
+draw, so the count stands for "sustained draw", and the mean needs at least 3 complete cycles.
 
 **FR-WP8. Dry-run / loss-of-prime.** Alert when running current falls significantly below the
 learned band (default < 60 %), or when a run exceeds a maximum expected duration (default 15 min)
-without P1 reaching cutout.
+without P1 reaching cutout. No cutout pressure is configured, and the switch stops the pump at cutout, so a run
+that passes the limit counts as not reaching it.
 
 **FR-WP9. Overload / locked rotor.** Alert on current above a configurable multiple of learned
-running current (default 1.4×) sustained beyond the start window.
+running current (default 1.4×) sustained beyond the start window for 2 s. It isn't judged until the current is learned.
 
 **FR-WP10.** All pump conditions are **alarm-only**. AquaLink does not switch the pump.
 
@@ -1058,14 +1080,16 @@ them in °F at 0.1° resolution:
 
 **FR-T2. Conversion and validity.** Compute each thermistor's resistance from its channel's
 ratio to the 5 V rail on AI3, so rail drift cancels, subtract the 1 kΩ series resistor (§6.2),
-then convert with the probe's published constants. Average over at least 10 s. A reading near 0 V
+then convert with the probe's published constants. Average over 10 s. A reading near 0 V
 means an open probe or a lead shorted to ground, and one near R2 / (R1 + R2), about 0.91 of the
-rail, a shorted probe; either marks that probe invalid and raises a warning. A stale Waveshare or an
+rail, a shorted probe; either marks that probe invalid and raises a warning. Firmware takes a ratio below 0.01 as
+open and a probe below 300 Ω as shorted. A fault needs 1 s of bad readings, and 1 s of good ones ends it. A stale Waveshare or an
 invalid rail (FR-P4) marks all three invalid, without a warning per probe. Target accuracy is
 ±2 °F after calibration (FR-C7).
 
 **FR-T3. Freeze alert.** Alert when the tank or pipe-air probe is below `freeze_f`
-(default 40 °F), naming the probe.
+(default 40 °F), naming the probe. FR-T2's warning, this alert and FR-T4's are raised after 30 s and resolve
+after 60 s. The two temperature alerts have 2 °F of hysteresis.
 
 **FR-T4. UV chamber high temperature.** Alert above `uv_chamber_high_f`. It has no default and
 the alert stays off until it's set, after a few weeks of readings show what's normal.
@@ -1398,7 +1422,8 @@ src/
   comms/
     modbus.cpp          — RS485 master, Waveshare driver, polling scheduler, staleness
     publish_gate.cpp    — publish throttling
-    discovery.cpp       — HA MQTT Discovery payloads
+    discovery.cpp       — HA MQTT Discovery payloads, one per group of entities
+    discovery_run.cpp   — sends them in order after each connection
     commands.cpp        — inbound command handling and validation
     droplet.cpp         — Droplet subscription, derived flow, deadband, freshness
   sensors/
@@ -1409,13 +1434,15 @@ src/
   logic/
     interlock.cpp       — UV/valve state machine, dwell and min on/off times, latched faults,
                           UV sense plausibility
-    diagnostics.cpp     — pump, tank, decay, unmetered-draw rules
+    diagnostics.cpp     — pump rules (§5.6)
+    leaks.cpp           — unmetered draw, hydrant, decay (§5.8)
   ui/
     display.cpp         — status pages
     buttons.cpp         — local actions, physical fault clear
   storage/
     nvs_store.cpp       — config, calibration, latched fault state
-    flashlog.cpp        — event and log rings, high-rate capture, on the storage partition
+    flashlog.cpp        — event and log rings, on the storage partition
+    capture.cpp         — high-rate capture (FR-DX3)
   service/
     ota.cpp             — authenticated upload, signature check, rollback (FR-C5)
     console.cpp         — TCP service console (FR-DX6)
@@ -1593,13 +1620,13 @@ Payload fields, units, cadence, command validation and the Discovery entity list
 | `cmd/away` | sub, retained | Home/away state published by HA (FR-HA1), republished every 10 min |
 | `cmd/service` | sub | `ack` (one informational alert), `ack_info_alerts`, `lamp_replaced`, `filter_replaced`, `reset_baseline` |
 | `cmd/config` | sub | Validated runtime configuration |
-| `homeassistant/device/<device_id>/config` | pub, retained | HA device Discovery, outside the base |
+| `homeassistant/device/<device_id>/<group>/config` | pub, retained | HA device Discovery, one message per group of entities, outside the base |
 
 **External subscriptions:** `homeassistant/status`, for HA restarts and FR-HA2, and
 `droplet-49B0/state` and `droplet-49B0/health` (FR-FL1). These
 replace v0.2's `sub/flow`, which HA would have had to republish.
 
-Payloads are JSON; Discovery uses a single device entry so all entities group under one HA device.
+Payloads are JSON; every Discovery message has the same device entry, so all entities group under one HA device.
 
 ### 8.2 Entity conventions
 
@@ -1662,8 +1689,7 @@ clear, and log-only alerts are left alone.
 water system; in `manual`, UV and the valve separately. The selected item is marked. A confirm screen
 shows the present and new state, and cancels after 5 s.
 - **Turning UV or the system off** says "Close ball valve first". Once the valve has opened after an off, the
-  overview says "Open the ball valve" for 5 minutes, or until the Droplet shows flow once it feeds the
-  controller (FW-13).
+  overview says "Open the ball valve" for 5 minutes, or until the Droplet shows flow, if `droplet` is `on`.
 - **During an off countdown,** B offers "Off now, no test": the valve closes and UV turns off at once.
 - **A new safety latch closes the control screen,** so a press meant for it can't clear the fault. Control can be
   opened again under a latch, because UV must be possible to turn off then.
@@ -1727,7 +1753,8 @@ calibration applies to the MQTT stream (RISK-5). Set the FR-FL4 deadband from th
 recorded overnight.
 
 **FR-C7. Temperature calibration.** Check each probe in an ice bath and at one warm point
-against a reference thermometer, and store the effective resistance and offset per channel.
+against a reference thermometer, and store the effective resistance and offset per channel. The ice bath sets the
+resistance and the warm point sets the offset. Then solve the resistance again with that offset.
 Repeat after replacing a probe or the Waveshare.
 
 **FR-C8. Feature activation (D34).** Five features each have a persisted setting: `pressure`,
@@ -1753,8 +1780,8 @@ always active.
 or counted on the bench: pressure and temperature calibration, auto-zero offsets, pump baselines
 and counters, decay baselines, ride-through history, the latest interlock test, and lamp hours, starts and
 date. It's run
-once before installation. It keeps thresholds, credentials, the device ID and the feature
-settings, and it **never clears a latched safety fault** (FR-A6).
+once before installation. It keeps thresholds, credentials, the device ID, the CT gain (the same CT and Waveshare
+are installed) and the feature settings, and it **never clears a latched safety fault** (FR-A6).
 
 ---
 
