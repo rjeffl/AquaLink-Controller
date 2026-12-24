@@ -179,7 +179,8 @@ void Interlock::begin(const PersistedModes& stored, Now now, const Start& s) {
   // FR-UV7: re-list every persisted latch. An unreadable record sets them all.
   storage::LatchLoad ll = store_.load();
   for (int l = 0; l < kLatchCount; ++l) {
-    // In force before a warm reset but not in flash: the write failed, or never happened.
+    // In force before the reset but not in flash: the write failed, or never happened. The
+    // reverse, a clear that flash missed, stays latched.
     if ((s.latches & (1u << l)) && !store_.isSet(kLatchAlert[l])) store_.set(kLatchAlert[l], 0);
     latched_[l] = store_.isSet(kLatchAlert[l]);
     if (latched_[l]) alerts_.restoreSafety(kLatchAlert[l], store_.raisedUnix(kLatchAlert[l]), now);

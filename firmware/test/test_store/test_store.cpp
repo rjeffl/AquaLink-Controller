@@ -608,6 +608,51 @@ void test_latch_write_failure_still_latches_in_ram() {
   TEST_ASSERT_EQUAL_UINT32(1, l.writeFailures());
 }
 
+// FW-31: a failed write is owed until one succeeds, for a latch and for a clear.
+void test_latch_write_is_owed_until_it_succeeds() {
+  constexpr alerts::AlertId kA = alerts::AlertId::UvFault, kB = alerts::AlertId::InterlockFault;
+  FakeNvs             nvs;
+  storage::LatchStore l(nvs);
+  l.load();
+  TEST_ASSERT_FALSE(l.unsaved());
+  TEST_ASSERT_TRUE(l.save());
+  TEST_ASSERT_EQUAL(0, nvs.data.count("latch"));  // nothing owed, nothing written
+
+  nvs.fail_write = true;
+  TEST_ASSERT_FALSE(l.set(kA, 1765000000));
+  TEST_ASSERT_TRUE(l.unsaved() && l.latchUnsaved());
+  TEST_ASSERT_FALSE(l.set(kA, 1765000099));  // already set, and still not in flash
+  TEST_ASSERT_FALSE(l.save());
+  TEST_ASSERT_TRUE(l.unsaved());
+  nvs.fail_write = false;
+  TEST_ASSERT_TRUE(l.save());
+  TEST_ASSERT_FALSE(l.unsaved() || l.latchUnsaved());
+  {
+    storage::LatchStore again(nvs);
+    TEST_ASSERT_TRUE(again.load() == LatchLoad::Loaded);
+    TEST_ASSERT_TRUE(again.isSet(kA));
+    TEST_ASSERT_EQUAL_INT64(1765000000, again.raisedUnix(kA));  // the first time, not the retry's
+  }
+
+  nvs.fail_write = true;
+  TEST_ASSERT_FALSE(l.clear(kA));
+  TEST_ASSERT_TRUE(l.unsaved());
+  TEST_ASSERT_FALSE(l.latchUnsaved());
+  TEST_ASSERT_FALSE(l.clear(kA));
+  {
+    storage::LatchStore again(nvs);
+    again.load();
+    TEST_ASSERT_TRUE(again.isSet(kA));  // comes back, rather than being lost
+  }
+  // Another latch's write settles both.
+  nvs.fail_write = false;
+  TEST_ASSERT_TRUE(l.set(kB, 5));
+  TEST_ASSERT_FALSE(l.unsaved());
+  storage::LatchStore again(nvs);
+  again.load();
+  TEST_ASSERT_TRUE(!again.isSet(kA) && again.isSet(kB));
+}
+
 void test_crc32_reference_value() {
   const uint8_t s[] = {'1', '2', '3', '4', '5', '6', '7', '8', '9'};
   TEST_ASSERT_EQUAL_HEX32(0xCBF43926, storage::crc32(s, sizeof s));
@@ -641,6 +686,7 @@ int main(int, char**) {
   RUN_TEST(test_latch_record_from_before_interlock_fault_loads);
   RUN_TEST(test_corrupt_latch_record_fails_closed);
   RUN_TEST(test_latch_write_failure_still_latches_in_ram);
+  RUN_TEST(test_latch_write_is_owed_until_it_succeeds);
   RUN_TEST(test_crc32_reference_value);
   return UNITY_END();
 }

@@ -1,8 +1,8 @@
 # AquaLink — Water System Controller PRD
 
-**Version:** 0.30
-**Date:** 2026-12-23
-**Supersedes:** v0.29 (2026-12-22). Earlier versions are in [`archive/`](./archive/) and git history
+**Version:** 0.31
+**Date:** 2026-12-24
+**Supersedes:** v0.30 (2026-12-23). Earlier versions are in [`archive/`](./archive/) and git history
 **Status:** Draft for review
 **Review record:** [`archive/AquaLink-PRD-v0.2-review.md`](./archive/AquaLink-PRD-v0.2-review.md)
 **Hardware selection:** [`Hardware-selection-v0.4.md`](./Hardware-selection-v0.4.md),
@@ -12,6 +12,10 @@ below are not used in this document)
 **Implementation plan:** [`Implementation-plan.md`](./Implementation-plan.md)
 **MQTT and interface contract:** [`mqtt-contract.md`](./mqtt-contract.md)
 
+> **Changes from v0.30.** A safety latch, or a panel clear, whose flash write failed is now tried again until it's
+> saved, and `save_failed` covers it (FW-31, FR-UV7). The reset's record restores a latch after a brownout too, if it's
+> still readable (FR-A8).
+>
 > **Changes from v0.29.** The panel lock (FW-30, [`Panel-lock-recommendation.md`](./Panel-lock-recommendation.md))
 > replaces the hold that an off at the panel used to set by itself. HA, the console and the panel can each turn
 > anything on or off, unless someone locks the panel. FR-A10, FR-UI4, D37 and D39 change, and an unreadable
@@ -673,6 +677,13 @@ clearable over MQTT, from HA, or from the phone app.
 
 **FR-UV7.** Latched-fault state must survive reboot. On boot with a stored latch, the valve stays
 closed and the fault remains displayed.
+- **If flash can't be written,** the latch still holds, and firmware tries again after 5 s, then at longer intervals up
+  to 5 min, and at once with each new latch or clear. It tries a last time before a planned restart. After three failed
+  writes in a row, about 15 s, `save_failed` is raised until one succeeds. FR-A8's record also keeps the latch through a
+  warm reset. Only a power cut before a write succeeds can lose it.
+- **A panel clear is saved the same way.** Until a write succeeds, any reset brings the fault back, and it needs another
+  clear at the panel. That's deliberate: a fault that comes back is safer than one that's lost.
+- **A retry changes no latch.** It only writes what's in force.
 
 **FR-UV8. UV sense plausibility.** With UV power off, the Viqua relay is unenergized, so NC
 is closed and DI 2 must read not-ready. **If DI 2 reads ready while UV power has been off for
@@ -1438,6 +1449,8 @@ to 20 ms. Log the write's result for a console that attaches later.
   survives a CPU reset but not a power loss. It's versioned and checksummed. If it's missing,
   invalid or from an incompatible version, or the expanders' latches don't match it, every
   relay goes off.
+- **A latch in either place counts.** One that's in the record but not in flash is set again and saved. The record never
+  clears one that's in flash (FR-UV7).
 - **A latched safety fault always closes the valve,** whatever the settings. UV may still hold,
   since a latch never turns UV off.
 - **Timers carry over:** UV on-time, warm-up progress, whether the Viqua has been ready, how
@@ -1454,7 +1467,7 @@ to 20 ms. Log the write's result for a console that attaches later.
 - **Spare relays (FR-A9)** are in the same record. A valid record holds K2–K4 as they were; if
   they differ from it, that's a mismatch, and every relay goes off.
 - **Chip resets aren't covered.** Power-on, brownout and USB resets drop both relays in
-  hardware (§4.4).
+  hardware (§4.4). If the record is still readable, its latches, lock, off and close still count.
 - **Set from HA or the service console,** confirm-guarded (FR-C1), and reported in `state/health` with what the last boot did. A change
   takes effect at the next reset and moves no relay.
 

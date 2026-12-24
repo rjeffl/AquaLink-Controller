@@ -10,7 +10,8 @@
 //   `store` task calls service(), which commits once changes settle, at most once a minute
 //   (flash wear). flush() commits now, before an OTA reboot.
 // - **"latch"**: the safety latches the interlock owns (FR-UV7). Written through on every
-//   change, never throttled. A latch record that can't be read back sets every latch:
+//   change, never throttled. A write that failed is owed: unsaved() says so, and the
+//   controller calls save() until one succeeds (FW-31). A latch record that can't be read back sets every latch:
 //   a lost latch would reopen the valve after a fault, so the store fails closed.
 
 #pragma once
@@ -159,10 +160,17 @@ class LatchStore {
   LatchLoad load();
 
   // Latches and writes through. A latch already set keeps its first raised time. Returns
-  // the write's result; the latch holds in RAM either way.
+  // whether flash has it; the latch holds in RAM either way.
   bool set(alerts::AlertId id, int64_t raised_unix_s);
   // The interlock calls this after a panel clear only (FR-UI3). Writes through.
   bool clear(alerts::AlertId id);
+
+  // The last write failed, so flash may differ from RAM. save() writes RAM's state again, and
+  // never changes a latch. True if nothing is owed any more.
+  bool unsaved() const { return unsaved_; }
+  bool save() { return !unsaved_ || write(); }
+  // A latch is set that flash isn't known to have: a power cut would lose it.
+  bool latchUnsaved() const { return (mask_ & ~saved_mask_) != 0; }
 
   bool    isSet(alerts::AlertId id) const;
   int64_t raisedUnix(alerts::AlertId id) const;  // 0 if unknown or not set
@@ -174,6 +182,8 @@ class LatchStore {
 
   Backend& be_;
   uint8_t  mask_ = 0;
+  uint8_t  saved_mask_ = 0;  // as last read or written
+  bool     unsaved_    = false;
   int64_t  raised_[kLatchCount] = {};
   uint32_t write_failures_      = 0;
 };

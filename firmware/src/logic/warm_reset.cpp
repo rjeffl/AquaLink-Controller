@@ -191,9 +191,12 @@ Boot decide(const Record* rec, Kind kind, const Latches& on) {
     b.start.carry      = rec->carry;  // a cold boot still needs it for the early-close warning
   }
 
+  // Even after a chip reset: a brownout can leave the record, and flash may not have the latch
+  // (FR-UV7). begin() sets what flash lacks, and clears nothing.
+  if (rec != nullptr) b.start.latches = rec->latches;
+
   if (kind == Kind::Cold) {
     b.record.crash_age_s[0] = b.record.crash_age_s[1] = kNoCrash;
-    b.record.latches                                  = 0;  // flash has them (FR-UV7)
     drop(&b, Reason::ColdBoot);
     return b;
   }
@@ -210,8 +213,6 @@ Boot decide(const Record* rec, Kind kind, const Latches& on) {
     drop(&b, Reason::NoRecord);
     return b;
   }
-  b.start.latches = rec->latches;
-
   if (crashes > kPriorCrashes) {
     b.start.crash_loop = true;
     drop(&b, Reason::CrashLoop);
