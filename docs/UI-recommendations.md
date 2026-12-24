@@ -1,7 +1,7 @@
 # UI recommendations
 
 **Date:** 2026-12-22
-**Status:** settled 2026-12-22 and in PRD v0.27; nothing built yet. Plan tasks: FW-27, FW-28, FW-29, HA-10
+**Status:** settled 2026-12-22 and in PRD v0.27. FW-27, FW-28 and HA-10 are built; FW-29, the console app, isn't
 **Answers:** Jeff's review notes of 2026-12-22 on [`UI-controls-review.md`](./UI-controls-review.md)
 
 Based on the firmware source, the live HA dashboard and package, and the PRD. Nothing was tested on

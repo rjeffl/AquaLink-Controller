@@ -1,7 +1,7 @@
 # AquaLink — MQTT and module interface contract
 
 **Task:** IF-01
-**Implements:** [PRD v0.7](./AquaLink-PRD.md) §8.1, §8.2, FR-M1 to FR-M4, FR-D6, FR-D7
+**Implements:** [PRD v0.34](./AquaLink-PRD.md) §8.1, §8.2, FR-M1 to FR-M4, FR-D6, FR-D7
 **Consumers:** FW-04 (alert registry), FW-03 (interlock, through the alert interface),
 FW-07 and later comms tasks, HA-01 and later HA tasks
 **Status:** Accepted, revision 17 (2026-12-24). Later changes are numbered revisions with a
