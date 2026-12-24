@@ -117,6 +117,7 @@ QueueHandle_t q_net    = nullptr;  // ui::NetView, mailbox, comms -> ui
 QueueHandle_t q_mb     = nullptr;  // modbus::View, mailbox, io -> comms
 QueueHandle_t q_frame  = nullptr;  // analog::Frame, io -> logic
 QueueHandle_t q_droplet = nullptr;  // droplet::Message, comms -> logic
+QueueHandle_t q_board  = nullptr;  // power::Board, mailbox, io -> logic
 QueueHandle_t q_mbcmd  = nullptr;  // uint32_t commissioning baud, comms -> io
 QueueHandle_t q_event  = nullptr;  // storage::Event, any task -> store
 QueueHandle_t q_flog   = nullptr;  // LogLine, any task -> store, for the log ring
@@ -128,6 +129,7 @@ std::atomic<uint32_t> g_event_dropped{0};  // q_event was full: a gap the ring c
 std::atomic<uint32_t> g_flog_dropped{0};
 std::atomic<uint32_t> g_frame_dropped{0};
 std::atomic<uint32_t> g_droplet_link{0};     // droplet::Monitor::link(); comms counts it up
+std::atomic<bool>     g_board_wanted{false};  // `mains` measures: io reads the LM75 and INA226
 std::atomic<bool>     g_ntp_synced{false};   // SNTP set the system clock; logic takes it
 std::atomic<bool>     g_dump_cancel{false};  // the session that asked has gone
 volatile uint32_t g_log_dropped = 0;
@@ -236,6 +238,8 @@ void io_task(void*) {
   controller::Drive   written;
   uint32_t            pass         = 0;
   uint32_t            write_errors = 0;
+  uint32_t            board_ms     = 0;
+  bool                board_read   = false;  // since `mains` last began to measure
   bool                first        = true;
   TickType_t          last         = xTaskGetTickCount();
 
@@ -312,6 +316,19 @@ void io_task(void*) {
     xQueueOverwrite(q_mb, &mb.view());
     analog::Frame af;
     if (analog::next_frame(mb.view(), &seen_ok, &af)) post_frame(af);
+
+    // The LM75 and the INA226 for `state/power` (FR-PW7), after the relays.
+    if (!g_board_wanted) {
+      board_read = false;
+    } else if (!board_read || millis() - board_ms >= power::kBoardReadMs) {
+      board_read           = true;
+      board_ms             = millis();
+      const BoardSensors s = board_read_sensors();
+      power::Board       b;
+      if (s.temp_c10 != INT16_MIN) b.enclosure_c = static_cast<float>(s.temp_c10) / 10.0f;
+      if (s.bus_mv != UINT16_MAX) b.vin_v = static_cast<float>(s.bus_mv) / 1000.0f;
+      xQueueOverwrite(q_board, &b);
+    }
 
     // NTP's time into the RTC, for the next boot without a network (§7.4).
     int64_t rtc_unix = 0;
@@ -787,7 +804,11 @@ void logic_task(void*) {
     g_ctl.dropletLink(g_droplet_link.load());
     droplet::Message dm;
     while (xQueueReceive(q_droplet, &dm, 0) == pdTRUE) g_ctl.dropletMessage(dm, now);
-    g_ctl.featureTick(millis(), now);
+    const uint32_t feature_ms = millis();
+    g_board_wanted = g_cfg.feature(config::Feature::Mains) != config::FeatureMode::Off;
+    power::Board board;
+    if (xQueueReceive(q_board, &board, 0) == pdTRUE) g_ctl.boardReading(board, feature_ms);
+    g_ctl.featureTick(feature_ms, now);
     const controller::Snapshot snap = g_ctl.snapshot(now);
     const bool     restart   = g_ctl.restartDue(now);
     const uint32_t open_hold = g_ctl.interlock().restartHoldLeft(now);
@@ -2051,6 +2072,7 @@ void start(controller::BootReason reason, int64_t rtc_unix, const char* fw,
   q_mb     = xQueueCreate(1, sizeof(modbus::View));
   q_frame  = xQueueCreate(50, sizeof(analog::Frame));  // 2 s: logic's tick can wait on a flash write
   q_droplet = xQueueCreate(16, sizeof(droplet::Message));  // 13 s of them
+  q_board  = xQueueCreate(1, sizeof(power::Board));
   q_mbcmd  = xQueueCreate(2, sizeof(uint32_t));
   q_event  = xQueueCreate(16, sizeof(storage::Event));
   q_store  = xQueueCreate(4, sizeof(StoreRequest));

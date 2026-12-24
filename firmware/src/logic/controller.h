@@ -167,6 +167,8 @@ class Controller {
   // Droplet's messages, before featureTick(). `link` numbers the subscription in force.
   void dropletLink(uint32_t link) { droplet_.link(link); }
   void dropletMessage(const droplet::Message& m, Now now);
+  // The LM75 and the INA226 (FR-PW7), before featureTick(), with its clock.
+  void boardReading(const power::Board& b, uint32_t t_ms);
 
   interlock::Outputs outputs() const;
   // The same with K2-K4.
@@ -203,8 +205,8 @@ class Controller {
   bool                 setAlertNotify(alerts::AlertId id, config::AlertNotify n, Now now);
   // FR-A9, FR-DI4, the same rule. Disabling a relay that's on turns it off.
   void                 setSpareEnabled(config::Spare s, bool on);
-  // FR-PW4: the power module's mains-loss decision (FW-15). features::mains_loss_hold() lets it
-  // reach the interlock only with `mains` at `on`. Nothing calls it before FW-15.
+  // FR-PW4: the power module's mains-loss decision, from mainsTick(). features::mains_loss_hold()
+  // lets it reach the interlock only with `mains` at `on`.
   void                 requestMainsLoss(bool lost) { mains_loss_request_ = lost; }
 
   // `cmd/config` (contract §4.6): all the changes or none. Rejected with `out_of_range` and the

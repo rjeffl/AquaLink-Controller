@@ -318,7 +318,8 @@ void test_slots_measure_nothing() {
   TEST_ASSERT_EQUAL(-1, s.pump_on);
   TEST_ASSERT_TRUE(s.pump.source == pump::Source::Ct);
   TEST_ASSERT_EQUAL(-1, s.droplet.fresh);
-  TEST_ASSERT_EQUAL(-1, s.power.mains);
+  TEST_ASSERT_EQUAL(1, s.power.mains);  // built (FW-15)
+  TEST_ASSERT_EQUAL(0, s.power.mains_loss_shutdown);
   TEST_ASSERT_EQUAL(-1, s.leaks.unmetered_draw);
   TEST_ASSERT_TRUE(s.temperature.p[0].f != s.temperature.p[0].f);
   TEST_ASSERT_TRUE(u.ctl.flush(u.now()));
@@ -375,7 +376,8 @@ void test_pump_on_follows_the_ct() {
   TEST_ASSERT_FALSE(o.snap().pressure.have_offset);
 }
 
-// One unit has every feature off and the other has every feature at `on`. Through an opening,
+// One unit has every feature off and the other has every feature at `on`, but `mains` at `observe`: at
+// `on` it acts, by design (FR-PW4, test_power). Through an opening,
 // a long mains outage, a UV fault, a clear and a panel shutdown, the relays, the states, the latches
 // and the warm-reset record agree at every pass, pump starts that never settle included: no module has a way to the interlock.
 void test_no_slot_moves_a_relay() {
@@ -383,6 +385,7 @@ void test_no_slot_moves_a_relay() {
   for (size_t f = 0; f < config::kFeatureCount; ++f) {
     u[1].ctl.setFeature(static_cast<Feature>(f), FeatureMode::On, u[1].now());
   }
+  u[1].ctl.setFeature(Feature::Mains, FeatureMode::Observe, u[1].now());
   const config::Change set[] = {{config::Key::PumpOnA, 3.0}, {config::Key::PumpOffA, 2.0}};
   for (Unit& x : u) x.ctl.configCommand(set, 2);
   bool opened = false, latched = false, open_without_mains = false;
@@ -420,7 +423,7 @@ void test_no_slot_moves_a_relay() {
   }
   TEST_ASSERT_TRUE(opened);
   TEST_ASSERT_TRUE(latched);
-  TEST_ASSERT_TRUE(open_without_mains);  // the mains slot is inert
+  TEST_ASSERT_TRUE(open_without_mains);
 }
 
 int main(int, char**) {
