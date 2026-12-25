@@ -1,8 +1,8 @@
 # AquaLink — Water System Controller PRD
 
-**Version:** 0.36
+**Version:** 0.37
 **Date:** 2026-12-24
-**Supersedes:** v0.35 (2026-12-24). Earlier versions are in [`archive/`](./archive/) and git history
+**Supersedes:** v0.36 (2026-12-24). Earlier versions are in [`archive/`](./archive/) and git history
 **Status:** Draft for review
 **Review record:** [`archive/AquaLink-PRD-v0.2-review.md`](./archive/AquaLink-PRD-v0.2-review.md)
 **Hardware selection:** [`Hardware-selection-v0.4.md`](./Hardware-selection-v0.4.md),
@@ -12,6 +12,13 @@ below are not used in this document)
 **Implementation plan:** [`Implementation-plan.md`](./Implementation-plan.md)
 **MQTT and interface contract:** [`mqtt-contract.md`](./mqtt-contract.md)
 
+> **Changes from v0.36.** What building capture and commissioning support settled (FW-17). It hasn't run on hardware yet.
+> - **Capture:** the console commands, what happens when flash is full or power is cut, and what the bench data reset
+>   leaves (FR-DX3, FR-C9).
+> - **Commissioning:** a console command for each figure the firmware records, and how drawdown is measured (FR-C4).
+> - **Pump trend:** the number of starts is a setting (FR-WP4).
+> - **`filter_replaced`** starts the ΔP offset again (FR-P7).
+>
 > **Changes from v0.35.** What building the mains-loss shutdown and leak detection settled (FW-15, FW-16). Neither has
 > run on hardware yet.
 > - **Outages:** when one ends, and what an unknown DI 3, a reset or a change of the `mains` setting does (FR-PW1, FR-PW4).
@@ -585,7 +592,8 @@ If Droplet is stale, require pressure stability alone over a longer dwell (defau
 - Each quiet period gives one event, from the mean ΔP over it. The pump must be known to be off.
 - A ΔP beyond a configurable limit (default ±5 psi), or a system below `lp_alarm_psi`, is
   refused: that's a housing isolated or drained for a filter change, not sensor offset.
-- The history survives a restart. A calibration change clears it.
+- The history survives a restart. A calibration change clears it, and so does HA's `filter_replaced`. ΔP is then uncorrected
+  until the next quiet period.
 
 > Each transducer is ±1–2 % FS, or ±1–2 psi, which is the same order as the ΔP being trended.
 > Offset cancellation is what makes the filter model viable at all.
@@ -871,9 +879,8 @@ recorded as clipped and used only as a relative value.
 
 **FR-WP4. Control box degradation alert.** Alert when start-transient duration exceeds the learned
 baseline by a configurable margin (default 2×), when repeated surges appear within a single start,
-or when the trend in start duration rises monotonically over a configurable number of cycles. The trend rule looks at the last 10
-starts: none shorter than the one before, and at least 3 longer. **Open:** the 10 is still fixed in firmware, not
-a setting. A change of less than 80 ms, two samples, isn't a change.
+or when the trend in start duration rises monotonically over a configurable number of cycles (`pump_trend_n`, default 10, 5 to 20). The trend rule looks at
+that many of the latest starts: none shorter than the one before, and at least 3 longer. A change of less than 80 ms, two samples, isn't a change.
 
 **FR-WP5.** Per pump cycle, record start time, run duration, steady (mean), maximum and
 deviation of running current, pressure at start and end, pressure rise rate, and the start-transient metrics.
@@ -983,7 +990,7 @@ indefinitely. Time under the toggle doesn't count towards FR-D3's duration. A re
 
 **FR-D3. Unmetered draw escalation.** Escalate `unmetered_draw` to an alert when it persists
 beyond a configurable duration without the hydrant toggle set (default 20 min), when it lasts beyond a shorter
-configurable duration during the quiet window, 01:00 to 06:00 local time (default 5 min, built in FW-17), or when it occurs at all
+configurable duration during the quiet window, 01:00 to 06:00 local time (default 5 min), or when it occurs at all
 while away. The pump topping up the tank after someone uses water is an unmetered draw too, so a normal night would
 otherwise raise it. A leak that runs the pump for less than that at a time doesn't raise it at night.
 
@@ -1473,6 +1480,7 @@ src/
                           UV sense plausibility
     diagnostics.cpp     — pump rules (§5.6)
     leaks.cpp           — unmetered draw, hydrant, decay (§5.8)
+    commission.cpp      — what the commissioning commands report, drawdown (FR-C4)
   ui/
     display.cpp         — status pages
     buttons.cpp         — local actions, physical fault clear
@@ -1766,6 +1774,13 @@ gauge. Two points are enough for the Waveshare: BN-06 left at most 0.16 psi of e
 - Input dropout voltages (FR-DI2).
 - A Droplet container test (FR-C6).
 
+The console command `commission pump|drawdown|decay` says what has been recorded, and with `start confirm` it's recorded afresh.
+- **`pump` and `decay`** clear their baselines, which are then learned as usual (FR-WP3, FR-D5).
+- **`drawdown`** (FR-HA9) is Droplet's volume from the next pump stop to the next start, with the first and last intervals counted
+  by their share. An unknown state, a missed volume, the hydrant toggle or an unmetered draw spoils it, and it waits for the next
+  stop. The result is lost at a restart, so note it down.
+- **`K` and `n`** wait for Phase 3.
+
 **FR-C5. Firmware update over the air (D11).** OTA is the normal way to update the
 installed panel, and it must work before the Phase 1A cutover.
 - **Two app slots** (`partitions.csv`). A new image boots on trial and marks itself good only
@@ -1818,7 +1833,7 @@ or counted on the bench: pressure and temperature calibration, auto-zero offsets
 and counters, decay baselines, ride-through history, the latest interlock test, and lamp hours, starts and
 date. It's run
 once before installation. It keeps thresholds, credentials, the device ID, the CT gain (the same CT and Waveshare
-are installed) and the feature settings, and it **never clears a latched safety fault** (FR-A6).
+are installed), the feature settings, captures and the event and log rings, and it **never clears a latched safety fault** (FR-A6).
 
 ---
 
@@ -1832,6 +1847,13 @@ sample freshness — over the service console (FR-DX6) and a gated MQTT topic.
 (default 5 min), for offline analysis of pump cycles, start transients, and water hammer.
 Captures download over WiFi. The partition holds several 5-minute captures at 25 Hz, and at
 least one at the Phase 3 fast-path rate.
+- **Console:** `capture start [<seconds>]` (5 to 1800), `stop`, `list`, `get <id>` and `delete <id>|all confirm`.
+- **It records** each good Waveshare read: the time and all 8 inputs in mV. A dropped frame is counted and leaves a gap.
+- **One at a time,** while `pressure`, `pump` or `temperature` isn't `off`. A start is refused if the whole window doesn't fit.
+  Nothing old is overwritten, and there are at most 16.
+- **A power cut** keeps all but about the last second. A planned restart ends the capture and saves it.
+- **Flash work waits for the interlock test** (FR-UV9), so it can't hold up Relay 1 then. Otherwise a capture erases a sector about
+  every 8 s, which stops both cores for about 45 ms.
 **FR-DX4.** Host-side unit tests via PlatformIO native for the pure-logic modules: the
 interlock state machine (including FR-UV8 and FR-V8), cycle analytics, diagnostic rules, and
 Droplet derivation. The `env:native` seam follows GateLink's pattern.
