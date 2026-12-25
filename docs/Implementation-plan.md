@@ -82,7 +82,7 @@ pressure data only drives that alert today. Pressures do show in HA from cutover
 ## 3. Critical path
 
 ```
-Done: FW-01–12, 19, 21–23, 25, 26, 33 · BN-01–04, 06–08 · HA-01, 04
+Done: FW-01–17, 19, 21–28, 30–33 · BN-01–04, 06–08 · HA-01–04, 10
 
 Full build (before cutover)
   FW-25 activation ─► FW-26 spare I/O ───────────────────────────────┐
@@ -856,9 +856,8 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
      off, or `uv_sense_fault` latches.
   5. **Pump:** a resistive load through the CT, under 20 A and switched on and off, for on/off,
      cycle records and the baseline.
-  6. **Temperature:** build the three dividers
-     ([`Temp-input-board-review.md`](./Temp-input-board-review.md) has the layout), with a measured
-     resistor standing in for each probe (FW-24), then try one open and one shorted.
+  6. **Temperature:** done 2026-12-25 on the real board and probes
+     ([`Temp-input-board-review.md`](./Temp-input-board-review.md) §6): a resistor, open and shorted.
   7. **Activation:** step each feature through `off`, `observe` and `on`, and check its entities
      and alerts in HA. Unplug the Waveshare in each setting.
   8. **Data reset:** run it with a safety latch set. The latch holds; the bench data is gone.
@@ -1218,7 +1217,7 @@ BN-09; only DP-04 is done on site.
 - **Done when:** pressures in HA match the reference gauge within the calibrated tolerance,
   and the low-pressure warning and alarm are live (HA-02).
 
-#### [ ] HA-02 Pressure dashboard and low-pressure alerts
+#### [x] HA-02 Pressure dashboard and low-pressure alerts
 
 - **Depends on:** HA-01, FW-12
 - **Covers:** FR-P9 (HA side), G7
@@ -1227,6 +1226,20 @@ BN-09; only DP-04 is done on site.
 - **When:** on the bench, before the unit moves to the wall.
 - **Done when:** the low-pressure alert fires in a test, and every former Indigo alert for
   this subsystem has an HA equivalent.
+- **Result (2026-12-25):** the warning, the alarm and the tripped switch each pushed on the bench
+  ([`FW-17.md`](./bench/FW-17.md)). They push only while `pressure` is at `on`.
+  - **Every former Indigo alert** has its equivalent. All were emails; HA pushes, and emails too when that's switched on:
+
+    | Indigo trigger | HA |
+    |---|---|
+    | Well Pump Max Cycle Alert | `aqualink_pump_long_run` |
+    | UV Controller Alarm Active Notify | `aqualink_latched_fault` |
+    | UV Controller Power Off | `aqualink_uv_power_off` |
+    | Water Main Valve Open Notify | `aqualink_valve_open_closed` |
+    | Water Main Valve Closed Notify | `aqualink_valve_open_closed` |
+    | Low Water Pressure Notify | `aqualink_alerts`, for `low_pressure` |
+
+    New, with no Indigo equivalent: the rest of `aqualink_alerts`, `pressure_switch_tripped` among them, and `aqualink_offline`.
 
 ---
 
@@ -1360,7 +1373,7 @@ are part of the full build and finish before BN-09.
     the pressure, so set the limit above what that does to the tank.
   - **A restart** ends the hydrant toggle, the draw's timer and the away test. The away test's result is kept.
 
-#### [ ] FW-17 High-rate capture, commissioning support
+#### [x] FW-17 High-rate capture, commissioning support
 
 - **Depends on:** FW-08, FW-11, FW-16
 - **Covers:** FR-DX3, FR-C4, FR-D2 (hydrant expiry)
@@ -1370,7 +1383,7 @@ are part of the full build and finish before BN-09.
   commands. The guided away sequences are HA's (HA-08).
 - **Done when:** a capture and each commissioning hook run on the bench with sim inputs.
 - **Result (2026-12-24):** built and tested natively. On the bench, captures and the pump and drawdown hooks pass
-  ([`FW-17.md`](./bench/FW-17.md)). The box stays open for the power-loss capture and the decay hook.
+  ([`FW-17.md`](./bench/FW-17.md)), and on 2026-12-25 the capture cut by a power loss and the decay hook.
   - Console: `capture start [<s>]`, `stop`, `list`, `get <id>` and `delete <id>|all confirm`. The window is 300 s
     unless given (5 to 1800 s), and nine of 300 s fit. `firmware/scripts/capture_get.py` saves one as CSV.
   - A start is refused while another capture runs or is being saved, and when its window doesn't fit.
@@ -1510,7 +1523,7 @@ are part of the full build and finish before BN-09.
   corrects it with a configurable gain, starting at 0.473 V per amp. The CT is within 2 % of the clamp
   meter. An earlier 13 % error came from a half-wave heat gun setting.
 
-#### [ ] HA-03 Service counters and hydrant toggle
+#### [x] HA-03 Service counters and hydrant toggle
 
 - **Depends on:** HA-01
 - **Covers:** FR-HA5, FR-UV5 (HA side), FR-D2
@@ -1518,6 +1531,22 @@ are part of the full build and finish before BN-09.
 - **Work:** Gallons and days since filter change and since lamp change, reset by the service
   actions. The hydrant toggle button for the phone app.
 - **Done when:** a service action resets the right counters and publishes to `cmd/service`.
+- **Result (2026-12-25):** Filter replaced, Lamp replaced and the hydrant toggle passed on the bench
+  ([`FW-17.md`](./bench/FW-17.md)). Jeff enters the real filter date under Configuration, Service. The toggle won't be used in practice: HA-11.
+
+#### [ ] HA-11 Hydrant use without a button
+
+- **Depends on:** HA-03, FW-16. **Gates FW-18** for `unmetered_draw`
+- **Covers:** FR-D2, FR-D3
+- **Why:** (Jeff, 2026-12-25) the Hydrant button is on a dashboard only Jeff can see. Others in the house use the hydrant, and
+  nobody will remember to set it first. Without it, an ordinary hose session looks like a leak.
+- **Work:** Choose how the controller or HA learns that a draw is the hydrant, then change FR-D2 and FR-D3 to match. Options:
+  - **Ask afterwards:** when a draw reaches FR-D3's limit, a push with "It's the hydrant" and "Not us" sets the toggle or
+    raises the alert. No hardware. Suggested first.
+  - **Sense it:** a flow switch or a valve contact on the hydrant branch, on one of DI 6 to DI 8.
+  - **Rules alone:** a longer limit by day, with the night and away rules as they are. Slower to catch a daytime leak.
+- **Until then** `unmetered_draw` is log-only, so nothing nags.
+- **Done when:** Jeff has chosen, the PRD says how it works, and a hydrant session nobody announced doesn't raise a false alarm.
 
 #### [x] HA-04 Flow-based leak detection (log-only)
 
@@ -1561,7 +1590,7 @@ are part of the full build and finish before BN-09.
 - **Done when:** pump cycles, mains state, and unmetered draw are live in HA, and the analytics
   alerts are still log-only.
 
-#### [ ] FW-24 Water temperature
+#### [x] FW-24 Water temperature
 
 - **Depends on:** FW-12, FW-25, FW-33. The probes aren't needed for the firmware or the soak
 - **Covers:** §5.11, FR-T1 to FR-T4, FR-C7, D33; contract revision 10 (`state/temperature`)
@@ -1586,8 +1615,10 @@ are part of the full build and finish before BN-09.
   FR-C7 ice-bath point corrects. Before use, check that each reads about 10 kΩ at 77 °F and is open circuit from both leads to its metal sleeve.
 - **Done when:** native tests cover the conversion, each probe fault, a bad rail and each alert,
   and on the bench fixed resistors on AI6–AI8 read as the temperatures they stand for.
-- **Result** (2026-12-24): firmware in, tested on the host only. **Still to do:** the fixed-resistor
-  bench check on AI6–AI8.
+- **Result** (2026-12-24): firmware in, tested on the host. **Bench (2026-12-25):** passed with the real input board, in
+  [`Temp-input-board-review.md`](./Temp-input-board-review.md) §5 and §6. The three probes are fitted on the bench unit.
+  - **Don't enter the measured 10 kΩ value as R2,** as the work above says. The Waveshare's input resistance, about 42 kΩ, is in parallel
+    with it, and the probes then read about 7 °F low. Enter the effective R2, about 8.1 kΩ, from a known resistor in place of the probe.
   - Readings average 10 s. A probe fault takes 1 s to set and 1 s of good readings to end. Open is a
     ratio below 0.01, short a thermistor below 300 Ω.
   - Alerts start after 30 s and end after 60 s, 2 °F past the threshold. An unknown reading leaves them.
@@ -1640,7 +1671,7 @@ are part of the full build and finish before BN-09.
 
 #### [ ] FW-18 Enable alerting
 
-- **Depends on:** DP-07
+- **Depends on:** DP-07, and HA-11 for `unmetered_draw`
 - **Covers:** PRD §12 Phase 3
 - **Work:** Turn off log-only on the tuned alerts, with FW-25's setting on the device and in HA
   (HA-04, HA-06, HA-07). No new firmware is expected: FW-14 includes the control-box
@@ -1726,6 +1757,7 @@ NUT; WellLink correlation in HA; leak sensors on DI 6–8.
 | 2 | BN-07 | CT loading | CCT40 |
 | 2 | HA-03 | Service counters, hydrant | — |
 | 2 | HA-04 | Flow leak detection | — |
+| 2 | HA-11 | Hydrant use without a button (gates FW-18) | — |
 | 2 | HA-05 | Filter logging, D13 | — |
 | 2 | HA-06 | Drawdown and trending | — |
 | Build | HA-10 | Dashboard and notifications (before DP-02) | Bench |

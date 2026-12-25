@@ -1,8 +1,8 @@
 # AquaLink — Water System Controller PRD
 
-**Version:** 0.37
-**Date:** 2026-12-24
-**Supersedes:** v0.36 (2026-12-24). Earlier versions are in [`archive/`](./archive/) and git history
+**Version:** 0.38
+**Date:** 2026-12-25
+**Supersedes:** v0.37 (2026-12-24). Earlier versions are in [`archive/`](./archive/) and git history
 **Status:** Draft for review
 **Review record:** [`archive/AquaLink-PRD-v0.2-review.md`](./archive/AquaLink-PRD-v0.2-review.md)
 **Hardware selection:** [`Hardware-selection-v0.4.md`](./Hardware-selection-v0.4.md),
@@ -12,6 +12,11 @@ below are not used in this document)
 **Implementation plan:** [`Implementation-plan.md`](./Implementation-plan.md)
 **MQTT and interface contract:** [`mqtt-contract.md`](./mqtt-contract.md)
 
+> **Changes from v0.37.** What the full image showed on the bench (FW-17, HA-02, HA-03).
+> - **Away** needs HA's online message retained on the broker, or the controller stays at `home` after a reconnect (FR-HA2).
+> - **Gallons since the filter and lamp changes** are built (FR-HA5).
+> - **The hydrant toggle** won't be used in practice, so FR-D2 is open again (HA-11).
+>
 > **Changes from v0.36.** What building capture and commissioning support settled (FW-17). It hasn't run on hardware yet.
 > - **Capture:** the console commands, what happens when flash is full or power is cut, and what the bench data reset
 >   leaves (FR-DX3, FR-C9).
@@ -987,6 +992,8 @@ debounce that still shows no flow. An unknown spell of 5 minutes or less doesn't
 a button in the phone app). While set, `unmetered_draw` is expected and does not escalate. The
 toggle shall auto-expire after a configurable period (default 4 hours) so it cannot be left on
 indefinitely. Time under the toggle doesn't count towards FR-D3's duration. A restart of the controller ends it.
+**Open:** nobody will remember to set a button before using the hydrant, and only Jeff can see it (2026-12-25). HA-11
+chooses another way before `unmetered_draw` stops being log-only.
 
 **FR-D3. Unmetered draw escalation.** Escalate `unmetered_draw` to an alert when it persists
 beyond a configurable duration without the hydrant toggle set (default 20 min), when it lasts beyond a shorter
@@ -1028,7 +1035,8 @@ AquaLink and other consumers. Indigo plays no part and is being retired.
 **FR-HA2.** If home/away state is stale or unavailable, firmware assumes **home** — the
 conservative default, since it enables only passive monitoring. HA republishes the state
 every 10 minutes. It's stale when nothing has arrived for 30 minutes (configurable) or when
-`homeassistant/status` is `offline` (contract §4.3).
+`homeassistant/status` isn't `online` (contract §4.3). HA must retain that message, or a controller that reconnects never
+sees it and stays at `home` until HA restarts.
 
 **FR-HA3. Away shutdown is guided, not automatic.** For away periods over 24 hours the established
 practice is a full manual shutdown. HA supports this with a guided sequence: prompt to close the
@@ -1051,8 +1059,8 @@ These live in `mc-home-assistant` as `packages/mc_aqualink_package.yaml`, next t
 
 **FR-HA5. Volume accumulation.** **Built already:** the Droplet package has hourly, daily
 and longer `utility_meter` helpers, a lifetime accumulator, and flow statistics.
-**Still to add:** gallons since filter change and gallons since lamp change, reset by the
-service actions.
+Gallons since the filter change and since the lamp change are in the AquaLink package, reset by the
+service actions (HA-03).
 
 **FR-HA6. Filter fouling model.** Filter ΔP follows approximately `ΔP = K · Q^n`. HA collects
 (flow, ΔP) pairs during qualifying flow per FR-FC2, where flow is derived per FR-FL3 and ΔP
