@@ -324,10 +324,27 @@ void test_slots_measure_nothing() {
   TEST_ASSERT_TRUE(s.temperature.p[0].f != s.temperature.p[0].f);
   TEST_ASSERT_TRUE(u.ctl.flush(u.now()));
   TEST_ASSERT_TRUE(u.ctl.benchDataReset(u.now()));
-  // The commands of later tasks do nothing (contract §4.7).
-  const interlock::CmdResult r = u.ctl.filterReplaced(u.now());
-  TEST_ASSERT_TRUE(r.result == interlock::Result::Rejected);
-  TEST_ASSERT_EQUAL_STRING("unknown_value", r.reason);
+}
+
+// FR-P7, contract §4.4: the old offsets go, and the next quiet period starts the median again.
+void test_filter_replaced_seeds_the_offset_again() {
+  Unit u(FeatureMode::On);
+  u.run_s(400);
+  TEST_ASSERT_TRUE(u.snap().pressure.have_offset);
+  TEST_ASSERT_FLOAT_WITHIN(0.1f, 2, u.snap().pressure.dp_offset);
+  u.p2 = 49;
+  TEST_ASSERT_TRUE(u.ctl.filterReplaced(u.now()).result == interlock::Result::Accepted);
+  TEST_ASSERT_FALSE(u.snap().pressure.have_offset);
+  TEST_ASSERT_EQUAL(0, u.snap().pressure.offsets);
+  u.run_s(400);
+  TEST_ASSERT_EQUAL(1, u.snap().pressure.offsets);
+  TEST_ASSERT_FLOAT_WITHIN(0.1f, 1, u.snap().pressure.dp_offset);
+  // Also while it isn't measured.
+  u.set(FeatureMode::Off);
+  TEST_ASSERT_TRUE(u.ctl.filterReplaced(u.now()).result == interlock::Result::Accepted);
+  u.set(FeatureMode::On);
+  u.run_s(2);
+  TEST_ASSERT_FALSE(u.snap().pressure.have_offset);
 }
 
 // FW-14: AI4 decides `pump_on` once `pump` is `on` and commissioned, DI 4 until then, and a dead CT is
@@ -434,6 +451,7 @@ int main(int, char**) {
   RUN_TEST(test_front_end_runs_for_each_feature);
   RUN_TEST(test_rail_alert_returns_with_its_feature);
   RUN_TEST(test_slots_measure_nothing);
+  RUN_TEST(test_filter_replaced_seeds_the_offset_again);
   RUN_TEST(test_pump_on_follows_the_ct);
   RUN_TEST(test_no_slot_moves_a_relay);
   return UNITY_END();

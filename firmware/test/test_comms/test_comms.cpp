@@ -468,7 +468,7 @@ void test_discovery() {
   fill(modes, config::FeatureMode::Observe);
   const JsonDocument doc  = all_groups("aqualink", "0.1.0+gabc1234", modes, kAllSpares);
   JsonObjectConst    cmps = doc["cmps"];
-  TEST_ASSERT_EQUAL(71 + 31 + 45, cmps.size());  // contract §6.2: fixed, FW-33's, config numbers
+  TEST_ASSERT_EQUAL(71 + 31 + 47, cmps.size());  // contract §6.2: fixed, FW-33's, config numbers
 
   const char* keys[] = {"health", "health_reason", "alert_count", "control_mode", "uv_enable",
                         "system", "system_phase", "interlock_test", "interlock_fault",
@@ -549,6 +549,8 @@ void test_discovery_follows_the_features() {
     const char*     key;
   } const rows[] = {{config::Feature::Pressure, "cfg_lp_warn_psi"},
                     {config::Feature::Pump, "cfg_pump_on_a"},
+                    {config::Feature::Pump, "cfg_pump_trend_n"},
+                    {config::Feature::Droplet, "cfg_unmetered_quiet_s"},
                     {config::Feature::Mains, "cfg_mains_loss_delay_s"},
                     {config::Feature::Droplet, "cfg_flow_deadband_gpm"},
                     {config::Feature::Temperature, "cfg_freeze_f"},
@@ -909,6 +911,24 @@ void test_no_entity_is_lost_or_renamed() {
   }
 }
 
+// FW-17's two settings, as HA gets them (§4.6, §6.2).
+void test_discovery_of_the_trend_and_night_settings() {
+  Modes modes;
+  fill(modes, config::FeatureMode::On);
+  const JsonDocument doc = all_groups("aqualink", "v", modes, kNoSpares);
+  JsonObjectConst    n   = doc["cmps"]["cfg_pump_trend_n"];
+  TEST_ASSERT_EQUAL_STRING("aqualink_cfg_pump_trend_n", n["uniq_id"]);
+  TEST_ASSERT_EQUAL(5, n["min"].as<int>());
+  TEST_ASSERT_EQUAL(20, n["max"].as<int>());
+  TEST_ASSERT_EQUAL(1, n["step"].as<int>());
+  TEST_ASSERT_TRUE(n["unit_of_meas"].isNull());
+  n = doc["cmps"]["cfg_unmetered_quiet_s"];
+  TEST_ASSERT_EQUAL_STRING("aqualink_cfg_unmetered_quiet_s", n["uniq_id"]);
+  TEST_ASSERT_EQUAL(60, n["min"].as<int>());
+  TEST_ASSERT_EQUAL(1800, n["max"].as<int>());
+  TEST_ASSERT_EQUAL_STRING("s", n["unit_of_meas"]);
+}
+
 // §6.1a: the marker, a gap, then each group once the last is acknowledged.
 void test_discovery_run() {
   using Step = DiscoveryRun::Step;
@@ -1153,6 +1173,7 @@ int main(int, char**) {
   RUN_TEST(test_discovery_worst_case_fits);
   RUN_TEST(test_discovery_topics);
   RUN_TEST(test_no_entity_is_lost_or_renamed);
+  RUN_TEST(test_discovery_of_the_trend_and_night_settings);
   RUN_TEST(test_discovery_run);
   RUN_TEST(test_unbuilt_features_read_null);
   RUN_TEST(test_feature_payloads_carry_values);

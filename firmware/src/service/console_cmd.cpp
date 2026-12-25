@@ -12,8 +12,10 @@
 #include "comms/modbus.h"
 #include "config/config.h"
 #include "log/log.h"
+#include "logic/commission.h"
 #include "logic/interlock.h"
 #include "service/ota_update.h"
+#include "storage/capture.h"
 
 namespace aqualink::console {
 
@@ -99,6 +101,20 @@ bool probe(const char* s, uint8_t* out) {
   if (is(s, "uv_chamber")) { *out = 1; return true; }
   if (is(s, "pipe_air")) { *out = 2; return true; }
   return false;
+}
+
+// Digits only, up to `max`.
+bool whole(const char* s, uint32_t max, uint32_t* out) {
+  if (s == nullptr || *s == '\0') return false;
+  uint32_t v = 0;
+  for (; *s != '\0'; ++s) {
+    if (*s < '0' || *s > '9') return false;
+    const uint32_t digit = static_cast<uint32_t>(*s - '0');
+    if (v > (max - digit) / 10) return false;
+    v = v * 10 + digit;
+  }
+  *out = v;
+  return true;
 }
 
 // A whole finite number.
@@ -261,6 +277,38 @@ Command parse(const char* line) {
       c.kind = m.kind;
       return c;
     }
+  }
+  if (is(a, "capture")) {
+    if (is(b, "start") && w.n <= 3) {
+      c.size = capture::kWindowDefaultS;
+      if (d != nullptr && (!whole(d, capture::kWindowMaxS, &c.size) || c.size < capture::kWindowMinS)) {
+        return unknown();
+      }
+      c.kind = Kind::CaptureStart;
+      return c;
+    }
+    if (w.n == 2 && is(b, "stop")) { c.kind = Kind::CaptureStop; return c; }
+    if (w.n == 2 && is(b, "list")) { c.kind = Kind::CaptureList; return c; }
+    if (w.n == 3 && is(b, "get") && whole(d, UINT32_MAX, &c.size) && c.size != 0) {
+      c.kind = Kind::CaptureGet;
+      return c;
+    }
+    if (w.n == 4 && is(b, "delete") && confirmed &&
+        (is(d, "all") || (whole(d, UINT32_MAX, &c.size) && c.size != 0))) {
+      c.kind = Kind::CaptureDelete;
+      return c;
+    }
+    return unknown();
+  }
+  if (is(a, "commission")) {
+    for (commission::Hook h : {commission::Hook::Pump, commission::Hook::Drawdown,
+                               commission::Hook::Decay}) {
+      if (!is(b, commission::wire(h))) continue;
+      c.arg = static_cast<uint8_t>(h);
+      if (w.n == 2) { c.kind = Kind::CommissionShow; return c; }
+      if (w.n == 4 && is(d, "start") && confirmed) { c.kind = Kind::CommissionStart; return c; }
+    }
+    return unknown();
   }
   if (is(a, "data") && is(b, "reset") && w.n == 3 && confirmed) {
     c.kind = Kind::DataReset;

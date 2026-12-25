@@ -11,6 +11,7 @@
 #include <initializer_list>
 
 #include "config/config.h"
+#include "logic/diagnostics.h"
 
 using namespace aqualink::config;
 
@@ -57,7 +58,8 @@ void test_every_default_is_in_range_and_unique_ids() {
     TEST_ASSERT_TRUE(key_for_store_id(ki.store_id, &parsed));
     TEST_ASSERT_TRUE(parsed == k);
   }
-  TEST_ASSERT_EQUAL(47, kKeyCount);
+  TEST_ASSERT_EQUAL(49, kKeyCount);
+  TEST_ASSERT_EQUAL(aqualink::diagnostics::kTrendMax, static_cast<size_t>(info(Key::PumpTrendN).max));
   // FR-T4: no default, so no alert until it's set.
   Config c;
   TEST_ASSERT_FALSE(c.isSet(Key::UvChamberHighF));

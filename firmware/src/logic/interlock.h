@@ -63,7 +63,7 @@ struct Inputs {
   bool v12;       // DI 1: 12 V at the valve
   bool not_ready; // DI 2: Viqua NC closed. True whenever the Viqua isn't ready
   bool branch;    // DI 5: valve branch live after the fuse
-  bool mains_loss; // FR-PW4 mains-loss shutdown in force (Phase 2; false until then)
+  bool mains_loss; // FR-PW4 mains-loss shutdown in force (FW-15); only with `mains` at `on`
 };
 
 struct Outputs {

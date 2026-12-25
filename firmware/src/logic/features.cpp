@@ -115,6 +115,7 @@ bool key_feature(Key key, Feature* out) {
     case Key::PumpStartWindowS:
     case Key::SurgeEndRatio:
     case Key::PumpStartMargin:
+    case Key::PumpTrendN:
     case Key::ShortCyclePerH:
     case Key::ShortCycleMinS:
     case Key::DryRunPct:
@@ -128,6 +129,7 @@ bool key_feature(Key key, Feature* out) {
     case Key::QualifyMinGpm:
     case Key::UnmeteredDebounceS:
     case Key::UnmeteredAlertS:
+    case Key::UnmeteredQuietS:
     case Key::HydrantExpireS:      *out = Feature::Droplet;     return true;
     case Key::FreezeF:
     case Key::UvChamberHighF:      *out = Feature::Temperature; return true;

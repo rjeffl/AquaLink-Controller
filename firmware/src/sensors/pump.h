@@ -163,6 +163,12 @@ class Monitor {
   bool resetCurrent(clock::Now now);
   View     view() const { return view_; }
   uint32_t commits() const { return commits_; }
+  // The latest start's samples (FR-C4), or 0 if they weren't whole or a newer start has begun. They
+  // last until the next one, and only under the logic task's mutex.
+  size_t   startProfile(const diagnostics::Sample** s) const {
+    *s = cap_;
+    return profile_ ? cap_n_ : 0;
+  }
 
  private:
   enum class State : uint8_t { Unknown, Off, On };
@@ -273,6 +279,7 @@ class Monitor {
   static constexpr size_t kCapN = 160;  // 5 s at 25 Hz, and room
   diagnostics::Sample cap_[kCapN] = {};
   size_t              cap_n_      = 0;
+  bool                profile_    = false;  // cap_ is all of view_.last_start
   static constexpr size_t kTailN = 16;
   Tail                tail_[kTailN] = {};
   size_t              tail_n_ = 0;

@@ -173,10 +173,12 @@ void Monitor::tickDraw(const Inputs& in, bool message, uint32_t dt, clock::Now n
     unexpected_s_ = 0;
   } else if (draw_ && !escalated_) {
     const uint32_t limit = cfg_.u32(Key::UnmeteredAlertS);
+    const uint32_t night = cfg_.u32(Key::UnmeteredQuietS);
     if (in.away) {
       std::snprintf(reason, sizeof reason, "Pump on with no metered flow while away");
-    } else if (quiet_window(now.unix_s)) {
-      std::snprintf(reason, sizeof reason, "Pump on with no metered flow in the quiet hours");
+    } else if (unexpected_s_ >= night && quiet_window(now.unix_s)) {
+      std::snprintf(reason, sizeof reason, "Pump on with no metered flow for %u min at night",
+                    static_cast<unsigned>(night / 60));
     } else if (unexpected_s_ >= limit) {
       std::snprintf(reason, sizeof reason, "Pump on with no metered flow for %u min",
                     static_cast<unsigned>(limit / 60));

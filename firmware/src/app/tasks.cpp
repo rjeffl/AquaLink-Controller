@@ -158,8 +158,10 @@ struct MqttResult {
 };
 
 struct StoreRequest {
-  enum class What : uint8_t { Outage, ShowEvents, ShowLog, Status } what;
-  uint32_t arg;  // Outage: the link's generation; Show: entries, 0 = all
+  enum class What : uint8_t {
+    Outage, ShowEvents, ShowLog, Status, CaptureList, CaptureGet, CaptureDelete
+  } what;
+  uint32_t arg;  // Outage: the link's generation; Show: entries, 0 = all; Capture: its id, 0 = all
 };
 struct OutageReply {
   uint32_t               link_gen;
@@ -581,6 +583,52 @@ void run_command(const console::Command& c, clock::Now now) {
       reply(ok ? "pump gain saved; the cycle in progress is dropped" : "rejected: invalid value");
       note_setting("pump_gain", ok, now);
       break;
+    case console::Kind::CaptureStart: {
+      const auto r = g_ctl.captureStart(c.size, now);
+      const capture::View v = g_ctl.captureView();
+      if (r.result == interlock::Result::Accepted) {
+        snprintf(msg, sizeof msg, "capture %u started, %u s", static_cast<unsigned>(v.id),
+                 static_cast<unsigned>(v.window_s));
+      } else if (std::strcmp(r.reason, "full") == 0) {
+        snprintf(msg, sizeof msg, "rejected: full, %u s fit. Delete a capture",
+                 static_cast<unsigned>(g_ctl.capturePipe().roomS()));
+      } else {
+        snprintf(msg, sizeof msg, "rejected: %s", std::strcmp(r.reason, "busy") == 0
+                                                      ? "busy, one is running or being saved"
+                                                      : "disabled, pressure, pump and temperature are off");
+      }
+      note_command("console", "capture start", interlock::wire(r.result), r.reason, now);
+      reply(msg);
+      break;
+    }
+    case console::Kind::CaptureStop:
+      reply(g_ctl.captureStop() ? "capture stopped; capture list shows it once saved" : "none running");
+      break;
+    case console::Kind::CommissionStart:
+    case console::Kind::CommissionShow: {
+      const auto  h    = static_cast<commission::Hook>(c.arg);
+      const char* name = commission::wire(h);
+      char        line[120];
+      if (c.kind == console::Kind::CommissionStart) {
+        const auto r = g_ctl.commissionStart(h, now);
+        snprintf(line, sizeof line, "commission %s start", name);
+        note_command("console", line, interlock::wire(r.result), r.reason, now);
+        if (r.result != interlock::Result::Accepted) {
+          snprintf(msg, sizeof msg, "%s rejected: its feature is off", line);
+          reply(msg);
+          break;
+        }
+      }
+      for (size_t i = 0; g_ctl.commissionShow(h, i, line, sizeof line); ++i) {
+        snprintf(msg, sizeof msg, "%s: %s", name, line);
+        reply(msg);
+        // The figure itself, for the record.
+        if (i == 0 && c.kind == console::Kind::CommissionShow) {
+          post_event(storage::make_event(storage::EventKind::Command, now, "commission %s", msg));
+        }
+      }
+      break;
+    }
     case console::Kind::ConsolePass:
       ok = g_cfg.setConsolePass(c.s1);
       reply(ok ? "console password saved" : "rejected: invalid value");
@@ -1198,6 +1246,9 @@ void handle_line(const char* line, bool net) {
       reply("device id <id> confirm | console password <pass> confirm");
       reply("pressure show (its volts are what cal takes)");
       reply("droplet|pump|mains|temperature|leaks|capture show");
+      reply("capture start [<s>] | capture stop | capture list | capture get <id>");
+      reply("capture delete <id>|all confirm");
+      reply("commission pump|drawdown|decay [start confirm]");
       reply("droplet prefix <prefix> confirm | pump gain <V per A> confirm");
       reply("cal show | cal p1|p2 <volts>:<psi> ... confirm | cal p1|p2 clear confirm");
       reply("cal tank|uv_chamber|pipe_air <r1> <r2> [<offset F>]|clear confirm");
@@ -1262,15 +1313,23 @@ void handle_line(const char* line, bool net) {
       }
       return;
     }
+    case console::Kind::CaptureList:
+      ask_store(StoreRequest::What::CaptureList, 0);
+      return;
+    case console::Kind::CaptureDelete:
+      ask_store(StoreRequest::What::CaptureDelete, c.size);
+      return;
     case console::Kind::EventsShow:
     case console::Kind::LogShow:
+    case console::Kind::CaptureGet:
       if (g_dump_to != DumpTo::None) {
         reply("busy: a dump is running");
         return;
       }
       g_dump_cancel = false;
       if (ask_store(c.kind == console::Kind::EventsShow ? StoreRequest::What::ShowEvents
-                                                        : StoreRequest::What::ShowLog,
+                    : c.kind == console::Kind::LogShow  ? StoreRequest::What::ShowLog
+                                                        : StoreRequest::What::CaptureGet,
                     c.size)) {
         g_dump_to = net ? DumpTo::Net : DumpTo::Serial;
       }
@@ -1954,6 +2013,7 @@ void comms_task(void*) {
 // The rings' only user, apart from begin() in start().
 storage::EspFlashRegion g_flash;
 storage::FlashLog       g_flashlog(g_flash);
+capture::Files          g_captures(g_flash, storage::kCaptureOffset);
 
 void store_status() {
   const storage::FlashLog::Stats st = g_flashlog.stats();
@@ -1970,6 +2030,52 @@ void store_status() {
            static_cast<unsigned>(st.log_first), static_cast<unsigned>(st.log_next - 1),
            static_cast<unsigned>(st.log_dropped), static_cast<unsigned>(g_flog_dropped.load()),
            static_cast<unsigned>(st.log_failures));
+  reply(m);
+}
+
+void capture_list() {
+  char m[log::kMaxLine - 4];
+  char c[120];
+  for (size_t i = 0; i < g_captures.count(); ++i) {
+    capture::format(g_captures.at(i), c, sizeof c);
+    snprintf(m, sizeof m, "capture %s", c);
+    reply(m);
+  }
+  snprintf(m, sizeof m, "captures=%u, room for %u s", static_cast<unsigned>(g_captures.count()),
+           static_cast<unsigned>(g_captures.roomS()));
+  reply(m);
+}
+
+// True while the interlock test runs, when an erase could hold up Relay 1. As logic last had it.
+bool interlock_testing() {
+  static controller::Drive d;
+  return xQueuePeek(q_out, &d, 0) == pdTRUE && d.safety.valve_relay && !d.safety.uv_power;
+}
+
+// `id` 0: all that can go.
+void capture_delete(uint32_t id) {
+  size_t left = 0, gone = 0;
+  const char* why = "";
+  while (left < g_captures.count()) {
+    if (interlock_testing()) {
+      why = ": stopped for the interlock test";
+      break;
+    }
+    const uint32_t one = id != 0 ? id : g_captures.at(left).id;
+    const auto     r   = g_captures.remove(one, g_ctl.capturePipe());
+    if (r == capture::Files::Del::Ok) {
+      ++gone;
+    } else {
+      ++left;
+      why = r == capture::Files::Del::Busy     ? ": busy, being saved or read"
+            : r == capture::Files::Del::Failed ? ": flash error"
+                                               : ": no such capture";
+    }
+    if (id != 0) break;
+  }
+  if (id != 0 && gone == 0 && why[0] == '\0') why = ": no such capture";
+  char m[80];
+  snprintf(m, sizeof m, "captures deleted=%u%s", static_cast<unsigned>(gone), why);
   reply(m);
 }
 
@@ -1990,6 +2096,9 @@ void store_task(void*) {
   TickType_t last     = xTaskGetTickCount();
   uint32_t   next_cfg = 0;
   bool       dump     = false;  // a dump is running, or its end marker is still to send
+  bool       csv      = false;  // it's a capture
+  // Here and not in start(): the scan would keep a held relay waiting.
+  if (!g_captures.begin(g_ctl.capturePipe())) LOG_E("store", "no room for captures");
   for (;;) {
     const uint32_t ms = millis();
     store_drain(ms);
@@ -2000,6 +2109,8 @@ void store_task(void*) {
       g_cfg_store.service(ms);
       xSemaphoreGive(g_model);
     }
+
+    g_captures.service(g_ctl.capturePipe(), !interlock_testing());
 
     StoreRequest rq;
     while (xQueueReceive(q_store, &rq, 0) == pdTRUE) {
@@ -2023,6 +2134,17 @@ void store_task(void*) {
                                    : storage::FlashLog::Which::Log,
                                rq.arg);
           dump = true;
+          csv  = false;
+          break;
+        case StoreRequest::What::CaptureList:
+          capture_list();
+          break;
+        case StoreRequest::What::CaptureGet:
+          if (!g_captures.startRead(rq.arg)) reply("no such capture, or it's still being saved");
+          dump = csv = true;  // with nothing to read, only the end marker
+          break;
+        case StoreRequest::What::CaptureDelete:
+          capture_delete(rq.arg);
           break;
         case StoreRequest::What::Status:
           store_status();
@@ -2032,10 +2154,14 @@ void store_task(void*) {
 
     // As much of the dump as comms has room for; the queues above come first on every pass.
     static DumpLine d;
-    if (g_dump_cancel) g_flashlog.cancelDump();
+    if (g_dump_cancel) {
+      g_flashlog.cancelDump();
+      g_captures.cancelRead();
+    }
     while (dump && uxQueueSpacesAvailable(q_dump) > 0) {
       size_t n = 0;
-      dump     = g_flashlog.nextLine(d.text, sizeof d.text, &n);
+      dump     = csv ? g_captures.nextChunk(d.text, sizeof d.text, &n)
+                     : g_flashlog.nextLine(d.text, sizeof d.text, &n);
       d.len    = static_cast<uint8_t>(n);  // 0 marks the end
       xQueueSend(q_dump, &d, 0);
     }

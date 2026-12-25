@@ -44,6 +44,7 @@ enum class Key : uint8_t {
   PStableBandPsi, PAutozeroMaxPsi, LpHoldS, AiFrozenS,
   InterlockTestS,
   UvChamberHighF,
+  PumpTrendN, UnmeteredQuietS,
   Count
 };
 

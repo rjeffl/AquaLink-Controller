@@ -5,7 +5,8 @@
 // "pump" layout, little-endian: magic "AQPU" | version u8 | starts learned u8 | currents learned u8 |
 // trend count u8 | run ms u64 | starts u32 | local day i32 | starts that day u32 | sums over the
 // learned cycles, f32: surge peak A, surge ms, steady A, steady deviation A | the
-// gain those currents are in, V per A f32 | trend 10 x surge ms u16, oldest first | CRC-32 u32 over everything before it.
+// gain those currents are in, V per A f32 | trend 20 x surge ms u16, oldest first | CRC-32 u32 over everything before it.
+// Version 1, from before `pump_trend_n`, is the same with 10 in the trend. It's still read.
 
 #include "sensors/pump.h"
 
@@ -28,8 +29,10 @@ namespace {
 constexpr const char* kTag = "pump";
 
 constexpr uint8_t kMagic[4] = {'A', 'Q', 'P', 'U'};
-constexpr uint8_t kVersion  = 1;
-constexpr size_t  kLen      = 4 + 4 + 8 + 4 + 4 + 4 + 5 * 4 + 2 * diagnostics::kTrendN + 4;
+constexpr uint8_t kVersion  = 2;
+constexpr size_t  record_len(size_t trend) { return 4 + 4 + 8 + 4 + 4 + 4 + 5 * 4 + 2 * trend + 4; }
+constexpr size_t  kTrendV1  = 10;
+constexpr size_t  kLen      = record_len(diagnostics::kTrendMax);
 
 constexpr uint32_t kDifferMs      = 10000;
 constexpr float    kRefTolerance  = 0.25f;   // the start's own reference against the cycle's mean
@@ -109,6 +112,7 @@ void Monitor::syncGain() {
   lost();
   view_.last_start = Start{};
   view_.last_cycle = Cycle{};
+  profile_         = false;
   verdict_new_     = false;
   dirty_ = urgent_ = true;
   LOG_I(kTag, "gain=%.4f V/A: baselines rescaled", static_cast<double>(g));
@@ -192,6 +196,7 @@ void Monitor::beginRun(uint64_t t, bool partial) {
   run_.win_ms  = 1000 * cfg_.u32(Key::PumpStartWindowS);
   run_.partial = partial;
   cap_n_       = 0;
+  profile_     = false;
   tail_n_      = 0;
 }
 
@@ -309,12 +314,14 @@ void Monitor::judgeStart() {
       s.surges   = e.surges;
       trend_.add(static_cast<uint32_t>(e.surge_ms));
       const float base = startLearned() ? sum_ms_ / kLearnN : -1.0f;
-      verdict_     = diagnostics::start_fault(e, base, cfg_.real(Key::PumpStartMargin), trend_.rising());
+      verdict_     = diagnostics::start_fault(e, base, cfg_.real(Key::PumpStartMargin),
+                                              trend_.rising(cfg_.u32(Key::PumpTrendN)));
       verdict_new_ = true;
       run_.clean   = verdict_ == StartFault::None;
     }
   }
   view_.last_start = s;
+  profile_         = !run_.gap;
 }
 
 void Monitor::endRun(uint64_t t) {
@@ -569,6 +576,7 @@ void Monitor::stop(clock::Now now) {
   day_.clear();
   p1_      = NAN;
   view_    = View{};
+  profile_ = false;
 }
 
 // --- flash ------------------------------------------------------------------------------
@@ -587,7 +595,7 @@ void Monitor::begin(clock::Now now) {
 
 // Adds the record to what's been counted since boot, which is nothing the first time.
 bool Monitor::load() {
-  uint8_t buf[kLen];
+  uint8_t buf[kLen] = {};
   size_t  len = 0;
   unread_     = false;
   if (!be_.read(kKey, buf, sizeof buf, &len)) {
@@ -598,10 +606,11 @@ bool Monitor::load() {
       return false;
     }
   }
-  const uint8_t* p = buf + kLen - 4;
-  if (len != kLen || std::memcmp(buf, kMagic, 4) != 0 || buf[4] != kVersion || buf[5] > kLearnN ||
-      buf[6] > kLearnN || buf[7] > diagnostics::kTrendN ||
-      static_cast<uint32_t>(get(p, 4)) != storage::crc32(buf, kLen - 4)) {
+  const size_t   trend = buf[4] == 1 ? kTrendV1 : diagnostics::kTrendMax;
+  const uint8_t* p     = buf + record_len(trend) - 4;
+  if (len != record_len(trend) || std::memcmp(buf, kMagic, 4) != 0 || buf[4] < 1 ||
+      buf[4] > kVersion || buf[5] > kLearnN || buf[6] > kLearnN || buf[7] > trend ||
+      static_cast<uint32_t>(get(p, 4)) != storage::crc32(buf, len - 4)) {
     LOG_E(kTag, "record corrupt len=%u: counting from 0", static_cast<unsigned>(len));
     return true;
   }
@@ -712,6 +721,7 @@ bool Monitor::forget(clock::Now now) {
   run_.partial     = true;  // and the run in progress isn't a cycle
   view_.last_start = Start{};
   view_.last_cycle = Cycle{};
+  profile_         = false;
   return commit(now);
 }
 

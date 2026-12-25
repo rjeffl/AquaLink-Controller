@@ -50,21 +50,22 @@ Envelope envelope(const Sample* s, size_t n, uint32_t window_ms, float end_a) {
 }
 
 void Trend::add(uint32_t surge_ms) {
-  if (n_ == kTrendN) {
-    std::copy(ms_ + 1, ms_ + kTrendN, ms_);
+  if (n_ == kTrendMax) {
+    std::copy(ms_ + 1, ms_ + kTrendMax, ms_);
     --n_;
   }
   ms_[n_++] = static_cast<uint16_t>(std::min<uint32_t>(surge_ms, UINT16_MAX));
 }
 
-bool Trend::rising() const {
-  if (n_ < kTrendN) return false;
-  size_t steps = 0;
-  for (size_t i = 1; i < kTrendN; ++i) {
+bool Trend::rising(size_t starts) const {
+  if (starts < 2 || n_ < starts) return false;
+  const size_t first = n_ - starts;
+  size_t       steps = 0;
+  for (size_t i = first + 1; i < n_; ++i) {
     if (ms_[i] < ms_[i - 1]) return false;
     steps += ms_[i] > ms_[i - 1];
   }
-  return steps >= kTrendSteps && ms_[kTrendN - 1] - ms_[0] >= static_cast<int>(kResolutionMs);
+  return steps >= kTrendSteps && ms_[n_ - 1] - ms_[first] >= static_cast<int>(kResolutionMs);
 }
 
 StartFault start_fault(const Envelope& e, float baseline_ms, float margin, bool rising) {
