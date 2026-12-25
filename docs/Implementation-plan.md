@@ -111,6 +111,7 @@ Activation (no new firmware planned)
 first because every later task registers its feature with it. FW-33 makes the shared edits of the six tasks after it, once. FW-27 and then FW-28 fit
 anywhere before BN-09. FW-29, the console app, gates nothing. FW-30, the panel lock, also comes before BN-09,
 and so do FW-31, the retry of a fault latch that couldn't be saved, and FW-32, the fixes from its review.
+FW-34, the MQTT drops, goes in before BN-09 if Jeff agrees.
 
 **MQTT contract:** FW-25 starts with the next contract revision, for the feature settings, the
 memory fields and FW-26's spare I/O, before any code. Later tasks build to it and revise it only
@@ -1511,6 +1512,23 @@ are part of the full build and finish before BN-09.
   - **What's left:** if NVS itself has dropped the latch record, it reads as "no such record", so as no latch. The first
     write of a new latch, and the lamp's hourly write, can still come just before the relay.
 
+#### [x] FW-34 MQTT drops as a console session closes
+
+- **Depends on:** FW-07, FW-19. **Off the safety path**
+- **Covers:** FR-DX6, contract §1.4
+- **When:** Jeff decides whether it goes into the image before BN-09. BN-05 counts link drops, so it's best fixed before then.
+- **Work:** Stop the MQTT link from dropping about 0.1 s after a TCP console session closes
+  ([`docs/bench/FW-17.md`](./bench/FW-17.md) § Findings).
+- **Done when:** the cause is confirmed or ruled out in writing, and the steps in
+  [`docs/bench/FW-34.md`](./bench/FW-34.md) pass: drops on the old image, none on the new one.
+- **Built 2026-12-25. All bench steps passed the same day** ([`docs/bench/FW-34.md`](./bench/FW-34.md)). On the old image, 250 hang-ups dropped MQTT 16 times.
+  On the new one, 1250 caused none, and a stopped broker is still seen as a lost link.
+  - **Cause, confirmed from the source and the linked lwIP library:** the console's closed socket leaves `ENOTCONN` in the
+    comms task's `errno`. If the broker's data arrives before the next pass, a zero-length `recv()` on the MQTT socket
+    succeeds without touching `errno`, and `WiFiClient::connected()` takes the old value for a lost link.
+  - **Fix:** `errno` is cleared just before the MQTT client runs. A link that's really lost still sets its own.
+  - **Stacks, measured and not changed:** what uses them is in the bench record. Any change waits for Jeff's yes.
+
 #### [x] BN-07 CT loading on AI4
 
 - **Depends on:** BN-06, CCT40-203 received
@@ -1732,6 +1750,7 @@ NUT; WellLink correlation in HA; leak sensors on DI 6–8.
 | Build | FW-31 | Retry of an unsaved fault latch | Bench |
 | Build | FW-32 | Fixes from FW-31's review | Bench |
 | Build | FW-33 | Foundation for the Phase 2 firmware | Host tests; bench before FW-13 to FW-17 are flashed |
+| Build | FW-34 | MQTT drops as a console session closes | Bench |
 | Build | BN-09 | Full-build bench test | Bench |
 | Build | HA-09 | Bench activity driver (gates BN-05) | Bench |
 | Build | BN-05 | Release soak (gates DP-02) | Bench |

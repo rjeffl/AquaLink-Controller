@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <cstring>
 #include <ctime>
 
@@ -1872,6 +1873,9 @@ void link_service(uint32_t ms) {
     l.next_try_ms = ms + l.backoff_ms;
     l.backoff_ms  = l.backoff_ms < 60000 ? l.backoff_ms * 2 : 60000;
   }
+  // FW-34: with data waiting, the core's connected() reads an errno that its recv() never set. The
+  // console's closed socket leaves ENOTCONN there, in this same task, and the live link would be dropped.
+  errno = 0;
   l.mqtt.loop();  // may block on a TCP connect; logic never waits on it (§7.2)
 
   if (l.just_connected) {
