@@ -1368,7 +1368,8 @@ are part of the full build and finish before BN-09.
   running-current profile, drawdown baseline, decay baseline. The remaining §8.1 topics and
   commands. The guided away sequences are HA's (HA-08).
 - **Done when:** a capture and each commissioning hook run on the bench with sim inputs.
-- **Result (2026-12-24):** built and tested natively. Not yet on hardware, so the box stays open.
+- **Result (2026-12-24):** built and tested natively. On the bench, captures and the pump and drawdown hooks pass
+  ([`FW-17.md`](./bench/FW-17.md)). The box stays open for the power-loss capture and the decay hook.
   - Console: `capture start [<s>]`, `stop`, `list`, `get <id>` and `delete <id>|all confirm`. The window is 300 s
     unless given (5 to 1800 s), and nine of 300 s fit. `firmware/scripts/capture_get.py` saves one as CSV.
   - A start is refused while another capture runs or is being saved, and when its window doesn't fit.
