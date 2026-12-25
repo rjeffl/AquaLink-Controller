@@ -1,11 +1,14 @@
 # AquaLink — MQTT and module interface contract
 
 **Task:** IF-01
-**Implements:** [PRD v0.37](./AquaLink-PRD.md) §8.1, §8.2, FR-M1 to FR-M4, FR-D6, FR-D7
+**Implements:** [PRD v0.38](./AquaLink-PRD.md) §8.1, §8.2, FR-M1 to FR-M4, FR-D6, FR-D7
 **Consumers:** FW-04 (alert registry), FW-03 (interlock, through the alert interface),
 FW-07 and later comms tasks, HA-01 and later HA tasks
-**Status:** Accepted, revision 21 (2026-12-24). Later changes are numbered revisions with a
+**Status:** Accepted, revision 22 (2026-12-25). Later changes are numbered revisions with a
 note here.
+
+> **Revision 22.** From PRD v0.38 (bench, 2026-12-25). No topic or field changes.
+> - **HA must retain `homeassistant/status`** (§1.5), which isn't its default.
 
 > **Revision 21.** From PRD v0.37 (FW-17). In firmware, not on hardware yet. No topic or field changes.
 > - **New key `pump_trend_n`** (§4.6), and revision 20's `unmetered_quiet_s` is in firmware. Each has its HA entity.
@@ -284,6 +287,9 @@ Firmware publishes no volume. Gallon totals (`water`, `total_increasing`) are HA
   IF-02's local access path, never over MQTT. `state/config` never shows them.
 - **Client ID** is `device_id`. The session is clean: firmware resubscribes on every
   connect, and the retained `cmd/away` and `homeassistant/status` arrive again.
+- **HA's MQTT options:** turn on **Birth message retain** and **Will message retain**, both off by default (Settings,
+  Devices & services, MQTT, Configure). Without them `away.ha_online` is `null` after every reconnect, and the
+  controller stays at `home` until HA restarts (§4.3). On since 2026-12-25. `mc-home-assistant` doesn't record the setting.
 - **ACL** on the broker. Unlisted topics are denied:
 
   | User | Read | Write |

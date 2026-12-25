@@ -8,7 +8,7 @@ One file per bench task: `<task-id>.md`, such as `BN-03.md`. Tasks are defined i
 Update this section whenever the bench wiring or the image on it changes, so the next
 session starts from what's actually on the bench.
 
-**As of 2026-12-25 01:02 UTC, after the first half of the full-image checks ([`FW-17.md`](./FW-17.md)):**
+**As of 2026-12-25 22:55 UTC, after the full-image checks ([`FW-17.md`](./FW-17.md)):**
 
 - **Image (2026-12-24):** `env:stamplc` from `main` (`bb1c2e2`), running from `ota_0`. `ota_1` has `8c3a643` (FW-33). Going back
   to it restarts the pump totals from 0. All five features are at `observe`. `pump_on_a` and `pump_off_a` are 2 and 1 A, for the
@@ -17,13 +17,13 @@ session starts from what's actually on the bench.
   reopen). Spare `relay4` is enabled. P1 and P2 hold the spare MIPAN's calibration, against an
   unverified gauge. USB is unplugged; WiFi at 192.168.2.50 (DHCP; it was .162), TCP console on port 2323 (password set
   in NVS, same as `secrets.h`). It's on the live HA broker as the real device, with
-  the HA-02 and HA-03 package and dashboard live.
+  the HA-02 and HA-03 package and dashboard live. The lamp record was reset on 2026-12-25. One capture, ID 4, is in flash.
 - **Mode:** `manual`, **water system off and K4 off (not ready)**, valve closed, panel
-  **unlocked**, no latches. Log-only alerts are up, `temp_probe` among them: AI6 to AI8 are empty.
+  **unlocked**, no latches. `low_pressure` is up, log-only, because P1 is at 0 psi.
   Turn UV on before K4: ready with UV off latches `uv_sense_fault`. With UV on and ready, turning K4 off
   latches `uv_fault`; turn UV off before clearing it, or it latches again. To shut down, turn the water system off,
   then K4 off within `uv_sense_settle_s` (5 s).
-  Last checked 2026-12-25 01:02 UTC.
+  Last checked 2026-12-25 22:55 UTC.
 - **Power:**
   - Controller: the StamPLC AC module, through its 120 V breaker. 12.22 V on the DC terminal
     (2026-12-11). The box powers down only as a whole, because the AC module can't be unplugged.
@@ -40,14 +40,18 @@ session starts from what's actually on the bench.
 - **Outputs:** K1 NO to DI 1, with no valve load. Nothing on the AC relay's L out.
 - **Waveshare:** on PWR-485, commissioned (FW-10): 115200 8N1, address 1, AI1–AI4 at
   0–10 V, firmware V2.10. AI2, jumpered to AI1: the spare MIPAN, powered from the Grove 5 V (about 460 mV at
-  0 psi), on an adjustable regulator with a ball valve. Vent it before disconnecting.
+  0 psi), behind a ball valve, and **at 0 psi since 2026-12-25**. The compressor and regulator are detached; attach them to add
+  pressure. Vent it before disconnecting.
   AI3: the Grove 5 V (about 4.99 V). AI4: the CCT40-203 on its
   20 A range, around the hot of an outlet circuit in the junction box. **Four turns** through the
   CT, with a 100 W bulb on `switch.shop_al_pump_sim` as the pump load, so AI4 reads four times the load current.
+  AI6 to AI8: the temperature input board with its three probes, calibrated 2026-12-25
+  ([`Temp-input-board-review.md`](../Temp-input-board-review.md)).
 - **Not fitted:** a second transducer, an SD card (D29).
 - **K4 follower:** `firmware/scripts/viqua_follow.py <host> <log file>` turns K4 off about 1 s after UV power goes off, and
   logs `status`. `--run '<command>'` sends console commands. Turn K4 on from HA.
-- **Next:** [`FW-17.md`](./FW-17.md) § Still to do, then BN-09.
+- **HA:** `MC Away` off. Mute-everything is on until 2027-01-05 12:00. Its MQTT birth and will messages are retained.
+- **Next:** BN-09.
 - **Bench tool:** `firmware/scripts/mbpoll.py <seconds> <interval> <out.csv>` logs AI1–AI4
   over the TCP console.
 
