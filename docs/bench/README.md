@@ -54,6 +54,7 @@ session starts from what's actually on the bench.
 - **Next:** BN-09.
 - **Bench tool:** `firmware/scripts/mbpoll.py <seconds> <interval> <out.csv>` logs AI1–AI4
   over the TCP console.
+- **Next firmware check:** [`FW-34.md`](./FW-34.md), the MQTT drops. Its step 1 needs the image that's on the unit now.
 
 **Bring-up tool:** `pio run -e stamplc_bringup -t upload --upload-port <port>`, then a
 serial monitor at 115200 and `help`. It switches every relay with no interlock, so flash
