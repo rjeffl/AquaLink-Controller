@@ -111,6 +111,7 @@ Activation (no new firmware planned)
 first because every later task registers its feature with it. FW-33 makes the shared edits of the six tasks after it, once. FW-27 and then FW-28 fit
 anywhere before BN-09. FW-29, the console app, gates nothing. FW-30, the panel lock, also comes before BN-09,
 and so do FW-31, the retry of a fault latch that couldn't be saved, and FW-32, the fixes from its review.
+FW-35, the panel's temperature page, also comes before BN-09, because no firmware is planned after it.
 
 **MQTT contract:** FW-25 starts with the next contract revision, for the feature settings, the
 memory fields and FW-26's spare I/O, before any code. Later tasks build to it and revise it only
@@ -840,7 +841,7 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
 
 #### [ ] BN-09 Full-build bench test
 
-- **Depends on:** FW-09, FW-12 to FW-17, FW-24 to FW-28, FW-30 to FW-33, BN-04, BN-08
+- **Depends on:** FW-09, FW-12 to FW-17, FW-24 to FW-28, FW-30 to FW-33, FW-35, BN-04, BN-08
 - **Covers:** FR-A1, FR-A4, FR-C8, FR-C9, FR-UI3, FR-UI4, FR-PW1 to FR-PW5, FR-P6, FR-WP2
 - **Work:** The first run of the complete image, on the bench panel. Update the bench state in
   `docs/bench/README.md` first. Attended:
@@ -1511,6 +1512,17 @@ are part of the full build and finish before BN-09.
   - **What's left:** if NVS itself has dropped the latch record, it reads as "no such record", so as no latch. The first
     write of a new latch, and the lamp's hourly write, can still come just before the relay.
 
+#### [ ] FW-35 Temperatures on the panel
+
+- **Depends on:** FW-24, FW-28. **Gates BN-09.** **Off the safety path**
+- **Covers:** FR-UI1, FR-T2
+- **Work:** A Temperature page after Sensors, whose five rows were all in use. Jeff chose a new page over dropping or merging
+  rows (2026-12-25). It shows tank, UV chamber and pipe air. The buttons do what they did, and button A has one more stop.
+- **Done when:** the host tests cover each probe fault, a filling average and `off`, and the steps in
+  [`docs/bench/FW-35.md`](./bench/FW-35.md) pass.
+- **Built 2026-12-25, not on hardware yet.** One update can carry this and FW-34. The same readings went onto the HA
+  dashboard's Status tab that day, and the two limits onto its Configuration tab.
+
 #### [x] BN-07 CT loading on AI4
 
 - **Depends on:** BN-06, CCT40-203 received
@@ -1633,8 +1645,8 @@ are part of the full build and finish before BN-09.
   within ±2 °F of a reference (FR-C7). Mount the tank and UV chamber probes with thermal paste, a
   clamp or tape, and foam; put the third beside the most exposed pipe. Land the probes on
   AI6–AI8, where DP-02 fitted the dividers, and set `temperature` to `on`. Confirm P1 and P2
-  haven't moved. Add the three temperatures and the freeze
-  notification to HA. After a few weeks, set `uv_chamber_high_f` from the readings.
+  haven't moved. The three temperatures are on the HA dashboard (2026-12-25); check that the freeze
+  notification arrives. After a few weeks, set `uv_chamber_high_f` from the readings.
 - **Done when:** all three read plausibly in HA and the freeze alert fires in a test with
   `freeze_f` raised.
 
@@ -1732,6 +1744,7 @@ NUT; WellLink correlation in HA; leak sensors on DI 6–8.
 | Build | FW-31 | Retry of an unsaved fault latch | Bench |
 | Build | FW-32 | Fixes from FW-31's review | Bench |
 | Build | FW-33 | Foundation for the Phase 2 firmware | Host tests; bench before FW-13 to FW-17 are flashed |
+| Build | FW-35 | Temperatures on the panel | Bench |
 | Build | BN-09 | Full-build bench test | Bench |
 | Build | HA-09 | Bench activity driver (gates BN-05) | Bench |
 | Build | BN-05 | Release soak (gates DP-02) | Bench |

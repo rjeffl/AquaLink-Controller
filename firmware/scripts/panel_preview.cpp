@@ -4,6 +4,7 @@
 // code and the same fonts (FW-28). For checking a layout and for the user guide's pictures.
 // scripts/panel_preview.sh builds and runs it, after a `pio run` has fetched the fonts.
 
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -169,6 +170,10 @@ controller::Snapshot water_on() {
   s.pressure.dp        = 4.1f;
   s.lamp.lamp_h_tenths = 41230;
   s.lamp.lamp_d        = 172;
+  s.features[static_cast<size_t>(config::Feature::Temperature)] = config::FeatureMode::On;
+  s.temperature.p[0].f = 52.4f;
+  s.temperature.p[1].f = 58.1f;
+  s.temperature.p[2].f = 61.7f;
   return s;
 }
 
@@ -344,6 +349,14 @@ int main(int argc, char** argv) {
   View vs = of(on);
   vs.page = Page::Sensors;
   shoot(vs);
+  vs.page = Page::Temperature;
+  shoot(vs);
+  controller::Snapshot probe    = on;
+  probe.temperature.p[2].f      = NAN;
+  probe.temperature.p[2].fault  = temperature::Fault::Short;
+  View vp                       = of(probe);
+  vp.page                       = Page::Temperature;
+  shoot(vp);
   NetView net{};
   net.configured = net.wifi_up = net.mqtt_up = true;
   net.rssi_dbm                               = -67;

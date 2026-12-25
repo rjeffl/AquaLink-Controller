@@ -69,7 +69,7 @@ The bottom row says what each button does now. A blank label means that the butt
 
 | Button | Overview and info pages | Control | Asking to confirm |
 |---|---|---|---|
-| **A** (left) | Info: alerts, sensors, device, and back | Back | Cancel |
+| **A** (left) | Info: alerts, sensors, temperature, device, and back | Back | Cancel |
 | **B** (middle) | Control | Next item | Cancel |
 | **C** (right) | Clear, when there's something to clear | Change the framed item | Yes |
 
@@ -95,6 +95,17 @@ a new warning chirps once.
 
 On the alerts page, red is a fault or alarm and amber a warning. Gray ones are `seen` (acknowledged) or `log` (recorded
 only). `over` means that the cause has gone away and the alert hasn't been cleared.
+
+The temperature page shows the tank, the UV chamber and the air by the pipes, in °F. These are for information and alerts
+only: no temperature moves the valve or switches UV. Anything other than a number means that there's no reading:
+
+| Shows | Meaning |
+|---|---|
+| `probe open` | The probe is unplugged, or its wire is broken or touching ground |
+| `probe shorted` | The probe's two wires are touching, or the probe has failed |
+| `no reading` | The sensor module isn't answering, or its 5 V supply is off. Look at the alerts page |
+| `--` | Wait: it averages 10 seconds first |
+| `off` | Temperature sensing is turned off |
 
 There are no settings on the panel. They're in HA and the service console.
 

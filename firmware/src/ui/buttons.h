@@ -42,8 +42,8 @@ namespace aqualink::ui {
 enum class Button : uint8_t { A, B, C };
 
 // The first kInfoPages are the ones A steps through.
-enum class Page : uint8_t { Overview, Alerts, Sensors, Device, Control };
-inline constexpr uint8_t kInfoPages = 4;
+enum class Page : uint8_t { Overview, Alerts, Sensors, Temperature, Device, Control };
+inline constexpr uint8_t kInfoPages = 5;
 
 enum class Action : uint8_t {
   None, Clear, SystemOn, SystemOff, UvOn, UvOff, ValveOpen, ValveClose,

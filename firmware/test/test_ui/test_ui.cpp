@@ -6,6 +6,7 @@
 
 #include <unity.h>
 
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <map>
@@ -155,10 +156,10 @@ const char* label(const Screen& sc, Button b) {
 
 // --- buttons and pages ----------------------------------------------------------------------
 
-void test_a_steps_through_four_pages() {
+void test_a_steps_through_the_info_pages() {
   Panel          p;
   const Snapshot s = water_on();
-  for (Page want : {Page::Alerts, Page::Sensors, Page::Device, Page::Overview}) {
+  for (Page want : {Page::Alerts, Page::Sensors, Page::Temperature, Page::Device, Page::Overview}) {
     TEST_ASSERT_EQUAL(Action::None, p.press(Button::A, 0, &s));
     TEST_ASSERT_EQUAL(want, p.page());
   }
@@ -318,7 +319,7 @@ void test_lock_shows_on_every_page() {
     for (Snapshot s : {water_on(), water_off(), counting_down(), with_latch(water_off(), 1)}) {
       s.system.locked = lock;
       View v          = of(s);
-      for (Page p : {Page::Overview, Page::Alerts, Page::Sensors, Page::Device, Page::Control}) {
+      for (Page p : {Page::Overview, Page::Alerts, Page::Sensors, Page::Temperature, Page::Device, Page::Control}) {
         v.page = p;
         TEST_ASSERT_EQUAL(lock, shot(v).block[0].lock);
       }
@@ -808,7 +809,7 @@ void test_button_labels() {
   expect(of(on), "Info", "Control", "");
   expect(of(bad), "Info", "Control", "Clear");
   View v = of(bad);
-  for (Page p : {Page::Alerts, Page::Sensors, Page::Device}) {
+  for (Page p : {Page::Alerts, Page::Sensors, Page::Temperature, Page::Device}) {
     v.page = p;
     expect(v, "Next", "Control", "Clear");
   }
@@ -947,6 +948,70 @@ void test_sensor_and_device_pages() {
   SHOWS(shot(v), "not set");
 }
 
+Snapshot with_probes(float tank, float uv, float air) {
+  Snapshot s = water_on();
+  s.features[static_cast<size_t>(config::Feature::Temperature)] = config::FeatureMode::Observe;
+  s.temperature.p[0].f = tank;
+  s.temperature.p[1].f = uv;
+  s.temperature.p[2].f = air;
+  return s;
+}
+
+// The page's row `i`: its name, its value and its color.
+void expect_row(const Snapshot& s, int i, const char* name, const char* value, Color fg) {
+  View v          = of(s);
+  v.page          = Page::Temperature;
+  const Screen sc = shot(v);
+  TEST_ASSERT_EQUAL(1 + 3 + 3, sc.n);  // the title, the probes, the buttons
+  const ui::Block& b = sc.block[1 + i];
+  TEST_ASSERT_EQUAL_STRING(name, b.line[0].s);
+  TEST_ASSERT_EQUAL_STRING(value, b.line[1].s);
+  TEST_ASSERT_EQUAL(fg, b.fg);
+}
+
+void test_temperature_page() {
+  Snapshot s = with_probes(69.24f, 104.0f, -3.55f);
+  for (auto m : {config::FeatureMode::Observe, config::FeatureMode::On}) {
+    s.features[static_cast<size_t>(config::Feature::Temperature)] = m;
+    expect_row(s, 0, "Tank", "69.2 F", Color::White);
+    expect_row(s, 1, "UV chamber", "104.0 F", Color::White);
+    expect_row(s, 2, "Pipe air", "-3.5 F", Color::White);
+  }
+  View v = of(s);
+  v.page = Page::Temperature;
+  SHOWS(shot(v), "TEMPERATURE");
+  v.snap = nullptr;  // before logic's first tick
+  TEST_ASSERT_EQUAL(1 + 3, shot(v).n);
+}
+
+// Each case leaves a plausible number in `f`, which must not reach the screen.
+void test_temperature_page_never_shows_a_bad_probe_as_a_number() {
+  using temperature::Fault;
+  const struct {
+    Fault       fault;
+    const char* text;
+  } kCases[] = {{Fault::Open, "probe open"},
+                {Fault::Short, "probe shorted"},
+                {Fault::Rail, "no reading"},
+                {Fault::Modbus, "no reading"}};
+  for (const auto& c : kCases) {
+    Snapshot s            = with_probes(69.0f, 69.0f, 69.0f);
+    s.temperature.p[1].fault = c.fault;
+    expect_row(s, 0, "Tank", "69.0 F", Color::White);
+    expect_row(s, 1, "UV chamber", c.text, Color::Amber);
+    expect_row(s, 2, "Pipe air", "69.0 F", Color::White);
+  }
+  // The average is still filling.
+  expect_row(with_probes(NAN, 69.0f, 69.0f), 0, "Tank", "--", Color::White);
+  // `off`, whatever the last values were.
+  Snapshot s = with_probes(69.0f, 69.0f, 69.0f);
+  s.temperature.p[2].fault = Fault::Open;
+  s.features[static_cast<size_t>(config::Feature::Temperature)] = config::FeatureMode::Off;
+  expect_row(s, 0, "Tank", "off", Color::White);
+  expect_row(s, 1, "UV chamber", "off", Color::White);
+  expect_row(s, 2, "Pipe air", "off", Color::White);
+}
+
 void test_simulation_is_marked() {
   const Snapshot s = water_on();
   View           v = of(s);
@@ -996,7 +1061,7 @@ void test_padlock_is_painted_yellow() {
     for (Snapshot s : {water_on(), water_off(), counting_down(), with_latch(water_off(), 1)}) {
       s.system.locked = lock;
       View v          = of(s);
-      for (Page p : {Page::Overview, Page::Alerts, Page::Sensors, Page::Device, Page::Control}) {
+      for (Page p : {Page::Overview, Page::Alerts, Page::Sensors, Page::Temperature, Page::Device, Page::Control}) {
         v.page = p;
         CountingCanvas c;
         Screen         shown{};
@@ -1303,7 +1368,7 @@ void test_random_presses_keep_the_rules() {
 
 int main(int, char**) {
   UNITY_BEGIN();
-  RUN_TEST(test_a_steps_through_four_pages);
+  RUN_TEST(test_a_steps_through_the_info_pages);
   RUN_TEST(test_b_opens_control_from_any_page_and_a_goes_back);
   RUN_TEST(test_before_logic_runs_only_a_works);
   RUN_TEST(test_c_does_nothing_with_nothing_to_clear);
@@ -1341,6 +1406,8 @@ int main(int, char**) {
   RUN_TEST(test_alert_page);
   RUN_TEST(test_a_long_reason_wraps);
   RUN_TEST(test_sensor_and_device_pages);
+  RUN_TEST(test_temperature_page);
+  RUN_TEST(test_temperature_page_never_shows_a_bad_probe_as_a_number);
   RUN_TEST(test_simulation_is_marked);
   RUN_TEST(test_padlock_is_painted_yellow);
   RUN_TEST(test_paint_draws_only_what_changed);
