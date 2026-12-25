@@ -8,10 +8,10 @@ One file per bench task: `<task-id>.md`, such as `BN-03.md`. Tasks are defined i
 Update this section whenever the bench wiring or the image on it changes, so the next
 session starts from what's actually on the bench.
 
-**As of 2026-12-25 22:55 UTC, after the full-image checks ([`FW-17.md`](./FW-17.md)):**
+**As of 2026-12-25 23:20 UTC, after the FW-34 test ([`FW-34.md`](./FW-34.md)):**
 
-- **Image (2026-12-24):** `env:stamplc` from `main` (`bb1c2e2`), running from `ota_0`. `ota_1` has `8c3a643` (FW-33). Going back
-  to it restarts the pump totals from 0. All five features are at `observe`. `pump_on_a` and `pump_off_a` are 2 and 1 A, for the
+- **Image (2026-12-25):** `env:stamplc`, `8fb6bc4` from `fw-34-mqtt-console-drop` (PR 61), running from `ota_1`. `ota_0` has `bb1c2e2`,
+  the full image without FW-34. All five features are at `observe`. `pump_on_a` and `pump_off_a` are 2 and 1 A, for the
   bulb. `buzzer` is on, and stays on for the install (Jeff, 2026-12-22).
   Reset options: hold UV, and **close** the valve (changed at the panel, 2026-12-20; the default is
   reopen). Spare `relay4` is enabled. P1 and P2 hold the spare MIPAN's calibration, against an
@@ -19,11 +19,11 @@ session starts from what's actually on the bench.
   in NVS, same as `secrets.h`). It's on the live HA broker as the real device, with
   the HA-02 and HA-03 package and dashboard live. The lamp record was reset on 2026-12-25. One capture, ID 4, is in flash.
 - **Mode:** `manual`, **water system off and K4 off (not ready)**, valve closed, panel
-  **unlocked**, no latches. `low_pressure` is up, log-only, because P1 is at 0 psi.
+  **unlocked**, no latches.
   Turn UV on before K4: ready with UV off latches `uv_sense_fault`. With UV on and ready, turning K4 off
   latches `uv_fault`; turn UV off before clearing it, or it latches again. To shut down, turn the water system off,
   then K4 off within `uv_sense_settle_s` (5 s).
-  Last checked 2026-12-25 22:55 UTC.
+  Last checked 2026-12-25 23:20 UTC. `low_pressure` has cleared since: P1 read 50.5 psi.
 - **Power:**
   - Controller: the StamPLC AC module, through its 120 V breaker. 12.22 V on the DC terminal
     (2026-12-11). The box powers down only as a whole, because the AC module can't be unplugged.
@@ -40,8 +40,8 @@ session starts from what's actually on the bench.
 - **Outputs:** K1 NO to DI 1, with no valve load. Nothing on the AC relay's L out.
 - **Waveshare:** on PWR-485, commissioned (FW-10): 115200 8N1, address 1, AI1–AI4 at
   0–10 V, firmware V2.10. AI2, jumpered to AI1: the spare MIPAN, powered from the Grove 5 V (about 460 mV at
-  0 psi), behind a ball valve, and **at 0 psi since 2026-12-25**. The compressor and regulator are detached; attach them to add
-  pressure. Vent it before disconnecting.
+  0 psi), behind a ball valve. It read 0 psi at 22:55 UTC on 2026-12-25 and **50.5 psi at 23:20**. The compressor and regulator were
+  detached at 22:55 UTC. Vent it before disconnecting.
   AI3: the Grove 5 V (about 4.99 V). AI4: the CCT40-203 on its
   20 A range, around the hot of an outlet circuit in the junction box. **Four turns** through the
   CT, with a 100 W bulb on `switch.shop_al_pump_sim` as the pump load, so AI4 reads four times the load current.
@@ -54,7 +54,7 @@ session starts from what's actually on the bench.
 - **Next:** BN-09.
 - **Bench tool:** `firmware/scripts/mbpoll.py <seconds> <interval> <out.csv>` logs AI1–AI4
   over the TCP console.
-- **Next firmware check:** [`FW-34.md`](./FW-34.md), the MQTT drops. Its step 1 needs the image that's on the unit now.
+- **Still open:** step 5 of [`FW-34.md`](./FW-34.md), a real loss of the broker.
 
 **Bring-up tool:** `pio run -e stamplc_bringup -t upload --upload-port <port>`, then a
 serial monitor at 115200 and `help`. It switches every relay with no interlock, so flash

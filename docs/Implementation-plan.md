@@ -1521,7 +1521,8 @@ are part of the full build and finish before BN-09.
   ([`docs/bench/FW-17.md`](./bench/FW-17.md) § Findings).
 - **Done when:** the cause is confirmed or ruled out in writing, and the steps in
   [`docs/bench/FW-34.md`](./bench/FW-34.md) pass: drops on the old image, none on the new one.
-- **Built 2026-12-25, not on hardware yet:**
+- **Built and on the bench unit 2026-12-25** ([`docs/bench/FW-34.md`](./bench/FW-34.md)). On the old image, 250 hang-ups dropped MQTT 16 times.
+  On the new one, 1250 caused none. Open: a real loss of the broker (step 5).
   - **Cause, confirmed from the source and the linked lwIP library:** the console's closed socket leaves `ENOTCONN` in the
     comms task's `errno`. If the broker's data arrives before the next pass, a zero-length `recv()` on the MQTT socket
     succeeds without touching `errno`, and `WiFiClient::connected()` takes the old value for a lost link.
