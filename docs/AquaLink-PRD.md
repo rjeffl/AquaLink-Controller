@@ -12,7 +12,7 @@ below are not used in this document)
 **Implementation plan:** [`Implementation-plan.md`](./Implementation-plan.md)
 **MQTT and interface contract:** [`mqtt-contract.md`](./mqtt-contract.md)
 
-> **Changes from v0.38.** The panel shows the temperatures, on a page of their own (FR-UI1, Jeff, 2026-12-25). Not on hardware yet (FW-35).
+> **Changes from v0.38.** The panel shows the temperatures, on a page of their own (FR-UI1, Jeff, 2026-12-25). Passed on the bench the same day (FW-35).
 >
 > **Changes from v0.37.** What the full image showed on the bench (FW-17, HA-02, HA-03).
 > - **Away** needs HA's online message retained on the broker, or the controller stays at `home` after a reconnect (FR-HA2).

@@ -82,7 +82,7 @@ pressure data only drives that alert today. Pressures do show in HA from cutover
 ## 3. Critical path
 
 ```
-Done: FW-01–17, 19, 21–28, 30–33 · BN-01–04, 06–08 · HA-01–04, 10
+Done: FW-01–17, 19, 21–28, 30–35 · BN-01–04, 06–08 · HA-01–04, 10
 
 Full build (before cutover)
   FW-25 activation ─► FW-26 spare I/O ───────────────────────────────┐
@@ -1530,7 +1530,7 @@ are part of the full build and finish before BN-09.
   - **Fix:** `errno` is cleared just before the MQTT client runs. A link that's really lost still sets its own.
   - **Stacks, measured and not changed:** what uses them is in the bench record. Any change waits for Jeff's yes.
 
-#### [ ] FW-35 Temperatures on the panel
+#### [x] FW-35 Temperatures on the panel
 
 - **Depends on:** FW-24, FW-28. **Gates BN-09.** **Off the safety path**
 - **Covers:** FR-UI1, FR-T2
@@ -1538,7 +1538,7 @@ are part of the full build and finish before BN-09.
   rows (2026-12-25). It shows tank, UV chamber and pipe air. The buttons do what they did, and button A has one more stop.
 - **Done when:** the host tests cover each probe fault, a filling average and `off`, and the steps in
   [`docs/bench/FW-35.md`](./bench/FW-35.md) pass.
-- **Built 2026-12-25, not on hardware yet.** The same readings went onto the HA
+- **Built 2026-12-25. Passed on the bench the same day** ([`docs/bench/FW-35.md`](./bench/FW-35.md)). The same readings went onto the HA
   dashboard's Status tab that day, and the two limits onto its Configuration tab.
 
 #### [x] BN-07 CT loading on AI4
