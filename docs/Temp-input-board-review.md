@@ -71,7 +71,17 @@ By their footprint dimensions, those parts still clear each other by about 0.4 m
   | Component side (as drawn) | The Waveshare | Toward the lid | Lid clearance, and the parts nearest J1 against the terminal block. The gap is about 2.5 mm |
   | Solder side | The enclosure wall | Toward the mounting plate | Sockets, plugs and wires against the wall, and about 29 mm of depth behind the terminals |
 
-- **Measure all six resistors** before fitting them. The values are the starting constants (PRD §6.2).
+- **All six resistors are measured** (Jeff, DMM, 2026-12-25), and all are within 1 %. **Don't enter the 10 kΩ values as
+  R2:** the Waveshare's input resistance is in parallel, and with the bare values the probes read about 7 °F low at room
+  temperature. The effective R2 comes from a 9.92 kΩ resistor fitted in place of each probe, as
+  ratio / (1 − ratio) × (R1 + 9,920 Ω):
+
+  | Channel | 1 kΩ (PRD R1) | 10 kΩ (PRD R2) | Ratio to AI3 | Effective R2 | Implied input resistance | Console command |
+  |---|---|---|---|---|---|---|
+  | AI6, tank | R2, 991 Ω | R1, 9.93 kΩ | 0.4252 | 8,071 Ω | 43 kΩ | `cal tank 991 8071 confirm` |
+  | AI7, UV chamber | R4, 995 Ω | R3, 10.08 kΩ | 0.4265 | 8,117 Ω | 42 kΩ | `cal uv_chamber 995 8117 confirm` |
+  | AI8, pipe air | R6, 994 Ω | R5, 10.01 kΩ | 0.4239 | 8,031 Ω | 41 kΩ | `cal pipe_air 994 8031 confirm` |
+
 - **J5's holes** probably need drilling to about 1.3 mm. It depends on the module's pins.
 - **Take J5's 5 V from the node AI3 measures.** The firmware uses the ratio to AI3, so that rail drift cancels (FR-T2).
 - **Leave the Waveshare's AI6 to AI8 jumpers open** (voltage mode). A fitted jumper puts 499 Ω across the 10 kΩ resistor.
@@ -82,18 +92,32 @@ By their footprint dimensions, those parts still clear each other by about 0.4 m
 
 ## 6. Expected readings
 
-Calculated for a 5 V rail and a 10 kΩ, β 3950 probe, ignoring the Waveshare's input impedance:
+Calculated for a 5 V rail, a 10 kΩ, β 3950 probe and AI6's effective R2 of 8,071 Ω (§5):
 
 | Probe | AIN voltage |
 |---|---|
 | Open | 0 V |
-| 32 °F | 1.12 V |
-| 77 °F | 2.38 V |
-| 120 °F | 3.39 V |
-| Shorted | 4.55 V |
+| 32 °F | 0.95 V |
+| 77 °F | 2.12 V |
+| 120 °F | 3.15 V |
+| Shorted | 4.45 V |
+
+Checked on the bench 2026-12-25, with the three probes together for 10 minutes beside a Klein DMM's temperature probe
+reading 68 °F: tank 69.6 °F, UV chamber 69.5 °F, pipe air 69.2 °F. Moving the 9.92 kΩ resistor from J2 to J4 also showed
+that J2 is AI6, J3 is AI7 and J4 is AI8.
+
+Resistor and fault checks for BN-09 step 6, on J2 (tank), 2026-12-25:
+
+| Fitted on J2 | Expected | Read |
+|---|---|---|
+| 9.92 kΩ | Sets the calibration (§5) | Effective R2 8,071 Ω |
+| 32.9 kΩ | 32.7 °F | 32.5 °F |
+| Nothing | Open fault, 0 V | `open`, 0 V |
+| Jumper wire | Short fault, 4.45 V | `short`, 4.453 V |
+
+The other two channels didn't move. With 32.9 kΩ fitted, the unit also raised `freeze_risk` ("tank below 40 F").
 
 ## 7. Still open
 
-- Build the board, then run BN-09 step 6 with resistors in place of the probes.
 - PRD §13.1 describes the board as having screw terminals. The probes now use 2-pin JST XH sockets, and only the 5 V input
   has a screw terminal. Fold this into the PRD at its next revision.
