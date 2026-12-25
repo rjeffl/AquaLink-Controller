@@ -1,11 +1,16 @@
 # AquaLink — MQTT and module interface contract
 
 **Task:** IF-01
-**Implements:** [PRD v0.36](./AquaLink-PRD.md) §8.1, §8.2, FR-M1 to FR-M4, FR-D6, FR-D7
+**Implements:** [PRD v0.37](./AquaLink-PRD.md) §8.1, §8.2, FR-M1 to FR-M4, FR-D6, FR-D7
 **Consumers:** FW-04 (alert registry), FW-03 (interlock, through the alert interface),
 FW-07 and later comms tasks, HA-01 and later HA tasks
-**Status:** Accepted, revision 20 (2026-12-24). Later changes are numbered revisions with a
+**Status:** Accepted, revision 21 (2026-12-24). Later changes are numbered revisions with a
 note here.
+
+> **Revision 21.** From PRD v0.37 (FW-17). In firmware, not on hardware yet. No topic or field changes.
+> - **New key `pump_trend_n`** (§4.6), and revision 20's `unmetered_quiet_s` is in firmware. Each has its HA entity.
+> - **`filter_replaced`** (§4.4) works.
+> - **Capture and commissioning** (FR-DX3, FR-C4) are console commands. They have no topic.
 
 > **Revision 20.** From PRD v0.36 (FW-15, FW-16). In firmware, not on hardware yet. No topic or field changes.
 > - **New key `unmetered_quiet_s`** (§4.6): how long a draw lasts before it alerts at night. In firmware from FW-17.
@@ -811,7 +816,7 @@ Published by HA (FR-HA1, HA-01).
 | `ack` | `id`: alert ID | 1A | Acknowledge one informational alert. `rejected` with `requires_panel` for a safety alert (FR-A6), `rejected` with `unknown_value` for an ID not listed |
 | `ack_info_alerts` | — | 1A | Acknowledge every listed informational alert. Safety alerts are untouched |
 | `lamp_replaced` | — | 1A | Reset lamp hours and days and set `lamp_replaced_ts` (FR-UV5). HA resets gallons since lamp change from the `event/command` it produces (FR-HA5) |
-| `filter_replaced` | — | 2 | Re-seed the ΔP offset median (FR-P7). Filter dates and gallons are HA's (FR-HA5, FR-HA8): HA's button records the date in its own helper and sends this action. Firmware keeps no filter date |
+| `filter_replaced` | — | 2 | Clear the ΔP offset's history, so the next auto-zero starts it afresh (FR-P7). `accepted` even if the flash write fails, as for `reset_baseline`. Filter dates and gallons are HA's (FR-HA5, FR-HA8): HA's button records the date in its own helper and sends this action. Firmware keeps no filter date |
 | `reset_baseline` | `target`: `pump_start` \| `pump_current` \| `away_decay` \| `dp_offset` | 2 | Restart learning for that baseline. `accepted` even if the flash write fails: that's logged and tried again. |
 
 **No action clears a safety latch, and none ever will.** That includes any future action.
@@ -872,6 +877,7 @@ is `off`. A restart clears the toggle.
 | `pump_start_window_s` | s | 2 | 1–5 | 2 | FR-WP3 |
 | `surge_end_ratio` | × | 1.5 | 1.1–3 | 2 | FR-WP3, surge end as a multiple of steady current |
 | `pump_start_margin` | × | 2.0 | 1.2–5 | 2 | FR-WP4 |
+| `pump_trend_n` | starts | 10 | 5–20 | 2 | FR-WP4 |
 | `short_cycle_per_h` | /h | 10 | 2–60 | 2 | FR-WP7 |
 | `short_cycle_min_s` | s | 30 | 5–300 | 2 | FR-WP7 |
 | `dry_run_pct` | % | 60 | 20–95 | 2 | FR-WP8 |
@@ -885,7 +891,7 @@ is `off`. A restart clears the toggle.
 | `uv_chamber_high_f` | °F | unset, alert off | 70–160 | 2 | FR-T4 |
 | `unmetered_debounce_s` | s | 15 | 10–120 | 2 | FR-D1 |
 | `unmetered_alert_s` | s | 1200 | 300–7200 | 2 | FR-D3 |
-| `unmetered_quiet_s` | s | 300 | 60–1800 | 2 | FR-D3, 01:00 to 06:00 only. From FW-17; `unknown_value` before it |
+| `unmetered_quiet_s` | s | 300 | 60–1800 | 2 | FR-D3, 01:00 to 06:00 only |
 | `hydrant_expire_s` | s | 14400 | 900–43200 | 2 | FR-D2 |
 | `decay_rate_psi_min` | psi/min | set at commissioning | 0.1–10 | 2 | FR-D4 |
 | `buzzer` | boolean | false | — | 1B | FR-UI2 |

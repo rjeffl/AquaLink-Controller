@@ -92,8 +92,8 @@ HA changes the same settings (contract §4.6a).
 
 Five features, `pressure`, `pump`, `mains`, `droplet` and `temperature`, are each `off` (the
 default), `observe` or `on` (FR-C8). `observe` measures and publishes without notifying. Only
-`mains` at `on` can move a relay: it closes the valve and cuts UV on a mains loss. `pressure` is
-built (FW-12). Until another feature's own task is done, its setting only shows or hides its thresholds in HA.
+`mains` at `on` can move a relay: it closes the valve and cuts UV on a mains loss. All five are built.
+Only `pressure` has run on the bench so far.
 
 ```
 feature show
@@ -142,6 +142,20 @@ Once enabled, HA gets a switch or a sensor for it. The relays are switched only 
 (`cmd/relay2` to `cmd/relay4`, `on` or `off`), and disabling one turns it off. No command can name
 K1 or the AC relay, and nothing about a spare reaches the interlock. **Never wire a spare relay
 into the valve branch or across the Viqua contact on the installed panel** (FR-A9).
+
+## Capture and commissioning (FW-17)
+
+A capture saves every Waveshare read to flash, 25 a second, for a set time. `pressure`, `pump` or `temperature` must not be `off`.
+
+```
+capture start 300                   # seconds, 5 to 1800; 300 if left out
+capture stop
+capture list
+capture get <id>                    # CSV; scripts/capture_get.py saves it to a file
+capture delete <id> confirm         # or `all`
+commission pump                     # what's recorded; also `drawdown` and `decay`
+commission pump start confirm       # clears it and records it afresh
+```
 
 ## Event and log rings (FW-11)
 
