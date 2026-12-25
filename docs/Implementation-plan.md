@@ -856,8 +856,9 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
      off, or `uv_sense_fault` latches.
   5. **Pump:** a resistive load through the CT, under 20 A and switched on and off, for on/off,
      cycle records and the baseline.
-  6. **Temperature:** build the three dividers, with a measured resistor standing in for each
-     probe (FW-24), then try one open and one shorted.
+  6. **Temperature:** build the three dividers
+     ([`Temp-input-board-review.md`](./Temp-input-board-review.md) has the layout), with a measured
+     resistor standing in for each probe (FW-24), then try one open and one shorted.
   7. **Activation:** step each feature through `off`, `observe` and `on`, and check its entities
      and alerts in HA. Unplug the Waveshare in each setting.
   8. **Data reset:** run it with a safety latch set. The latch holds; the bench data is gone.
