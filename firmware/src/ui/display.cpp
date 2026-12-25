@@ -12,6 +12,7 @@
 
 #include "logic/interlock.h"
 #include "logic/lamp.h"
+#include "sensors/temperature.h"
 
 namespace aqualink::ui {
 
@@ -347,6 +348,17 @@ void alert_page(Screen* s, const View& v) {
   }
 }
 
+const char* probe_fault(temperature::Fault f) {
+  switch (f) {
+    case temperature::Fault::Open:   return "probe open";
+    case temperature::Fault::Short:  return "probe shorted";
+    case temperature::Fault::Rail:           // these two mark all three, and have their own alerts
+    case temperature::Fault::Modbus: return "no reading";
+    case temperature::Fault::None:   break;
+  }
+  return "--";
+}
+
 void sensor_page(Screen* s, const View& v) {
   list_title(s, v, "SENSORS");
   if (v.snap == nullptr) return;
@@ -370,6 +382,32 @@ void sensor_page(Screen* s, const View& v) {
                 static_cast<unsigned>(n.lamp.lamp_d));
   row(s, 4, Color::Black, n.lamp.status == lamp::Status::Ok ? Color::White : Color::Amber, "UV lamp",
       b);
+}
+
+// The three probes. Only a number is a reading: anything else is a word, or "--" while the 10 s
+// average fills. No degree sign, because the panel's fonts are ASCII.
+void temperature_page(Screen* s, const View& v) {
+  list_title(s, v, "TEMPERATURE");
+  if (v.snap == nullptr) return;
+  const Snapshot& n   = *v.snap;
+  const bool      off = n.features[static_cast<size_t>(config::Feature::Temperature)] ==
+                   config::FeatureMode::Off;
+  auto r = [&](uint8_t i, temperature::Probe p, const char* left) {
+    const temperature::Reading& t   = n.temperature.p[static_cast<size_t>(p)];
+    const bool                  bad = !off && t.fault != temperature::Fault::None;
+    char                        b[kLineCap] = "--";
+    if (off) {
+      std::snprintf(b, sizeof b, "off");
+    } else if (bad) {
+      std::snprintf(b, sizeof b, "%s", probe_fault(t.fault));
+    } else if (std::isfinite(t.f)) {
+      std::snprintf(b, sizeof b, "%.1f F", static_cast<double>(t.f));
+    }
+    row(s, i, Color::Black, bad ? Color::Amber : Color::White, left, b);
+  };
+  r(0, temperature::Probe::Tank, "Tank");
+  r(1, temperature::Probe::UvChamber, "UV chamber");
+  r(2, temperature::Probe::PipeAir, "Pipe air");
 }
 
 void device_page(Screen* s, const View& v) {
@@ -635,6 +673,7 @@ void render(const View& v, Screen* out) {
     switch (v.page) {
       case Page::Alerts:  alert_page(out, v);  break;
       case Page::Sensors: sensor_page(out, v); break;
+      case Page::Temperature: temperature_page(out, v); break;
       case Page::Device:  device_page(out, v); break;
       default:            overview(out, v);    break;
     }

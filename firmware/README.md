@@ -68,7 +68,7 @@ them to image files, with the same code and fonts, and names any text that doesn
 scripts/panel_preview.sh <out-dir>
 ```
 
-The user guide's pictures come from it. macOS only, after a `pio run -e stamplc` has fetched the fonts.
+The user guide's pictures come from it. macOS only, after a `pio run -e stamplc` has fetched the fonts and ArduinoJson.
 
 ## Warm resets (FW-23, FR-A8)
 

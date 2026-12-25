@@ -8,10 +8,10 @@ One file per bench task: `<task-id>.md`, such as `BN-03.md`. Tasks are defined i
 Update this section whenever the bench wiring or the image on it changes, so the next
 session starts from what's actually on the bench.
 
-**As of 2026-12-25 23:22 UTC, after the FW-34 test ([`FW-34.md`](./FW-34.md)):**
+**As of 2026-12-25 23:35 UTC, after the FW-35 checks ([`FW-35.md`](./FW-35.md)):**
 
-- **Image (2026-12-25):** `env:stamplc`, `8fb6bc4` from `fw-34-mqtt-console-drop` (PR 61), running from `ota_1`. `ota_0` has `bb1c2e2`,
-  the full image without FW-34. All five features are at `observe`. `pump_on_a` and `pump_off_a` are 2 and 1 A, for the
+- **Image (2026-12-25):** `env:stamplc`, `3d5dcac` from `fw-35-temperature-display` (PR 62, which includes FW-34), running from `ota_0`.
+  `ota_1` has `8fb6bc4`, FW-34 without FW-35. All five features are at `observe`. `pump_on_a` and `pump_off_a` are 2 and 1 A, for the
   bulb. `buzzer` is on, and stays on for the install (Jeff, 2026-12-22).
   Reset options: hold UV, and **close** the valve (changed at the panel, 2026-12-20; the default is
   reopen). Spare `relay4` is enabled. P1 and P2 hold the spare MIPAN's calibration, against an
@@ -23,7 +23,7 @@ session starts from what's actually on the bench.
   Turn UV on before K4: ready with UV off latches `uv_sense_fault`. With UV on and ready, turning K4 off
   latches `uv_fault`; turn UV off before clearing it, or it latches again. To shut down, turn the water system off,
   then K4 off within `uv_sense_settle_s` (5 s).
-  Last checked 2026-12-25 23:22 UTC. `low_pressure` has cleared since: P1 read 50.5 psi.
+  Last checked 2026-12-25 23:35 UTC. `low_pressure` has cleared since: P1 read 50.5 psi.
 - **Power:**
   - Controller: the StamPLC AC module, through its 120 V breaker. 12.22 V on the DC terminal
     (2026-12-11). The box powers down only as a whole, because the AC module can't be unplugged.

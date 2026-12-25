@@ -1,8 +1,8 @@
 # AquaLink — Water System Controller PRD
 
-**Version:** 0.38
+**Version:** 0.39
 **Date:** 2026-12-25
-**Supersedes:** v0.37 (2026-12-24). Earlier versions are in [`archive/`](./archive/) and git history
+**Supersedes:** v0.38 (2026-12-25). Earlier versions are in [`archive/`](./archive/) and git history
 **Status:** Draft for review
 **Review record:** [`archive/AquaLink-PRD-v0.2-review.md`](./archive/AquaLink-PRD-v0.2-review.md)
 **Hardware selection:** [`Hardware-selection-v0.4.md`](./Hardware-selection-v0.4.md),
@@ -12,6 +12,8 @@ below are not used in this document)
 **Implementation plan:** [`Implementation-plan.md`](./Implementation-plan.md)
 **MQTT and interface contract:** [`mqtt-contract.md`](./mqtt-contract.md)
 
+> **Changes from v0.38.** The panel shows the temperatures, on a page of their own (FR-UI1, Jeff, 2026-12-25). Passed on the bench the same day (FW-35).
+>
 > **Changes from v0.37.** What the full image showed on the bench (FW-17, HA-02, HA-03).
 > - **Away** needs HA's online message retained on the broker, or the controller stays at `home` after a reconnect (FR-HA2).
 > - **Gallons since the filter and lamp changes** are built (FR-HA5).
@@ -1728,7 +1730,11 @@ nothing depends on color alone. The status light, a small LED by the reset switc
 | Blue | UV on and ready |
 | Teal | Valve powered open |
 
-Button A steps through three more pages: alerts, sensors, and device. The panel has no settings pages.
+Button A steps through four more pages: alerts, sensors, temperature, and device. The panel has no settings pages.
+
+The temperature page has a line each for the tank, UV chamber and pipe air, in °F. A probe with no valid reading (FR-T2)
+never shows a number: it says "probe open", "probe shorted" or "no reading" in amber, or `--` while the average fills.
+With the `temperature` feature `off`, all three say "off".
 
 **FR-UI2.** A new fault, or a new alert during one, brings back the overview, which names it. So does 60 s
 without a press. Buzzer configurable, default off; on for this unit (Jeff, 2026-12-22). A press silences it until the next alert.
