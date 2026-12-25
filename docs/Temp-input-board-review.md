@@ -106,8 +106,18 @@ Checked on the bench 2026-12-25, with the three probes together for 10 minutes b
 reading 68 °F: tank 69.6 °F, UV chamber 69.5 °F, pipe air 69.2 °F. Moving the 9.92 kΩ resistor from J2 to J4 also showed
 that J2 is AI6, J3 is AI7 and J4 is AI8.
 
+Resistor and fault checks for BN-09 step 6, on J2 (tank), 2026-12-25:
+
+| Fitted on J2 | Expected | Read |
+|---|---|---|
+| 9.92 kΩ | Sets the calibration (§5) | Effective R2 8,071 Ω |
+| 32.9 kΩ | 32.7 °F | 32.5 °F |
+| Nothing | Open fault, 0 V | `open`, 0 V |
+| Jumper wire | Short fault, 4.45 V | `short`, 4.453 V |
+
+The other two channels didn't move. With 32.9 kΩ fitted, the unit also raised `freeze_risk` ("tank below 40 F").
+
 ## 7. Still open
 
-- Finish BN-09 step 6: about 33 kΩ in place of a probe, then one open and one shorted. The 10 kΩ point is done (§5).
 - PRD §13.1 describes the board as having screw terminals. The probes now use 2-pin JST XH sockets, and only the 5 V input
   has a screw terminal. Fold this into the PRD at its next revision.
