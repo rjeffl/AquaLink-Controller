@@ -1368,6 +1368,18 @@ are part of the full build and finish before BN-09.
   running-current profile, drawdown baseline, decay baseline. The remaining §8.1 topics and
   commands. The guided away sequences are HA's (HA-08).
 - **Done when:** a capture and each commissioning hook run on the bench with sim inputs.
+- **Result (2026-12-24):** built and tested natively. Not yet on hardware, so the box stays open.
+  - Console: `capture start [<s>]`, `stop`, `list`, `get <id>` and `delete <id>|all confirm`. The window is 300 s
+    unless given (5 to 1800 s), and nine of 300 s fit. `firmware/scripts/capture_get.py` saves one as CSV.
+  - A start is refused while another capture runs or is being saved, and when its window doesn't fit.
+    Nothing old is overwritten. A power cut keeps all but about the last second, listed as `cut`.
+  - `commission pump|drawdown|decay` says what each hook has recorded, and `start confirm` records it afresh.
+    `K` and `n` wait for Phase 3.
+  - `filter_replaced` starts the ΔP offset's median again. `pump_trend_n` and `unmetered_quiet_s` are
+    settings with HA entities.
+  - The capture buffer is 6,400 bytes of static RAM and lasts 12.8 s. Flash work waits for an interlock test.
+  - **Bench:** a capture from start to download with no dropped frames, and one cut by a power loss. Each
+    hook with simulated inputs. `memory show` and `storage status` during a capture.
 
 #### [ ] HA-08 Guided away shutdown and return
 

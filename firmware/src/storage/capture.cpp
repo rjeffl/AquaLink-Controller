@@ -342,13 +342,13 @@ void Files::service(Pipe& p, bool allow_flash) {
   if (!writing_) openFile(p);
   for (size_t i = 0; i < kPagesPerPass; ++i) {
     Rec r;
-    if (bad_) {
-      while (p.pop(&r)) {}
-      if (p.ending()) closeFile(p);
-      return;
-    }
     // Read before the pipe: once it's true no frame can follow.
     const bool ending = p.ending();
+    if (bad_) {
+      while (p.pop(&r)) {}
+      if (ending) closeFile(p);
+      return;
+    }
     if (page_ > 0) {
       while (out_.count < kRecsPerPage && p.pop(&r)) out_.recs[out_.count++] = r;
       if (out_.count < kRecsPerPage && !ending) return;

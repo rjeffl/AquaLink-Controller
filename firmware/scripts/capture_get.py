@@ -58,9 +58,11 @@ def main() -> int:
         rows, kept = 0, []
         while True:
             ln = line()
-            if ln.startswith("> "):  # a refusal
+            if ln.startswith("> ") and not kept:  # a refusal
                 print(ln[2:])
                 return 1
+            if not (ln.startswith(("#", "t_ms,")) or ln[:1].isdigit()):
+                continue  # a reply to another console, or a log line
             kept.append(ln)
             if ln.startswith("#end "):
                 break

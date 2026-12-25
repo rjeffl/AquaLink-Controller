@@ -2061,6 +2061,7 @@ void capture_delete(uint32_t id) {
       why = ": stopped for the interlock test";
       break;
     }
+    if (gone > 0) vTaskDelay(pdMS_TO_TICKS(50));  // io and logic run between erases
     const uint32_t one = id != 0 ? id : g_captures.at(left).id;
     const auto     r   = g_captures.remove(one, g_ctl.capturePipe());
     if (r == capture::Files::Del::Ok) {

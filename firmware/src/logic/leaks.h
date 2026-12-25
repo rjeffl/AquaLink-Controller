@@ -30,10 +30,10 @@
 //   that still says no flow. Until then it's false. An unknown spell makes the state unknown. If it
 //   lasts kGapS or less, the draw goes on after it with that time left out; otherwise it's a new one.
 // - **Escalation** (FR-D3): `unmetered_alert_s` of draw outside the hydrant toggle, or
-//   `unmetered_quiet_s` of it in the quiet window, or any draw while away. One timer does for both: it leaves
-//   out unknown spells, and a draw that began before the window counts from its start. The alert lasts until the draw is known to have ended or the toggle is
-//   set. With the wall clock unknown there's no quiet window. The pump topping up the tank after
-//   someone has used water is an unmetered draw too.
+//   `unmetered_quiet_s` of it in the quiet window, or any draw while away. One timer does for both: it
+//   leaves out unknown spells, and a draw that began before the window counts from its start. The alert
+//   lasts until the draw is known to have ended or the toggle is set. With the wall clock unknown there's
+//   no quiet window. The pump topping up the tank after someone has used water is an unmetered draw too.
 // - **Hydrant toggle** (FR-D2): in RAM, so a restart ends it. Unknown while `droplet` is off.
 // - **Passive decay** (FR-D4): home, valve open, pump off and no flow. P1 is compared over
 //   kDecaySpanS, or sooner once it has fallen kDecayDropPsi, and the rate stands until the next span.
