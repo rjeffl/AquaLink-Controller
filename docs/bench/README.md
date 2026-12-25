@@ -8,23 +8,22 @@ One file per bench task: `<task-id>.md`, such as `BN-03.md`. Tasks are defined i
 Update this section whenever the bench wiring or the image on it changes, so the next
 session starts from what's actually on the bench.
 
-**As of 2026-12-24, after the FW-31 and FW-32 bench steps:**
+**As of 2026-12-25 01:02 UTC, after the first half of the full-image checks ([`FW-17.md`](./FW-17.md)):**
 
-- **Image (2026-12-24):** `env:stamplc` from `fw-32-latch-cleanup` (`70ac761`), running from
-  `ota_0`. `ota_1` has `784efb7` (FW-30). `pressure` is at `observe`; every other feature is `off`. `buzzer` is on, and
-  stays on for the install (Jeff, 2026-12-22). It was found off on 2026-12-24 and turned on again
-  ([`FW-31.md`](./FW-31.md)).
+- **Image (2026-12-24):** `env:stamplc` from `main` (`bb1c2e2`), running from `ota_0`. `ota_1` has `8c3a643` (FW-33). Going back
+  to it restarts the pump totals from 0. All five features are at `observe`. `pump_on_a` and `pump_off_a` are 2 and 1 A, for the
+  bulb. `buzzer` is on, and stays on for the install (Jeff, 2026-12-22).
   Reset options: hold UV, and **close** the valve (changed at the panel, 2026-12-20; the default is
   reopen). Spare `relay4` is enabled. P1 and P2 hold the spare MIPAN's calibration, against an
   unverified gauge. USB is unplugged; WiFi at 192.168.2.50 (DHCP; it was .162), TCP console on port 2323 (password set
   in NVS, same as `secrets.h`). It's on the live HA broker as the real device, with
-  the FW-30 package and dashboard live.
+  the HA-02 and HA-03 package and dashboard live.
 - **Mode:** `manual`, **water system off and K4 off (not ready)**, valve closed, panel
-  **unlocked**, no latches and no alerts.
+  **unlocked**, no latches. Log-only alerts are up, `temp_probe` among them: AI6 to AI8 are empty.
   Turn UV on before K4: ready with UV off latches `uv_sense_fault`. With UV on and ready, turning K4 off
   latches `uv_fault`; turn UV off before clearing it, or it latches again. To shut down, turn the water system off,
   then K4 off within `uv_sense_settle_s` (5 s).
-  Last checked 2026-12-24 18:35 UTC. DI 3 (mains) read on 2026-12-22.
+  Last checked 2026-12-25 01:02 UTC.
 - **Power:**
   - Controller: the StamPLC AC module, through its 120 V breaker. 12.22 V on the DC terminal
     (2026-12-11). The box powers down only as a whole, because the AC module can't be unplugged.
@@ -33,8 +32,8 @@ session starts from what's actually on the bench.
   - Valve branch: an external 12 V supply through a 1 A **fast-blow** fuse, its 0 V common with
     the StamPLC's (D31). The 1 A slow-blow fuses are on order.
 - **Inputs:** DI 5 (valve branch) on the fused 12 V. DI 2 ("UV not ready") on K4's NC.
-  DI 1 (12 V at the valve) on K1 NO. DI 3 on the wiper of a 10 kΩ pot across the Grove 5 V
-  (BN-03; top stop 4.56 V, DI 3 on).
+  DI 1 (12 V at the valve) on K1 NO. DI 3 on the USB mains adapter, which HA switches with
+  `switch.shop_al_mains_sim`. Leave it on.
 - **Viqua stand-in:** K4, switched from HA (`switch.aqualink_spare_relay_4`): COM on the fused 12 V,
   NC to DI 2, NO to K1 COM. It doesn't follow the UV relay. BN-09 step 1 needs the manual SPDT
   switch back in its place.
@@ -44,11 +43,11 @@ session starts from what's actually on the bench.
   0 psi), on an adjustable regulator with a ball valve. Vent it before disconnecting.
   AI3: the Grove 5 V (about 4.99 V). AI4: the CCT40-203 on its
   20 A range, around the hot of an outlet circuit in the junction box. **Four turns** through the
-  CT, with a 100 W bulb on a smart switch as the pump load, so AI4 reads four times the load current.
+  CT, with a 100 W bulb on `switch.shop_al_pump_sim` as the pump load, so AI4 reads four times the load current.
 - **Not fitted:** a second transducer, an SD card (D29).
 - **K4 follower:** `firmware/scripts/viqua_follow.py <host> <log file>` turns K4 off about 1 s after UV power goes off, and
   logs `status`. `--run '<command>'` sends console commands. Turn K4 on from HA.
-- **Next:** BN-09, once its other dependencies are done.
+- **Next:** [`FW-17.md`](./FW-17.md) § Still to do, then BN-09.
 - **Bench tool:** `firmware/scripts/mbpoll.py <seconds> <interval> <out.csv>` logs AI1–AI4
   over the TCP console.
 
