@@ -14,22 +14,40 @@ import mbpoll
 
 
 def login():
-    """A logged-in session. The last one can still be closing, so `busy` is tried again."""
-    end = time.time() + 20
+    """A logged-in session. Tries again for 20 s: the last session can still be closing (`busy`), and an
+    MQTT reconnect can hold up the controller's comms task for seconds."""
+    end, why = time.time() + 20, ""
     while time.time() < end:
-        c = mbpoll.Con()
-        first = c.line()
-        if "Password" in first:
-            c.send(mbpoll.password())
-            answer = c.line()
-            if answer.startswith("ok"):
-                return c
-            sys.exit("login: " + answer)
-        c.s.close()
-        if not first.startswith("busy"):
-            sys.exit("console: " + first)
+        c = None
+        try:
+            c = mbpoll.Con()
+            why = c.line()
+            if "Password" in why:
+                c.send(mbpoll.password())
+                why = c.line()
+                if why.startswith("ok"):
+                    return c
+                sys.exit("login: " + why)
+            if not why.startswith("busy"):
+                sys.exit("console: " + why)
+        except (OSError, EOFError) as e:
+            why = repr(e)
+        if c:
+            c.s.close()
         time.sleep(0.1)
-    sys.exit("console busy: is another session open?")
+    sys.exit("no session in 20 s: " + why)
+
+
+def close(c, polite):
+    """Hangs up, or with `polite` sends `quit` and lets the controller close."""
+    if polite:
+        try:
+            c.send("quit")
+            while True:
+                c.line()
+        except (OSError, EOFError):
+            pass
+    c.s.close()
 
 
 def until(c, cmd, pattern):
@@ -58,19 +76,11 @@ def main():
 
     c = login()
     first, lost = last_event(c)
-    c.s.close()
+    close(c, polite)  # it's inside the count too
     t0 = time.time()
     for i in range(sessions):
         time.sleep(0.15)  # three passes of the controller's comms task: it sees each close
-        c = login()
-        if polite:
-            c.send("quit")
-            try:
-                while True:
-                    c.line()
-            except EOFError:
-                pass
-        c.s.close()
+        close(login(), polite)
         if (i + 1) % 25 == 0:
             print(f"  {i + 1}/{sessions}", flush=True)
     took = time.time() - t0
