@@ -454,6 +454,7 @@ void Controller::featureTick(uint32_t t_ms, Now now) {
   if (measures(config::Feature::Temperature)) temperatureTick(t_ms, now);
   if (measures(config::Feature::Mains)) mainsTick(t_ms, now);
   if (leaksMeasure()) leaksTick(t_ms, now);
+  if (measures(config::Feature::Droplet)) drawdownTick(t_ms);
   if (analogMeasures()) captureTick(t_ms, now);
 }
 
@@ -536,6 +537,20 @@ void Controller::leaksTick(uint32_t t_ms, Now now) {
 
 void Controller::captureTick(uint32_t t_ms, Now now) { capture_.tick(t_ms, now); }
 
+// After leaksTick(), so its draw is this tick's.
+void Controller::drawdownTick(uint32_t t_ms) {
+  commission::Drawdown::Inputs in;
+  in.t_ms    = t_ms;
+  in.pump_on = pumpOn();
+  in.droplet = droplet_.view();
+  if (measures(config::Feature::Pressure)) {
+    const pressure::Channel p1 = pressure_.view().p[0];
+    if (p1.valid) in.p1_psi = p1.psi;
+  }
+  in.spoiled = leaks_.hydrantOn() || leaks_.view().unmetered_draw == 1;
+  drawdown_.tick(in);
+}
+
 // `f` has just gone off.
 void Controller::stopFeature(config::Feature f, Now now) {
   switch (f) {
@@ -551,7 +566,10 @@ void Controller::stopFeature(config::Feature f, Now now) {
       power_.stop(now, retryAllowed());  // saves too
       requestMainsLoss(power_.shutdown());  // or it would fire again at the change back to `on`
       break;
-    case config::Feature::Droplet:     droplet_.stop(now);     break;
+    case config::Feature::Droplet:
+      droplet_.stop(now);
+      drawdown_.cancel("droplet went off");
+      break;
     case config::Feature::Temperature: temperature_.stop(now); break;
     case config::Feature::Count:       break;
   }
@@ -580,6 +598,7 @@ bool Controller::flushFeatures(Now now) {
   ok      = pump_.flush(now) && ok;
   ok      = power_.flush(now) && ok;
   ok      = leaks_.flush(now) && ok;
+  capture_.end(capture::End::Restart);  // `store` has 500 ms to save the last of it
   return ok;
 }
 
@@ -735,9 +754,11 @@ interlock::CmdResult Controller::hydrantCommand(bool on, Now now) {
   if (!leaks_.hydrant(on, now)) return {interlock::Result::Rejected, "disabled"};
   return {on || was ? interlock::Result::Accepted : interlock::Result::Ignored, ""};
 }
-// Contract §4.7: a later phase's action, until its task ships.
-interlock::CmdResult Controller::filterReplaced(Now) {
-  return {interlock::Result::Rejected, "unknown_value"};
+// New cartridges: the next quiet period seeds the median (FR-P7). `accepted` as resetBaseline() is.
+interlock::CmdResult Controller::filterReplaced(Now now) {
+  LOG_I(kTag, "filter replaced: auto-zero starts again");
+  pressure_.forget(now);
+  return {interlock::Result::Accepted, ""};
 }
 // Reset at once, even if the write fails: that's logged and tried again, as for the lamp.
 interlock::CmdResult Controller::resetBaseline(Baseline b, Now now) {
@@ -749,6 +770,57 @@ interlock::CmdResult Controller::resetBaseline(Baseline b, Now now) {
     case Baseline::Count:       return {interlock::Result::Rejected, "unknown_value"};
   }
   return {interlock::Result::Accepted, ""};
+}
+
+interlock::CmdResult Controller::captureStart(uint32_t window_s, Now now) {
+  using interlock::Result;
+  switch (capture_.start(window_s, analogMeasures(), now)) {
+    case capture::Refused::Disabled: return {Result::Rejected, "disabled"};
+    case capture::Refused::Busy:     return {Result::Rejected, "busy"};
+    case capture::Refused::Full:     return {Result::Rejected, "full"};
+    case capture::Refused::No:       break;
+  }
+  return {Result::Accepted, ""};
+}
+
+bool Controller::hookMeasures(commission::Hook h) const {
+  switch (h) {
+    case commission::Hook::Pump:     return measures(config::Feature::Pump);
+    case commission::Hook::Drawdown: return measures(config::Feature::Droplet);
+    case commission::Hook::Decay:    return measures(config::Feature::Pressure);
+  }
+  return false;
+}
+
+interlock::CmdResult Controller::commissionStart(commission::Hook h, Now now) {
+  if (!hookMeasures(h)) return {interlock::Result::Rejected, "disabled"};
+  switch (h) {
+    case commission::Hook::Pump:
+      resetBaseline(Baseline::PumpStart, now);
+      return resetBaseline(Baseline::PumpCurrent, now);
+    case commission::Hook::Drawdown:
+      drawdown_.start();
+      break;
+    case commission::Hook::Decay: return resetBaseline(Baseline::AwayDecay, now);
+  }
+  return {interlock::Result::Accepted, ""};
+}
+
+bool Controller::commissionShow(commission::Hook h, size_t i, char* out, size_t cap) const {
+  if (!hookMeasures(h)) {
+    if (i == 0) std::snprintf(out, cap, "not measured: its feature is off");
+    return i == 0;
+  }
+  switch (h) {
+    case commission::Hook::Pump: {
+      const diagnostics::Sample* s = nullptr;
+      const size_t               n = pump_.startProfile(&s);
+      return commission::show_pump(pump_.view(), s, n, i, out, cap);
+    }
+    case commission::Hook::Drawdown: return commission::show_drawdown(drawdown_, i, out, cap);
+    case commission::Hook::Decay:    return commission::show_decay(leaks_.view(), i, out, cap);
+  }
+  return false;
 }
 
 alerts::AckResult Controller::ack(alerts::AlertId id, alerts::AckSource src, Now now) {

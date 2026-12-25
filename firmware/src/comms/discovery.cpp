@@ -318,6 +318,7 @@ const char* number_name(config::Key k) {
     case Key::PumpStartWindowS:     return "Pump start window";
     case Key::SurgeEndRatio:        return "Surge end ratio";
     case Key::PumpStartMargin:      return "Pump start margin";
+    case Key::PumpTrendN:           return "Pump start trend length";
     case Key::ShortCyclePerH:       return "Short-cycle rate";
     case Key::ShortCycleMinS:       return "Short-cycle duration";
     case Key::DryRunPct:            return "Dry-run current";
@@ -330,6 +331,7 @@ const char* number_name(config::Key k) {
     case Key::FreezeF:              return "Freeze threshold";
     case Key::UnmeteredDebounceS:   return "Unmetered draw debounce";
     case Key::UnmeteredAlertS:      return "Unmetered draw alert delay";
+    case Key::UnmeteredQuietS:      return "Unmetered draw alert delay at night";
     case Key::HydrantExpireS:       return "Hydrant toggle expiry";
     case Key::DecayRatePsiMin:      return "Pressure decay limit";
     case Key::ValveMinOpenS:        return "Valve minimum open time";

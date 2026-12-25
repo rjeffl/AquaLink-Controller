@@ -56,6 +56,7 @@
 #include "config/config.h"
 #include "comms/droplet.h"
 #include "logic/alerts.h"
+#include "logic/commission.h"
 #include "logic/interlock.h"
 #include "logic/lamp.h"
 #include "logic/leaks.h"
@@ -190,11 +191,21 @@ class Controller {
   interlock::CmdResult settingCommand(const config::SettingChange& c, Now now);
   interlock::CmdResult spareCommand(config::Spare relay, bool on);  // §4.2a
   bool                 lampReplaced(Now now);
-  // Contract §4.4, §4.5. The hydrant toggle is `rejected` with `disabled` while `droplet` is off, and
-  // filterReplaced() with `unknown_value` until FW-17.
+  // Contract §4.4, §4.5. The hydrant toggle is `rejected` with `disabled` while `droplet` is off.
+  // filterReplaced() clears the ΔP offset's history, so the next auto-zero starts it afresh (FR-P7).
   interlock::CmdResult hydrantCommand(bool on, Now now);
   interlock::CmdResult filterReplaced(Now now);
   interlock::CmdResult resetBaseline(Baseline b, Now now);
+  // FR-DX3, FR-C4, from the console only. A capture is refused with `disabled`, `busy` or `full`.
+  interlock::CmdResult captureStart(uint32_t window_s, Now now);
+  bool                 captureStop() { return capture_.end(capture::End::Stopped); }
+  capture::View        captureView() const { return capture_.view(); }
+  capture::Pipe&       capturePipe() { return capture_.pipe(); }  // for the store task
+  // Records a hook's figure afresh: `pump` and `decay` forget their baselines, and learn them again as they
+  // always do. `disabled` while the feature it needs is off.
+  interlock::CmdResult commissionStart(commission::Hook h, Now now);
+  // Line `i` of what a hook has recorded. False past the last.
+  bool                 commissionShow(commission::Hook h, size_t i, char* out, size_t cap) const;
   alerts::AckResult    ack(alerts::AlertId id, alerts::AckSource src, Now now);
   size_t               ackAllInfo(alerts::AckSource src, Now now);
   // Operating settings: `cmd/setting` and the console (FR-C1, contract §4.6a).
@@ -303,6 +314,8 @@ class Controller {
   void              mainsTick(uint32_t t_ms, Now now);
   void              leaksTick(uint32_t t_ms, Now now);
   void              captureTick(uint32_t t_ms, Now now);
+  void              drawdownTick(uint32_t t_ms);
+  bool              hookMeasures(commission::Hook h) const;
   void              stopFeature(config::Feature f, Now now);
   bool              forgetFeatures(Now now);  // FR-C9
   bool              flushFeatures(Now now);
@@ -323,6 +336,7 @@ class Controller {
   power::Monitor         power_;
   leaks::Monitor         leaks_;
   capture::Recorder      capture_;
+  commission::Drawdown   drawdown_;
 
   BootReason boot_reason_  = BootReason::PowerOn;
   bool       started_      = false;

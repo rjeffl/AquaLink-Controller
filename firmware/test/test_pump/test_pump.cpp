@@ -326,20 +326,50 @@ void test_start_that_never_settles() {
 void test_rising_trend() {
   diagnostics::Trend t;
   for (uint32_t ms : {400, 400, 400, 440, 440, 480, 480, 480, 480}) t.add(ms);
-  TEST_ASSERT_FALSE(t.rising());  // nine
+  TEST_ASSERT_FALSE(t.rising(10));  // nine
   t.add(520);
-  TEST_ASSERT_TRUE(t.rising());
+  TEST_ASSERT_TRUE(t.rising(10));
   t.add(480);
-  TEST_ASSERT_FALSE(t.rising());
+  TEST_ASSERT_FALSE(t.rising(10));
   t.clear();
   for (int i = 0; i < 20; ++i) t.add(400 + 400 * (i >= 15));
-  TEST_ASSERT_FALSE(t.rising());  // one step isn't a trend
+  TEST_ASSERT_FALSE(t.rising(10));  // one step isn't a trend
 
   Bench b;
   b.learn();
   for (int i = 0; i < 9; ++i) b.cycle(60, 600, 8, 18, 0.4 + 0.04 * i);
   TEST_ASSERT_TRUE(b.active(AlertId::PumpStartDegraded));  // 720 ms: under twice, but rising
   TEST_ASSERT_NOT_NULL(std::strstr(b.rec(AlertId::PumpStartDegraded)->reason, "getting longer"));
+}
+
+// `pump_trend_n` (FR-WP4): each window looks only at its own starts.
+void test_trend_at_5_10_and_20_starts() {
+  for (size_t n : {5u, 10u, 20u}) {
+    diagnostics::Trend t;
+    t.add(900);  // before the window, and it would break the trend
+    for (size_t i = 0; i < n; ++i) {
+      TEST_ASSERT_FALSE(t.rising(n));
+      t.add(400 + 40 * static_cast<uint32_t>(i));
+    }
+    TEST_ASSERT_TRUE(t.rising(n));
+    TEST_ASSERT_FALSE(n < 20 && t.rising(n + 1));
+    t.add(400);
+    TEST_ASSERT_FALSE(t.rising(n));
+  }
+  // Through the monitor: when does a surge that grows by a sample at each start alert?
+  for (int n : {5, 10, 20}) {
+    Bench b;
+    TEST_ASSERT_TRUE(b.cfg.set(Key::PumpTrendN, n) == config::SetError::Ok);
+    TEST_ASSERT_TRUE(b.cfg.set(Key::PumpStartMargin, 5) == config::SetError::Ok);
+    b.hold(0, 2);
+    for (int i = 0; i < 21; ++i) b.cycle(60, 600, 8, 18, 1.4 - 0.04 * i);  // falling: no trend
+    int starts = 1;  // the last of those is the first of the trend
+    while (!b.active(AlertId::PumpStartDegraded) && starts < 25) {
+      b.cycle(60, 600, 8, 18, 0.6 + 0.04 * starts);
+      ++starts;
+    }
+    TEST_ASSERT_EQUAL(n, starts);
+  }
 }
 
 // ---------------------------------------------------------------- runs
@@ -748,6 +778,79 @@ void test_failed_write() {
   TEST_ASSERT_EQUAL(1, n.v().starts_total);
 }
 
+// A version 1 record, which held 10 starts, keeps its totals, baselines and trend.
+void test_version_1_record_loads() {
+  FakeNvs nvs;
+  Bench   b(&nvs);
+  b.learn();
+  TEST_ASSERT_TRUE(b.m.flush(b.now()));
+  TEST_ASSERT_EQUAL(2, nvs.rec[4]);
+  TEST_ASSERT_EQUAL(10, nvs.rec[7]);
+  auto seal = [](std::vector<uint8_t> r) {
+    const uint32_t crc = storage::crc32(r.data(), r.size());
+    for (int i = 0; i < 4; ++i) r.push_back(static_cast<uint8_t>(crc >> (8 * i)));
+    return r;
+  };
+  std::vector<uint8_t> v1(nvs.rec.begin(), nvs.rec.begin() + 48 + 2 * 10);
+  v1[4]         = 1;
+  const auto ok = seal(v1);
+  TEST_ASSERT_EQUAL(72, ok.size());
+  nvs.rec = ok;
+  Bench n(&nvs);
+  n.hold(0, 2);
+  TEST_ASSERT_EQUAL(10, n.v().starts_total);
+  TEST_ASSERT_FLOAT_WITHIN(0.0005, b.v().run_h_total, n.v().run_h_total);
+  TEST_ASSERT_EQUAL(10, n.v().baseline.cycles_learned);
+  TEST_ASSERT_EQUAL_FLOAT(b.v().baseline.steady_a, n.v().baseline.steady_a);
+  TEST_ASSERT_EQUAL(400, n.v().baseline.surge_ms);
+  // Its ten starts count: four longer ones make a trend of 10.
+  for (int i = 1; i < 4; ++i) n.cycle(60, 600, 8, 18, 0.4 + 0.04 * i);
+  TEST_ASSERT_TRUE(n.active(AlertId::PumpStartDegraded));
+  TEST_ASSERT_TRUE(n.m.flush(n.now()));
+  TEST_ASSERT_EQUAL(2, nvs.rec[4]);  // written as version 2 from here
+  TEST_ASSERT_EQUAL(13, nvs.rec[7]);
+  Bench m(&nvs);
+  m.hold(0, 2);
+  TEST_ASSERT_EQUAL(13, m.v().starts_total);
+  // Not sound: a version 1 record that says it has more than 10, a version to come, a cut one.
+  for (int bad = 0; bad < 3; ++bad) {
+    auto r = v1;
+    if (bad == 0) r[7] = 11;
+    if (bad == 1) r[4] = 3;
+    if (bad == 2) r.pop_back();
+    nvs.rec = seal(r);
+    Bench c(&nvs);
+    c.hold(0, 2);
+    TEST_ASSERT_EQUAL(0, c.v().starts_total);
+  }
+}
+
+// FR-C4: the samples of the latest start, until something replaces them.
+void test_start_profile() {
+  Bench                      b;
+  const diagnostics::Sample* s = nullptr;
+  b.hold(0, 2);
+  TEST_ASSERT_EQUAL(0, b.m.startProfile(&s));
+  b.hold(18, 0.4);
+  b.hold(8, 1);
+  TEST_ASSERT_EQUAL(0, b.m.startProfile(&s));  // the window isn't over
+  b.hold(8, 10);
+  TEST_ASSERT_EQUAL(50, b.m.startProfile(&s));
+  TEST_ASSERT_EQUAL(0, s[0].t_ms);
+  TEST_ASSERT_INT_WITHIN(5, 1800, s[0].centi_a);
+  TEST_ASSERT_EQUAL(1960, s[49].t_ms);
+  TEST_ASSERT_INT_WITHIN(10, 800, s[49].centi_a);
+  b.hold(0, 5);
+  TEST_ASSERT_EQUAL(50, b.m.startProfile(&s));
+  b.hold(18, 0.4);
+  TEST_ASSERT_EQUAL(0, b.m.startProfile(&s));  // the next start
+  b.hold(8, 10);
+  TEST_ASSERT_EQUAL(50, b.m.startProfile(&s));
+  TEST_ASSERT_TRUE(b.cfg.setCtGain(0.5f));  // the samples are in the old amps
+  b.hold(0, 5);
+  TEST_ASSERT_EQUAL(0, b.m.startProfile(&s));
+}
+
 void test_unreadable_record() {
   FakeNvs nvs;
   {
@@ -860,6 +963,9 @@ int main(int, char**) {
   RUN_TEST(test_slow_start_against_the_baseline);
   RUN_TEST(test_start_that_never_settles);
   RUN_TEST(test_rising_trend);
+  RUN_TEST(test_trend_at_5_10_and_20_starts);
+  RUN_TEST(test_version_1_record_loads);
+  RUN_TEST(test_start_profile);
   RUN_TEST(test_overload);
   RUN_TEST(test_dry_run_low_current);
   RUN_TEST(test_dry_run_long_run);

@@ -34,6 +34,11 @@
 //   droplet prefix <prefix> confirm                       (FR-FL1)
 //   pump gain <v_per_a> confirm                           (FR-WP1: the CT's volts per amp)
 //   droplet|pump|mains|temperature|leaks|capture show      (FW-33: what each module has)
+//   capture start [<seconds>] | capture stop | capture list                    (FR-DX3)
+//   capture get <id>                                      (CSV; scripts/capture_get.py)
+//   capture delete <id>|all confirm
+//   commission pump|drawdown|decay                        (FR-C4: what it has recorded)
+//   commission pump|drawdown|decay start confirm          (record it afresh)
 //   log on|off                log level error|warn|info|debug|trace   (FR-DX5)
 //   log show [<n>|all]       events show [<n>|all]       storage status  (FR-A2, FR-DX5)
 //   ota begin <size> <signature hex> confirm | ota status          (FR-C5, network only)
@@ -81,6 +86,8 @@ enum class Kind : uint8_t {
   DropletPrefix,
   // FW-14
   PumpGain,
+  // FW-17
+  CaptureStart, CaptureStop, CaptureList, CaptureGet, CaptureDelete, CommissionShow, CommissionStart,
 };
 
 inline constexpr uint32_t kShowDefault = 50;  // entries, for `show` with no count
@@ -96,6 +103,7 @@ struct Command {
                                  // FeatureSet: config::FeatureMode;
                                  // SpareSet: 1 enable, 0 disable;
                                  // AlertSet: config::AlertNotify (and `alert`);
+                                 // CommissionShow, CommissionStart: commission::Hook;
                                  // LogStream: 1/0; LogLevel: log::Level; CalSet/CalClear: channel
   config::Feature feature = config::Feature::Count;  // FeatureSet
   config::Spare   spare = config::Spare::Count;      // SpareSet
@@ -111,7 +119,8 @@ struct Command {
   config::ChannelCal cal{};    // CalSet
   config::ProbeCal   probe{};  // TempCalSet; arg is the probe, as for TempCalClear
   uint32_t        size   = 0;  // OtaBegin: image bytes; ModbusCommission: baud;
-                               // LogShow, EventsShow: entries, 0 = all
+                               // LogShow, EventsShow: entries, 0 = all;
+                               // CaptureStart: seconds; CaptureGet, CaptureDelete: its id, 0 = all
   uint8_t         sig[64] = {};  // OtaBegin: ECDSA P-256 r||s
 };
 

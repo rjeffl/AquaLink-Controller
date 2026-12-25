@@ -277,6 +277,46 @@ void test_spare_commands() {
 }
 
 // FW-27. No console word clears a latch, removes the panel lock or skips the test.
+void test_capture_commands() {
+  auto c = parse("capture start");
+  TEST_ASSERT_EQUAL(Kind::CaptureStart, c.kind);
+  TEST_ASSERT_EQUAL(300, c.size);  // FR-DX3
+  TEST_ASSERT_EQUAL(1800, parse("capture start 1800").size);
+  TEST_ASSERT_EQUAL(Kind::CaptureShow, parse("capture show").kind);
+  TEST_ASSERT_EQUAL(Kind::CaptureStop, parse("capture stop").kind);
+  TEST_ASSERT_EQUAL(Kind::CaptureList, parse("capture list").kind);
+  c = parse("capture get 4294967295");
+  TEST_ASSERT_EQUAL(Kind::CaptureGet, c.kind);
+  TEST_ASSERT_EQUAL_UINT32(4294967295u, c.size);
+  c = parse("capture delete 7 confirm");
+  TEST_ASSERT_EQUAL(Kind::CaptureDelete, c.kind);
+  TEST_ASSERT_EQUAL(7, c.size);
+  c = parse("capture delete all confirm");
+  TEST_ASSERT_EQUAL(Kind::CaptureDelete, c.kind);
+  TEST_ASSERT_EQUAL(0, c.size);
+  for (const char* bad : {"capture", "capture start 4", "capture start 1801", "capture start 60 60",
+                          "capture start -60", "capture start 6x", "capture start 4294967596",
+                          "capture get", "capture get 0", "capture get all", "capture get 4294967296",
+                          "capture delete 7", "capture delete all", "capture delete 0 confirm",
+                          "capture stop now", "capture list 1"}) {
+    TEST_ASSERT_EQUAL_MESSAGE(Kind::Unknown, parse(bad).kind, bad);
+  }
+}
+
+void test_commission_commands() {
+  int i = 0;
+  for (const char* h : {"pump", "drawdown", "decay"}) {
+    const std::string s = std::string("commission ") + h;
+    TEST_ASSERT_EQUAL(Kind::CommissionShow, parse(s.c_str()).kind);
+    TEST_ASSERT_EQUAL(i, parse(s.c_str()).arg);
+    TEST_ASSERT_EQUAL(Kind::Unknown, parse((s + " start").c_str()).kind);
+    TEST_ASSERT_EQUAL(Kind::CommissionStart, parse((s + " start confirm").c_str()).kind);
+    TEST_ASSERT_EQUAL(i++, parse((s + " start confirm").c_str()).arg);
+  }
+  TEST_ASSERT_EQUAL(Kind::Unknown, parse("commission").kind);
+  TEST_ASSERT_EQUAL(Kind::Unknown, parse("commission k").kind);
+}
+
 void test_system_command() {
   console::Command c = parse("system on");
   TEST_ASSERT_TRUE(c.kind == Kind::System);
@@ -293,6 +333,8 @@ void test_system_command() {
 
 int main(int, char**) {
   UNITY_BEGIN();
+  RUN_TEST(test_capture_commands);
+  RUN_TEST(test_commission_commands);
   RUN_TEST(test_system_command);
   RUN_TEST(test_basic_commands);
   RUN_TEST(test_uv_and_valve);

@@ -260,17 +260,18 @@ void test_draw_goes_on_over_a_short_gap() {
   TEST_ASSERT_FALSE(b.active(AlertId::UnmeteredDraw));
 }
 
-void test_quiet_hours_and_away_escalate_at_once() {
-  // {seconds from noon, away, alert}
-  const struct { int32_t at; bool wall, away, alert; } cases[] = {
-      {0, true, false, false},              // noon
-      {13 * 3600 - 900, true, false, false},  // 00:45
-      {13 * 3600, true, false, true},       // 01:00
-      {18 * 3600 - 900, true, false, true},   // 05:45
-      {18 * 3600, true, false, false},      // 06:00
-      {0, true, true, true},                // noon, away
-      {0, false, false, false},             // the wall clock unknown
-      {0, false, true, true},
+// FR-D3: 5 minutes at night, at once while away, 20 minutes at any hour.
+void test_quiet_hours_and_away() {
+  // {seconds from noon, wall clock known, away, seconds until the alert}
+  const struct { int32_t at; bool wall, away; int32_t after; } cases[] = {
+      {0, true, false, 1200},                // noon
+      {13 * 3600, true, false, 300},         // 01:00
+      {18 * 3600 - 900, true, false, 300},   // 05:45
+      {18 * 3600, true, false, 1200},        // 06:00
+      {0, true, true, 0},                    // noon, away
+      {13 * 3600, true, true, 0},            // at night, away
+      {0, false, false, 1200},               // the wall clock unknown
+      {0, false, true, 0},
   };
   for (const auto& c : cases) {
     FakeNvs be;
@@ -278,12 +279,57 @@ void test_quiet_hours_and_away_escalate_at_once() {
     b.wall    = c.wall ? kNoon + c.at : 0;
     b.in.away = c.away;
     begin_draw(b);
-    b.run(60);
-    TEST_ASSERT_EQUAL(1, b.v().unmetered_draw);
-    TEST_ASSERT_EQUAL(c.alert, b.active(AlertId::UnmeteredDraw));
-    b.run(1300);  // with no clock the 20 minutes still count
-    TEST_ASSERT_TRUE(b.active(AlertId::UnmeteredDraw));
+    while (b.v().unmetered_draw != 1) b.tick();
+    while (!b.active(AlertId::UnmeteredDraw) && b.v().unmetered_draw_s < 3000) b.tick();
+    TEST_ASSERT_EQUAL(c.after, b.v().unmetered_draw_s);
   }
+}
+
+// How long the draw has lasted at the alert, with it confirmed at `at` seconds from noon.
+int32_t alert_after(int32_t at, uint32_t quiet_s) {
+  FakeNvs be;
+  Bench   b(be);
+  TEST_ASSERT_TRUE(b.cfg.set(Key::UnmeteredQuietS, quiet_s) == config::SetError::Ok);
+  begin_draw(b);
+  b.wall = 0;
+  while (b.v().unmetered_draw != 1) b.tick();
+  b.wall = kNoon + at - b.s;
+  while (!b.active(AlertId::UnmeteredDraw) && b.v().unmetered_draw_s < 3000) b.tick();
+  return b.v().unmetered_draw_s;
+}
+
+void test_night_limit_across_the_window() {
+  constexpr int32_t kOne = 13 * 3600, kSix = 18 * 3600;
+  TEST_ASSERT_EQUAL(300, alert_after(kOne - 100, 300));   // counts from its start, before 01:00
+  TEST_ASSERT_EQUAL(600, alert_after(kOne - 600, 300));   // past the limit already at 01:00
+  TEST_ASSERT_EQUAL(299, alert_after(kSix - 300, 299));   // the last second before 06:00
+  TEST_ASSERT_EQUAL(1200, alert_after(kSix - 300, 300));  // too late: the day's limit
+  TEST_ASSERT_EQUAL(1200, alert_after(kSix - 200, 300));
+  TEST_ASSERT_EQUAL(60, alert_after(kOne + 60, 60));
+  TEST_ASSERT_EQUAL(1200, alert_after(kOne + 60, 1800));  // `unmetered_alert_s` holds at all hours
+}
+
+// The one timer: neither the hydrant toggle nor an unknown spell counts at night.
+void test_night_limit_leaves_out_hydrant_and_unknown() {
+  FakeNvs be;
+  Bench   b(be);
+  begin_draw(b);
+  while (b.v().unmetered_draw != 1) b.tick();
+  b.wall = kNoon + 14 * 3600;
+  b.run(250);
+  b.m.hydrant(true, b.now());
+  b.run(400);
+  TEST_ASSERT_FALSE(b.active(AlertId::UnmeteredDraw));
+  b.m.hydrant(false, b.now());
+  b.run(200);
+  b.in.pump_on = -1;
+  b.run(200);
+  b.in.pump_on = 1;
+  b.tick();  // back from the gap: not counted
+  b.run(99);
+  TEST_ASSERT_FALSE(b.active(AlertId::UnmeteredDraw));
+  b.run(1);
+  TEST_ASSERT_TRUE(b.active(AlertId::UnmeteredDraw));
 }
 
 void test_hydrant_suppresses_and_expires() {
@@ -829,7 +875,9 @@ int main(int, char**) {
   RUN_TEST(test_long_draw_escalates_once);
   RUN_TEST(test_unknown_is_never_no_flow_or_pump_off);
   RUN_TEST(test_draw_goes_on_over_a_short_gap);
-  RUN_TEST(test_quiet_hours_and_away_escalate_at_once);
+  RUN_TEST(test_quiet_hours_and_away);
+  RUN_TEST(test_night_limit_across_the_window);
+  RUN_TEST(test_night_limit_leaves_out_hydrant_and_unknown);
   RUN_TEST(test_hydrant_suppresses_and_expires);
   RUN_TEST(test_passive_decay_against_its_limit);
   RUN_TEST(test_passive_decay_conditions);

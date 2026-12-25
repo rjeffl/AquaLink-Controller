@@ -40,21 +40,21 @@ Envelope envelope(const Sample* s, size_t n, uint32_t window_ms, float end_a);
 // --- control box (FR-WP4) ---
 
 inline constexpr uint32_t kResolutionMs = 80;  // two samples: a smaller change isn't a change
-inline constexpr size_t   kTrendN       = 10;  // starts the trend rule looks at
+inline constexpr size_t   kTrendMax     = 20;  // starts kept: `pump_trend_n`'s maximum
 inline constexpr size_t   kTrendSteps   = 3;
 
-// The trend rule: over the last kTrendN starts the surge never got shorter, and grew at kTrendSteps of
+// The trend rule: over the last `pump_trend_n` starts the surge never got shorter, and grew at kTrendSteps of
 // them or more, so one odd start isn't a trend.
 class Trend {
  public:
   void     add(uint32_t surge_ms);
-  bool     rising() const;
+  bool     rising(size_t starts) const;  // 2 to kTrendMax. False until that many are held
   void     clear() { n_ = 0; }
   size_t   size() const { return n_; }
   uint16_t at(size_t i) const { return ms_[i]; }  // oldest first
 
  private:
-  uint16_t ms_[kTrendN] = {};
+  uint16_t ms_[kTrendMax] = {};
   size_t   n_           = 0;
 };
 
