@@ -8,19 +8,22 @@ One file per bench task: `<task-id>.md`, such as `BN-03.md`. Tasks are defined i
 Update this section whenever the bench wiring or the image on it changes, so the next
 session starts from what's actually on the bench.
 
-**As of 2026-12-27 22:00 UTC, after BN-09 ([`BN-09.md`](./BN-09.md)):**
+**As of 2026-12-27 22:46 UTC, with HA-09's 24-hour run going ([`HA-09.md`](./HA-09.md)). Don't change the wiring or settings
+while it runs:**
 
 - **Image:** `env:stamplc`, `3d5dcac` (FW-35, which includes FW-34), a clean build in both slots, running from `ota_1`.
-  All five features are at `observe`. `pump_on_a` and `pump_off_a` are 2 and 1 A, for the bulb. `buzzer` is on, and stays on for the
-  install (Jeff, 2026-12-22). Reset options are the defaults since BN-09: hold UV, and **reopen** the valve (it was close). Spare `relay4` is
+  All five features are at `on`. `pump_on_a` and `pump_off_a` are 2 and 1 A, for the bulb. `buzzer` is on, and stays on for the
+  install (Jeff, 2026-12-22). Reset options are the defaults since BN-09: hold UV, and **reopen** the valve (it was close). Spares `relay2` and `relay4` are
   enabled. P1 and P2 hold the spare MIPAN's calibration, against an unverified gauge. USB is unplugged; WiFi at 192.168.2.50
   (DHCP), TCP console on port 2323 (password set in NVS, same as `secrets.h`). It's on the live HA broker as the real device, with
   the HA-02 and HA-03 package and dashboard live. The bench data reset ran on 2026-12-27, so the pump baseline, lamp record and auto-zero
   history are nearly new; the calibration was put back. One capture, ID 4, is in flash.
-- **Mode:** `manual`, **water system off and K4 off (not ready)**, valve closed, panel **unlocked**, no latches.
-  Turn UV on before K4: ready with UV off latches `uv_sense_fault`. With UV on and ready, turning K4 off
-  latches `uv_fault`; turn UV off before clearing it, or it latches again. To shut down, turn the water system off,
-  then K4 off within `uv_sense_settle_s` (5 s). Turn UV off before switching off the external 12 V supply.
+- **Mode:** `auto`, **UV on and the valve open**, driven by HA. No latches, panel unlocked.
+  To shut down: turn off `input_boolean.aqualink_bench_run`, then the water system. K4 follows UV by itself while HA-09's package is
+  installed. Turn UV off before switching off the external 12 V supply. Losing that supply while the controller runs latches
+  `valve_branch_fault`.
+  Without the package, turn UV on before K4: ready with UV off latches `uv_sense_fault`. With UV on and ready, turning K4 off
+  latches `uv_fault`; turn UV off before clearing it, or it latches again.
 - **Power:**
   - Controller: the StamPLC AC module, through its 120 V breaker. 12.22 V on the DC terminal
     (2026-12-11). The box powers down only as a whole, because the AC module can't be unplugged.
@@ -30,9 +33,10 @@ session starts from what's actually on the bench.
     the StamPLC's (D31). The 1 A slow-blow fuses are on order.
 - **Inputs:** DI 5 (valve branch) on the fused 12 V. DI 2 ("UV not ready") on K4's NC.
   DI 1 (12 V at the valve) on K1 NO. DI 3 on the USB mains adapter, which HA switches with
-  `switch.shop_al_mains_sim`. Leave it on.
+  `switch.shop_al_mains_sim`. HA-09 drives it; otherwise leave it on. DI 4 on K2 NO, with K2 COM on the fused 12 V, since
+  2026-12-27 (HA-09): it follows the pump load, as the old current switch would.
 - **Viqua stand-in:** K4 since BN-09 step 11, switched from HA (`switch.aqualink_spare_relay_4`): COM on the fused 12 V,
-  NC to DI 2, NO to K1 COM. It doesn't follow the UV relay. HA-09 needs it here. The manual switch is out, and K2, K3 and DI 6 to 8 aren't
+  NC to DI 2, NO to K1 COM. HA-09's package makes it follow UV power. The manual switch is out, and K3 and DI 6 to 8 aren't
   wired.
 - **Outputs:** K1 NO to DI 1, with no valve load. Nothing on the AC relay's L out.
 - **Waveshare:** on PWR-485, commissioned (FW-10): 115200 8N1, address 1, AI1–AI4 at
@@ -46,10 +50,10 @@ session starts from what's actually on the bench.
   AI6 to AI8: the temperature input board with its three probes, calibrated 2026-12-25
   ([`Temp-input-board-review.md`](../Temp-input-board-review.md)).
 - **Not fitted:** a second transducer, an SD card (D29).
-- **K4 follower:** `firmware/scripts/viqua_follow.py <host> <log file>` turns K4 off about 1 s after UV power goes off, and
+- **K4 follower without HA-09's package:** never run both. `firmware/scripts/viqua_follow.py <host> <log file>` turns K4 off about 1 s after UV power goes off, and
   logs `status`. `--run '<command>'` sends console commands. Turn K4 on from HA.
-- **HA:** `MC Away` off. Mute-everything is on until 2027-01-05 12:00. Its MQTT birth and will messages are retained.
-- **Next:** HA-09, then BN-05.
+- **HA:** the temporary bench package `mc_aqualink_bench_package.yaml` is live (HA-09); remove it after BN-05. `MC Away` off. Mute-everything is on until 2027-01-05 12:00. Its MQTT birth and will messages are retained.
+- **Next:** the end of HA-09's run (2026-12-28 22:46 UTC), then BN-05.
 - **Bench tool:** `firmware/scripts/mbpoll.py <seconds> <interval> <out.csv>` logs AI1–AI4
   over the TCP console.
 

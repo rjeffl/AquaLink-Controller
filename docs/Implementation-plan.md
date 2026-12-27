@@ -902,7 +902,7 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
   | Valve | `cmd/valve`, closed and then open again, with UV held on | Closed 2 min, every 30 min |
   | System off and on | `cmd/system` off with the interlock test, then on past `uv_min_off_s`; the valve opens by itself | Once a day |
   | Pump cycles | A smart plug switching a load through the CT, with K2 driving DI 4 in step as the H800 would | On 3 min, every 20 min |
-  | Generator transfer | K3 breaks the mains adapter's low-voltage feed to DI 3 | Off 25 s, every 6 h. Under `mains_loss_delay_s`, so nothing shuts down |
+  | Generator transfer | `switch.shop_al_mains_sim` cuts the mains adapter that feeds DI 3 (in place of K3, Jeff 2026-12-27) | Off 25 s, every 6 h. Under `mains_loss_delay_s`, so nothing shuts down |
   | Mains-loss shutdown | The same, for longer than `mains_loss_delay_s`, then UV and the valve return by themselves (`auto`) | Once a day |
   | Flow | The live Droplet feed, as it comes | — |
   | Pressure | The spare MIPAN at a steady pressure above `lp_warn_psi` | — |
