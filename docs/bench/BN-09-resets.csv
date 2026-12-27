@@ -1,0 +1,12 @@
+time,phase,option,reset,result,boot,uv_did,valve_did,reason,power,relay,di1,starts,slot,note
+2026-12-27T16:21:03,C,C,sw,pass,software,held,held,,1,1,1,6,ota_1,spares=0x08 di=0x15 
+2026-12-27T16:21:22,C,C,panic,pass,panic,held,held,,1,1,1,6,ota_1,spares=0x08 di=0x15 
+2026-12-27T16:21:42,C,C,iwdt,pass,watchdog,held,held,,1,1,1,6,ota_1,spares=0x08 di=0x15 
+2026-12-27T16:32:13,C,C,twdt,pass,watchdog,held,held,,1,1,1,6,ota_1,spares=0x08 di=0x15 
+2026-12-27T16:35:37,B,B,sw,pass,software,held,reopened,,1,1,1,6,ota_1,spares=0x08 di=0x15 first seen up=13 valve=reopening relay=0 spares=0x08
+2026-12-27T16:37:19,B,B,panic,pass,panic,held,reopened,,1,1,1,6,ota_1,spares=0x08 di=0x15 first seen up=13 valve=reopening relay=0 spares=0x08
+2026-12-27T16:38:50,corrupt,C,corrupt,pass,software,off,closed,no_record,0,0,0,6,ota_1,spares=0x00 di=0x16 want reason=no_record
+2026-12-27T16:40:29,power,C,power,pass,power_on,off,closed,cold_boot,0,0,0,7,ota_1,spares=0x00 di=0x16 want reason=cold_boot
+2026-12-27T16:40:53,K2,C,sw,FAIL,software,off,closed,,0,0,0,7,ota_1,"spares=0x02 di=0x16 want K2 and DI 6 on, DI 2 not ready (no 12 V on K2 COM: wires had been removed. DI 6 was off before the reset too)"
+2026-12-27T16:43:58,K2,C,sw,pass,software,off,closed,,0,0,0,7,ota_1,spares=0x02 di=0x16 K2 contact checked by meter; DI 2 not ready
+2026-12-27T16:44:17,K2,C,panic,pass,panic,off,closed,,0,0,0,7,ota_1,spares=0x02 di=0x16 K2 contact checked by meter; DI 2 not ready

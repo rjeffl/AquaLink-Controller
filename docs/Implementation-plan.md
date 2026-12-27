@@ -840,7 +840,7 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
   40 of 40 `hold` resets, with a DMM minimum of 12.14 V, and every must-off case turned them off.
   The defaults stay at option B.
 
-#### [ ] BN-09 Full-build bench test
+#### [x] BN-09 Full-build bench test
 
 - **Depends on:** FW-09, FW-12 to FW-17, FW-24 to FW-28, FW-30 to FW-33, FW-35, BN-04, BN-08
 - **Covers:** FR-A1, FR-A4, FR-C8, FR-C9, FR-UI3, FR-UI4, FR-PW1 to FR-PW5, FR-P6, FR-WP2
@@ -861,7 +861,8 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
   6. **Temperature:** done 2026-12-25 on the real board and probes
      ([`Temp-input-board-review.md`](./Temp-input-board-review.md) §6): a resistor, open and shorted.
   7. **Activation:** step each feature through `off`, `observe` and `on`, and check its entities
-     and alerts in HA. Unplug the Waveshare in each setting.
+     and alerts in HA. Lift one RS485 data wire (A or B) in each setting. Don't pull PWR-485: the
+     Waveshare would lose power with 5 V still on its inputs.
   8. **Data reset:** run it with a safety latch set. The latch holds; the bench data is gone.
   9. **System control in `auto` and `manual`:** on and off from HA and the panel, with the interlock test each time. Cut
      controller power while off, and while off and locked at the panel: nothing comes back on, and HA is refused only while it's locked. Then cut it while on, in
@@ -882,6 +883,8 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
   recorded with every feature `on`.
 - **Not provable here:** the valve's real load, the Hawkeye H800 on DI 4, real pump starts, and
   pressure that rises with the pump. Those wait for DP-02 to DP-06.
+- **Result (2026-12-27): pass** ([`bench/BN-09.md`](bench/BN-09.md)). Every step gave the PRD's response, with no firmware
+  fault. Lowest free heap 84,276 bytes; the tightest stack against its look-into mark is `comms`, with 1,892 free.
 
 #### [ ] HA-09 Bench activity driver
 
@@ -1068,7 +1071,8 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
      the valve closes and reopens (FR-A8).
      Then turn the system off from the panel, ball valve closed first, and record how long the interlock test
      took. If the contact needs more than about 5 s, FR-UV8's settling time is too short as well.
-     Last, set `control_mode` to `auto` (D39).
+     Last, set `control_mode` to `auto` (D39), **then turn the water system on once.** The mode change alone leaves
+     an open request from `manual` one-shot, so the valve wouldn't reopen after a mains loss (BN-09 step 4).
   10. Disable every Indigo script for this subsystem.
 - **Done when:** the valve opens only with the UV ready, every BN-04 fault that can be
   safely repeated in place behaves the same, pump on/off tracks the pump, every `observe` input
