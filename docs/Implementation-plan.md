@@ -886,7 +886,7 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
 - **Result (2026-12-27): pass** ([`bench/BN-09.md`](bench/BN-09.md)). Every step gave the PRD's response, with no firmware
   fault. Lowest free heap 84,276 bytes; the tightest stack against its look-into mark is `comms`, with 1,892 free.
 
-#### [ ] HA-09 Bench activity driver
+#### [x] HA-09 Bench activity driver
 
 - **Depends on:** HA-01, FW-12, FW-14, FW-15, FW-25, FW-26. **Gates BN-05**
 - **Covers:** BN-05's activity, with nobody at the bench
@@ -924,6 +924,8 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
   is the last step of BN-05, where HA drops K4 with the valve open.
 - **Done when:** it runs for 24 hours unattended with every check passing, and a planted mismatch
   stops it. Remove the package after BN-05.
+- **Result (2026-12-28): pass** ([`bench/HA-09.md`](bench/HA-09.md)). 24 hours with all 503 checks passed and no slot missed,
+  through one planned HA restart. With K2 disabled, the driver stopped 20 s into a pump cycle.
 
 #### [ ] BN-05 Release soak
 

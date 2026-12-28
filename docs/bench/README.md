@@ -8,8 +8,8 @@ One file per bench task: `<task-id>.md`, such as `BN-03.md`. Tasks are defined i
 Update this section whenever the bench wiring or the image on it changes, so the next
 session starts from what's actually on the bench.
 
-**As of 2026-12-27 22:46 UTC, with HA-09's 24-hour run going ([`HA-09.md`](./HA-09.md)). Don't change the wiring or settings
-while it runs:**
+**As of 2026-12-28 22:52 UTC, after HA-09's 24-hour run ([`HA-09.md`](./HA-09.md)). The driver is still running. Turn it off or
+put it on hold before changing the wiring or settings:**
 
 - **Image:** `env:stamplc`, `3d5dcac` (FW-35, which includes FW-34), a clean build in both slots, running from `ota_1`.
   All five features are at `on`. `pump_on_a` and `pump_off_a` are 2 and 1 A, for the bulb. `buzzer` is on, and stays on for the
@@ -53,7 +53,7 @@ while it runs:**
 - **K4 follower without HA-09's package:** never run both. `firmware/scripts/viqua_follow.py <host> <log file>` turns K4 off about 1 s after UV power goes off, and
   logs `status`. `--run '<command>'` sends console commands. Turn K4 on from HA.
 - **HA:** the temporary bench package `mc_aqualink_bench_package.yaml` is live (HA-09); remove it after BN-05. `MC Away` off. Mute-everything is on until 2027-01-05 12:00. Its MQTT birth and will messages are retained.
-- **Next:** the end of HA-09's run (2026-12-28 22:46 UTC), then BN-05.
+- **Next:** BN-05.
 - **Bench tool:** `firmware/scripts/mbpoll.py <seconds> <interval> <out.csv>` logs AI1–AI4
   over the TCP console.
 
