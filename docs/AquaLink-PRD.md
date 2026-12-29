@@ -1,8 +1,8 @@
 # AquaLink — Water System Controller PRD
 
-**Version:** 0.39
-**Date:** 2026-12-25
-**Supersedes:** v0.38 (2026-12-25). Earlier versions are in [`archive/`](./archive/) and git history
+**Version:** 0.40
+**Date:** 2026-12-27
+**Supersedes:** v0.39 (2026-12-25). Earlier versions are in [`archive/`](./archive/) and git history
 **Status:** Draft for review
 **Review record:** [`archive/AquaLink-PRD-v0.2-review.md`](./archive/AquaLink-PRD-v0.2-review.md)
 **Hardware selection:** [`Hardware-selection-v0.4.md`](./Hardware-selection-v0.4.md),
@@ -12,6 +12,9 @@ below are not used in this document)
 **Implementation plan:** [`Implementation-plan.md`](./Implementation-plan.md)
 **MQTT and interface contract:** [`mqtt-contract.md`](./mqtt-contract.md)
 
+> **Changes from v0.39.** Corrects the Waveshare's ADC figures (§6.2). A count is 2.61 mV, not 2.44, because full scale is
+> 10.69 V. The ADC type is marked as inferred, since Waveshare doesn't publish the part. No requirement changes.
+>
 > **Changes from v0.38.** The panel shows the temperatures, on a page of their own (FR-UI1, Jeff, 2026-12-25). Passed on the bench the same day (FW-35).
 >
 > **Changes from v0.37.** What the full image showed on the bench (FW-17, HA-02, HA-03).
@@ -566,7 +569,7 @@ need at least 10 Hz of fresh samples.
 
 **FR-P2.** The MIPAN2XX transducers are ratiometric to their 5 V supply. AI3 monitors that
 rail, and every conversion uses the measured rail rather than an assumed 5.000 V. P1, P2 and
-the rail go through the same ADC, which is referenced to the module MCU's 3.3 V, so the ratio
+the rail go through the same ADC and reference (inferred, §6.2), so the ratio
 cancels ADC reference drift as well as supply drift.
 
 **FR-P3.** Convert using `psi = 100 × (Vout/Vsupply − 0.10) / 0.80`, with per-channel offset and
@@ -1180,7 +1183,8 @@ a spare.
 | Spec | Value |
 |---|---|
 | Channels | 8, single-ended or differential, range set per channel |
-| ADC | 12-bit, the module MCU's SAR ADC referenced to 3.3 V |
+| ADC | 12-bit, with oversampling and digital filtering. The part isn't published. Probably the module MCU's own SAR ADC referenced to 3.3 V, inferred from the conversion formula below |
+| Raw code to input voltage | `code × 3300 / 4095 / (10/32.4)` mV, from Waveshare's wiki |
 | Accuracy | ≤ 0.3 % |
 | Refresh | 25 Hz, per channel (measured, BN-06) |
 | Ranges, (B) | 0–10 V, 2–10 V, 0–20 mA, 4–20 mA (499 Ω shunt), raw code. A jumper per channel inside the case selects voltage or current |
@@ -1191,18 +1195,19 @@ a spare.
 
 **Why (B) and not the standard variant.** The standard variant's voltage ranges are 0–5 V and
 1–5 V, with an effective full scale of about 5.08 V. That clips the 5 V rail reference on
-AI3. (B) reads to about 10.7 V. Resolution on pressure is 2.44 mV per count, about
-0.061 psi, which is still far below the transducers' ±1–2 psi error. The module's 0.3 %
+AI3. (B) reads to about 10.7 V. Resolution on pressure is 2.61 mV per count, about
+0.065 psi, which is still far below the transducers' ±1–2 psi error. The module's 0.3 %
 gain and offset error, about 0.75 psi on this range, is removed by two-point calibration
 (FR-C3) and the ΔP auto-zero (FR-P7).
 
-**Resolution on the 0–10 V range (D24).** The MIPAN's 4 V span covers about 1640 counts,
-roughly 1.3 bits fewer than a range fitted to it. That's still 0.061 psi per count:
+**Resolution on the 0–10 V range (D24).** The MIPAN's 4 V span covers about 1530 counts,
+roughly 1.4 bits fewer than a range fitted to it. That's still 0.065 psi per count, before the
+module's oversampling:
 
-- 8× finer than the 0.5 psi publish deadband (FR-P8), and 16–30× finer than the
+- 8× finer than the 0.5 psi publish deadband (FR-P8), and 15–30× finer than the
   transducers' own error.
-- Quantization noise is 0.018 psi (1σ), and the FR-P5 rolling means average it further.
-- One count on the rail reference is 0.05 % of the ratio, about 0.03 psi at 60 psi.
+- Quantization noise is 0.019 psi (1σ), and the FR-P5 rolling means average it further.
+- One count on the rail reference is 0.05 % of the ratio, about 0.04 psi at 60 psi.
 
 What limits ΔP is transducer offset drift (handled by FR-P7) and the module's noise floor
 (bench step 2), not the step size.
