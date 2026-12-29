@@ -13,7 +13,8 @@ below are not used in this document)
 **MQTT and interface contract:** [`mqtt-contract.md`](./mqtt-contract.md)
 
 > **Changes from v0.40.** The release soak is at least 72 hours, down from 7 days (§12, RISK-17, Jeff, 2026-12-28). It counts from
-> HA-09's run, which used the same image and settings. The 1 A slow-blow branch fuse is fitted.
+> HA-09's run, which used the same image and settings. The 1 A slow-blow branch fuse is fitted. The guided away
+> sequences are optional and no longer due before cutover (FR-HA3, FR-HA4).
 >
 > **Changes from v0.39.** Corrects the Waveshare's ADC figures (§6.2). A count is 2.61 mV, not 2.44, because full scale is
 > 10.69 V. The ADC type is marked as inferred, since Waveshare doesn't publish the part. No requirement changes.
@@ -1046,7 +1047,7 @@ every 10 minutes. It's stale when nothing has arrived for 30 minutes (configurab
 `homeassistant/status` isn't `online` (contract §4.3). HA must retain that message, or a controller that reconnects never
 sees it and stays at `home` until HA restarts.
 
-**FR-HA3. Away shutdown is guided, not automatic.** For away periods over 24 hours the established
+**FR-HA3. Away shutdown is guided, not automatic.** Optional, with FR-HA4, and not needed for cutover (Jeff, 2026-12-28). For away periods over 24 hours the established
 practice is a full manual shutdown. HA supports this with a guided sequence: prompt to close the
 manual ball valve, turn the water system off (FR-A10, with FR-UV9's test), show the test result, then
 prompt for the well pump breaker, confirming each step. It does not run autonomously on an away

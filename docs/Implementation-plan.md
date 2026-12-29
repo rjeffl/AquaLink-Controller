@@ -81,7 +81,7 @@ pressure data only drives that alert today. Pressures do show in HA from cutover
 ## 3. Critical path
 
 ```
-Done: FW-01–17, 19, 21–28, 30–35 · BN-01–04, 06–08 · HA-01–04, 10
+Done: FW-01–17, 19, 21–28, 30–35 · BN-01–04, 06–09 · HA-01–04, 09, 10
 
 Full build (before cutover)
   FW-25 activation ─► FW-26 spare I/O ───────────────────────────────┐
@@ -92,7 +92,7 @@ Full build (before cutover)
   FW-33 foundation comes before FW-13, FW-14, FW-15, FW-16, FW-17 and FW-24
   FW-27 system control, interlock test ─► FW-28 panel screens ───────┤
                                                                      ▼
-                   HA-02, HA-03, HA-08, HA-10 ◄────── BN-09 full-build bench test
+                   HA-02, HA-03, HA-10 ◄───────────── BN-09 full-build bench test
                                    │                                 ▼
                                    │                  HA-09 bench activity driver
                                    │                                 ▼
@@ -127,8 +127,8 @@ how the safety latches are saved, and FW-32 how they're read at boot. All get th
 - After FW-25: FW-26, FW-09, FW-13 and FW-15 are separate modules.
 - After FW-33: FW-13, FW-14 and FW-24, each in its own module. Then FW-15 and FW-16, then FW-17.
 - DP-01 (site records) needs no firmware. It's still open and gates DP-02.
-- HA-02, HA-03 and HA-08 need the bench unit, so test them before it moves to the wall. HA-08
-  can't finish without it.
+- HA-02 and HA-03 need the bench unit, so test them before it moves to the wall. HA-08 is optional and can wait until
+  after cutover.
 
 ---
 
@@ -1040,7 +1040,7 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
 
 #### [ ] DP-02 Phase 1A cutover
 
-- **Depends on:** BN-05, BN-06, BN-07, DP-01, HA-01, HA-08, FW-19
+- **Depends on:** BN-05, BN-06, BN-07, DP-01, HA-01, FW-19
 - **Covers:** PRD §12 Phase 1A, Q10, D34
 - **Work:** A written step list first, with the manual gate valves as the isolation for any
   window when the motorized valve is unpowered. **Every connection through Phase 2 is made
@@ -1411,17 +1411,19 @@ are part of the full build and finish before BN-09.
   - **Bench:** a capture from start to download with no dropped frames, and one cut by a power loss. Each
     hook with simulated inputs. `memory show` and `storage status` during a capture.
 
-#### [ ] HA-08 Guided away shutdown and return
+#### [ ] HA-08 Guided away shutdown and return (optional)
 
-- **Depends on:** HA-01, FW-16 (away decay result), FW-27. **Finish before DP-02:** it needs the bench unit
+- **Depends on:** HA-01, FW-16 (away decay result), FW-27. **Gates nothing** (Jeff, 2026-12-28; it was due before DP-02)
+- **Why it can wait:** it only adds prompts. The panel and HA already turn the system off with the interlock test, and the
+  controller runs the decay test itself. Until it's built, close the ball valve and switch the pump breaker by hand, as today.
 - **Covers:** FR-HA3, FR-HA4
 - **Work:** HA scripts that walk through shutdown (prompt to close the ball valve, system off, show the
   interlock test result, prompt for the pump breaker) and return (breaker confirmed, system on, wait
   for the valve to open, prompt to open the ball valve), each step confirmed in HA, using only
   `cmd/system`. Return presents the away decay
   result. Works in both control modes.
-- **Done when:** a full away-and-return runs against the bench unit and shows the decay
-  result, and a rejected command stops the sequence with its reason.
+- **Done when:** a full away-and-return runs and shows the decay result, and a rejected command stops
+  the sequence with its reason. After cutover this turns the house water off, so pick a time for it.
 
 #### [x] HA-10 Dashboard and notifications
 
@@ -1806,7 +1808,7 @@ NUT; WellLink correlation in HA; leak sensors on DI 6–8.
 | 2 | HA-05 | Filter logging, D13 | — |
 | 2 | HA-06 | Drawdown and trending | — |
 | Build | HA-10 | Dashboard and notifications (before DP-02) | Bench |
-| Build | HA-08 | Guided away shutdown and return (before DP-02) | Bench |
+| — | HA-08 | Guided away shutdown and return (optional, gates nothing) | Site |
 | 2 | DP-05 | Phase 2 activation | Site |
 | 2 | DP-08 | Temperature probes in place | Site |
 | 2 | DP-06 | Commissioning sequence | Site |
