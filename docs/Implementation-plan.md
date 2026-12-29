@@ -951,7 +951,9 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
   Run it for **at least 72 hours** in `auto` control mode, as it will be installed, with every feature `on`, UV on, the Viqua switch at ready and
   the valve open most of the time. Nobody has to be at the bench while it runs:
   - HA-09 cycles UV, the valve, the pump load and mains sense, and checks each result.
-  - Break the broker link once and WiFi once, for at least 30 minutes each.
+  - Break WiFi once for at least 30 minutes, by blocking only the controller at the router. **Don't stop the live broker:**
+    Droplet, YoLink and GateLink use it too. The separate broker outage was dropped (Jeff, 2026-12-28), because FW-11 passed
+    31 minutes through a forwarder and FW-34 passed 30 s. A long broker loss with WiFi up isn't tested on the final image.
   - Restart once from the console with the valve open.
 
   As the last step, HA drops K4 with the valve open: `uv_fault` latches and the valve closes.
