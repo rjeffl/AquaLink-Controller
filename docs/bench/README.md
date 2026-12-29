@@ -44,6 +44,8 @@ put it on hold before changing the wiring or settings:**
   0 psi), behind a ball valve. It read 0 psi at 22:55 UTC on 2026-12-25 and **50.5 psi at 23:20**. The compressor and regulator were
   detached at 22:55 UTC. Vent it before disconnecting.
   AI2: the 10 kΩ pot's wiper, across the Grove 5 V and 0 V, near mid-point (2.44 V, 50.4 psi), since 2026-12-27.
+  **Since 20:28 UTC on 2026-12-29 the pot's wiper drives both AI1 and AI2** (about 51.2 psi), and the spare MIPAN is off AI1.
+  ΔP therefore reads about zero whatever the pot does.
   AI3: the Grove 5 V (about 4.99 V). AI4: the CCT40-203 on its
   20 A range, around the hot of an outlet circuit in the junction box. **Four turns** through the
   CT, with a 100 W bulb on `switch.shop_al_pump_sim` as the pump load, so AI4 reads four times the load current.
