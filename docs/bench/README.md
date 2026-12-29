@@ -29,8 +29,8 @@ put it on hold before changing the wiring or settings:**
     (2026-12-11). The box powers down only as a whole, because the AC module can't be unplugged.
   - Waveshare: the 12 V and GND pins of PWR-485, on the proper 3.96 mm connector (D25).
   - MIPAN: Grove port A 5 V. 5.01 V on the 12 V supply alone, 5.17 V with USB connected (BN-06).
-  - Valve branch: an external 12 V supply through a 1 A **fast-blow** fuse, its 0 V common with
-    the StamPLC's (D31). The 1 A slow-blow fuses are on order.
+  - Valve branch: an external 12 V supply through a 1 A **slow-blow** fuse (Jeff, reported 2026-12-28; it was
+    fast-blow), its 0 V common with the StamPLC's (D31).
 - **Inputs:** DI 5 (valve branch) on the fused 12 V. DI 2 ("UV not ready") on K4's NC.
   DI 1 (12 V at the valve) on K1 NO. DI 3 on the USB mains adapter, which HA switches with
   `switch.shop_al_mains_sim`. HA-09 drives it; otherwise leave it on. DI 4 on K2 NO, with K2 COM on the fused 12 V, since
@@ -53,7 +53,8 @@ put it on hold before changing the wiring or settings:**
 - **K4 follower without HA-09's package:** never run both. `firmware/scripts/viqua_follow.py <host> <log file>` turns K4 off about 1 s after UV power goes off, and
   logs `status`. `--run '<command>'` sends console commands. Turn K4 on from HA.
 - **HA:** the temporary bench package `mc_aqualink_bench_package.yaml` is live (HA-09); remove it after BN-05. `MC Away` off. Mute-everything is on until 2027-01-05 12:00. Its MQTT birth and will messages are retained.
-- **Next:** BN-05.
+- **Next:** BN-05 is under way, counted from 2026-12-27 17:46 local ([`BN-05.md`](./BN-05.md)). It needs at least 72 hours, to
+  2026-12-30 17:46. Any firmware change restarts it.
 - **Bench tool:** `firmware/scripts/mbpoll.py <seconds> <interval> <out.csv>` logs AI1–AI4
   over the TCP console.
 

@@ -38,8 +38,7 @@ pressure data only drives that alert today. Pressures do show in HA from cutover
 
 **What's on hand and where it is.**
 
-- Every component is in hand except the 1 A slow-blow fuses (on order) and the parts for the
-  thermistor input board (FW-24, PRD §13.1).
+- Every component is in hand. The 1 A slow-blow fuse is fitted (Jeff, 2026-12-28).
 - The legacy pump current switch is a Hawkeye H800 wired to the Zen17. The Mimo2+ carries
   only the two pressure signals.
 - The panel is built and running on the bench (BN-01, `docs/bench/README.md`).
@@ -942,8 +941,14 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
   | NC wire opened; WiFi lost | To BN-09 |
   | 72-hour soak | **Not met.** From 2026-12-09 to 12-20 the valve relay was on for about 5.5 h and UV for 6.3 h, and FW-22 and FW-23 arrived only on 12-19 |
 
+- **Shortened to 72 hours (Jeff, 2026-12-28).** It was 7 days, a judgement with no calculation behind it. Four more days
+  add little: a clean 3 days shows failures are rarer than about one a day, a clean 7 about one every 2.3 days. Nothing found
+  in the firmware needs a week to appear, HA keeps recording heap after installation, and DP-03 watches the installed unit for two weeks.
+- **The clock started with HA-09's run, 2026-12-27 17:46 local, so 72 hours end 2026-12-30 17:46.** That run met the conditions
+  below: clean build `3d5dcac` in both slots, `auto`, every feature `on`. The commit is tagged `v0.1.0`. The soak can run on past
+  72 hours while the other work before DP-02 is finished.
 - **Work:** Build the release image from a clean, tagged commit and put it in both OTA slots.
-  Run it for **at least 7 days** in `auto` control mode, as it will be installed, with every feature `on`, UV on, the Viqua switch at ready and
+  Run it for **at least 72 hours** in `auto` control mode, as it will be installed, with every feature `on`, UV on, the Viqua switch at ready and
   the valve open most of the time. Nobody has to be at the bench while it runs:
   - HA-09 cycles UV, the valve, the pump load and mains sense, and checks each result.
   - Break the broker link once and WiFi once, for at least 30 minutes each.
@@ -954,9 +959,9 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
   DP-02 wants them, restart, and check the result.
 - **The clock restarts** on any firmware change or unexplained event. Planned faults and
   settings changes don't restart it.
-- **The 7-day rule applies only here,** on the bench before installation. It's a step in this
+- **The 72-hour rule applies only here,** on the bench before installation. It's a step in this
   plan, not something firmware enforces. Once the panel is installed, DP-03's two weeks take over.
-- **Done when:** 7 days pass with no unexplained reset, no false latch or alert, every HA-09
+- **Done when:** 72 hours pass with no unexplained reset, no false latch or alert, every HA-09
   check passed, and free heap and its largest block level after the first day. **This
   is the gate for DP-02, and the soaked image is the one that gets installed.**
 
@@ -1030,6 +1035,8 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
   and fill any gap. HA-01's table already lists the Indigo alerts. This repo is public, so keep
   the photos in a private place, and list them in `DP-01.md` by name. `rollback.md` and the
   held-open current aren't recorded here yet.
+- **Progress (2026-12-28):** the as-is record exists outside this repo. Jeff will supply it for BN-05. The photos still stay out
+  of this public repo.
 
 #### [ ] DP-02 Phase 1A cutover
 
@@ -1044,7 +1051,7 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
   3. Bring the existing 12 V, 2 A valve supply (on the UPS) into the enclosure through a
      gland onto screw terminals, its 0 V to EXCON_COM, and retain its plug (D31). Rewire the
      valve's 12 V to the 1 A fused branch in the reversed order (FR-UV2). Land DI 1, DI 2
-     and DI 5. Fit the 1 A slow-blow fuse, not the bench's fast-blow, and confirm it holds
+     and DI 5. Check that the 1 A slow-blow fuse is the one fitted, and confirm it holds
      through several opens. Record the supply's unloaded voltage.
   4. Land the Hawkeye H800 on DI 4, fed from the valve branch. Its core is solid too, so if the
      pump conductor has to be rethreaded through it, do that with the CT in step 6.

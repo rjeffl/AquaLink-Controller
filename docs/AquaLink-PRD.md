@@ -1,8 +1,8 @@
 # AquaLink — Water System Controller PRD
 
-**Version:** 0.40
-**Date:** 2026-12-27
-**Supersedes:** v0.39 (2026-12-25). Earlier versions are in [`archive/`](./archive/) and git history
+**Version:** 0.41
+**Date:** 2026-12-28
+**Supersedes:** v0.40 (2026-12-27). Earlier versions are in [`archive/`](./archive/) and git history
 **Status:** Draft for review
 **Review record:** [`archive/AquaLink-PRD-v0.2-review.md`](./archive/AquaLink-PRD-v0.2-review.md)
 **Hardware selection:** [`Hardware-selection-v0.4.md`](./Hardware-selection-v0.4.md),
@@ -12,6 +12,9 @@ below are not used in this document)
 **Implementation plan:** [`Implementation-plan.md`](./Implementation-plan.md)
 **MQTT and interface contract:** [`mqtt-contract.md`](./mqtt-contract.md)
 
+> **Changes from v0.40.** The release soak is at least 72 hours, down from 7 days (§12, RISK-17, Jeff, 2026-12-28). It counts from
+> HA-09's run, which used the same image and settings. The 1 A slow-blow branch fuse is fitted.
+>
 > **Changes from v0.39.** Corrects the Waveshare's ADC figures (§6.2). A count is 2.61 mV, not 2.44, because full scale is
 > 10.69 V. The ADC type is marked as inferred, since Waveshare doesn't publish the part. No requirement changes.
 >
@@ -1912,7 +1915,7 @@ existing Z-Wave and Indigo system keeps running and is retired in stages as Aqua
 over each part. Task-level detail is in the [implementation plan](./Implementation-plan.md).
 
 **The firmware is finished first (D34).** One image holds every feature through Phase 2. It's
-tested and then soaked on the bench for at least 7 days, and that same image is installed. Every
+tested and then soaked on the bench for at least 72 hours, and that same image is installed. Every
 connection through Phase 2 is made at cutover, because the old controllers have to come out to
 make room for the enclosure. Phases 1A, 1B and 2 then activate features through FR-C8. They
 still need site work that no bench can do: calibration, pump thresholds and baselines.
@@ -1920,8 +1923,7 @@ still need site work that no bench can do: calibration, pump thresholds and base
 ### Phase 0 — Setup
 - PRD agreed.
 - **In hand:** StamPLC, StamPLC AC, Waveshare (B) plus a spare, terminal blocks, branch fuse,
-  enclosure, CCT40-203, thermistor probes, and a spare MIPAN for bench work. **On order:** 1 A
-  slow-blow fuses.
+  enclosure, CCT40-203, thermistor probes, 1 A slow-blow fuses, and a spare MIPAN for bench work.
 - **Installed and staying in place:** both MIPANs (on the Mimo2+ today), the Hawkeye H800
   pump current switch (on the Zen17 today), the valve (two
   years in service), the Viqua D4+, and the Droplet (integrated in HA). HA production server
@@ -1933,7 +1935,7 @@ still need site work that no bench can do: calibration, pump thresholds and base
 - Pressure, pump, power, Droplet, leak detection, temperature, capture and feature activation
   firmware, all in one image
 - Full-build bench test, including the interlock faults again with every feature `on`
-- Release soak on the bench: at least 7 days on one frozen image, with UV on, the valve open most
+- Release soak on the bench: at least 72 hours on one frozen image, with UV on, the valve open most
   of the time, and valve, pump and mains activity driven by HA with nobody present. Any firmware
   change before installation restarts it
 - Bench data reset (FR-C9)
@@ -2014,7 +2016,7 @@ Prices are indicative only. Items marked **verify** have open selection criteria
 | DIN terminal blocks, assorted | All field terminations | Sized per §6.5 |
 | DIN rail + enclosure | Panel | Adjacent to existing Viqua/valve wiring |
 | RS485 termination resistors | Bus integrity | 120 Ω at physical ends |
-| Valve-branch fuse holder and fuses | Valve branch (§6.5) | DIN, 1 A slow-blow (D31); 750 mA in hand, 1 A to order |
+| Valve-branch fuse holder and fuses | Valve branch (§6.5) | DIN, 1 A slow-blow (D31); 1 A fitted 2026-12-28 |
 | Grove-to-screw-terminal adapter | Transducer 5 V (§6.5) | Power pins only |
 | PWR-485 3.96 mm connector | RS485 A/B and Waveshare power (§6.3) | Fitted 2026-12-18 |
 | *(Fallback)* RC filter parts | Transducer 5 V | 10 Ω, 100 µF, 100 nF. Only if bench step 6 calls for it |
@@ -2129,7 +2131,7 @@ Waveshare runs on 12 V); the dedicated 5 V transducer supply (D22).
 | RISK-14 | ~~The temporary single-pin RS485 connectors work loose~~ | **Retired 2026-12-18:** replaced with the proper 3.96 mm connector. FR-P1's freshness detection still flags a lost bus as all channels stale at once |
 | RISK-15 | The valve loses power within about a minute of opening, before its capacitor is charged, and doesn't close fully. A UV fault, power loss or controller reset can all cause it, and the hardware interlock doesn't prevent it | Planned closes wait (FR-V10); an early close raises a warning; the manual ball valve is the backup, and is closed first for a planned shutdown. Present in the existing system too |
 | RISK-16 | A held relay stays on with no working firmware behind it, after a hang, a crash loop or a bad saved record | The Viqua contact still closes the valve in hardware; checked record, 10 s validation limit and crash-loop guard (FR-A8), each shown on the bench except the 10 s limit (BN-08, 2026-12-19); either relay can be set back to off |
-| RISK-17 | A fault in a monitoring feature resets the controller that drives the valve and UV, since one image now holds everything from day 1 | Features default to `off` and don't feed the interlock (FR-C8); the interlock faults are rerun on the full build (BN-09); 7-day soak with everything `on` (BN-05); the valve fails closed, and the crash-loop guard turns the relays off (FR-A8) |
+| RISK-17 | A fault in a monitoring feature resets the controller that drives the valve and UV, since one image now holds everything from day 1 | Features default to `off` and don't feed the interlock (FR-C8); the interlock faults are rerun on the full build (BN-09); 72-hour soak with everything `on` (BN-05); the valve fails closed, and the crash-loop guard turns the relays off (FR-A8) |
 | RISK-18 | During the interlock test, a stuck Viqua contact leaves the valve open past an unlit lamp | 10 s maximum, and usually 5 s through FR-UV8; anything protective ends it; a failure latches; the ball valve is closed first when someone is there. A shutdown from HA has nobody to close it. The contact's real drop-out time is measured at cutover |
 
 ### 15.1 Droplet drift, 2026-11-03 to 11-14
