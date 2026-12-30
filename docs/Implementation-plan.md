@@ -38,8 +38,7 @@ pressure data only drives that alert today. Pressures do show in HA from cutover
 
 **What's on hand and where it is.**
 
-- Every component is in hand except the 1 A slow-blow fuses (on order) and the parts for the
-  thermistor input board (FW-24, PRD §13.1).
+- Every component is in hand. The 1 A slow-blow fuse is fitted (Jeff, 2026-12-28).
 - The legacy pump current switch is a Hawkeye H800 wired to the Zen17. The Mimo2+ carries
   only the two pressure signals.
 - The panel is built and running on the bench (BN-01, `docs/bench/README.md`).
@@ -82,7 +81,7 @@ pressure data only drives that alert today. Pressures do show in HA from cutover
 ## 3. Critical path
 
 ```
-Done: FW-01–17, 19, 21–28, 30–35 · BN-01–04, 06–08 · HA-01–04, 10
+Done: FW-01–17, 19, 21–28, 30–35 · BN-01–04, 06–09 · HA-01–04, 09, 10
 
 Full build (before cutover)
   FW-25 activation ─► FW-26 spare I/O ───────────────────────────────┐
@@ -93,7 +92,7 @@ Full build (before cutover)
   FW-33 foundation comes before FW-13, FW-14, FW-15, FW-16, FW-17 and FW-24
   FW-27 system control, interlock test ─► FW-28 panel screens ───────┤
                                                                      ▼
-                   HA-02, HA-03, HA-08, HA-10 ◄────── BN-09 full-build bench test
+                   HA-02, HA-03, HA-10 ◄───────────── BN-09 full-build bench test
                                    │                                 ▼
                                    │                  HA-09 bench activity driver
                                    │                                 ▼
@@ -128,8 +127,8 @@ how the safety latches are saved, and FW-32 how they're read at boot. All get th
 - After FW-25: FW-26, FW-09, FW-13 and FW-15 are separate modules.
 - After FW-33: FW-13, FW-14 and FW-24, each in its own module. Then FW-15 and FW-16, then FW-17.
 - DP-01 (site records) needs no firmware. It's still open and gates DP-02.
-- HA-02, HA-03 and HA-08 need the bench unit, so test them before it moves to the wall. HA-08
-  can't finish without it.
+- HA-02 and HA-03 need the bench unit, so test them before it moves to the wall. HA-08 is optional and can wait until
+  after cutover.
 
 ---
 
@@ -927,7 +926,7 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
 - **Result (2026-12-28): pass** ([`bench/HA-09.md`](bench/HA-09.md)). 24 hours with all 503 checks passed and no slot missed,
   through one planned HA restart. With K2 disabled, the driver stopped 20 s into a pump cycle.
 
-#### [ ] BN-05 Release soak
+#### [x] BN-05 Release soak
 
 - **Depends on:** BN-09, HA-09, and HA-02 and HA-03 where they change what the device must publish
 - **Covers:** Phase 1A acceptance, FR-A1, FR-A4, FR-DX7, D34
@@ -942,11 +941,19 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
   | NC wire opened; WiFi lost | To BN-09 |
   | 72-hour soak | **Not met.** From 2026-12-09 to 12-20 the valve relay was on for about 5.5 h and UV for 6.3 h, and FW-22 and FW-23 arrived only on 12-19 |
 
+- **Shortened to 72 hours (Jeff, 2026-12-28).** It was 7 days, a judgement with no calculation behind it. Four more days
+  add little: a clean 3 days shows failures are rarer than about one a day, a clean 7 about one every 2.3 days. Nothing found
+  in the firmware needs a week to appear, HA keeps recording heap after installation, and DP-03 watches the installed unit for two weeks.
+- **The clock started with HA-09's run, 2026-12-27 17:46 local, so 72 hours end 2026-12-30 17:46.** That run met the conditions
+  below: clean build `3d5dcac` in both slots, `auto`, every feature `on`. The commit is tagged `v0.1.0`. The soak can run on past
+  72 hours while the other work before DP-02 is finished.
 - **Work:** Build the release image from a clean, tagged commit and put it in both OTA slots.
-  Run it for **at least 7 days** in `auto` control mode, as it will be installed, with every feature `on`, UV on, the Viqua switch at ready and
+  Run it for **at least 72 hours** in `auto` control mode, as it will be installed, with every feature `on`, UV on, the Viqua switch at ready and
   the valve open most of the time. Nobody has to be at the bench while it runs:
   - HA-09 cycles UV, the valve, the pump load and mains sense, and checks each result.
-  - Break the broker link once and WiFi once, for at least 30 minutes each.
+  - Break WiFi once for at least 30 minutes, by blocking only the controller at the router. **Don't stop the live broker:**
+    Droplet, YoLink and GateLink use it too. The separate broker outage was dropped (Jeff, 2026-12-28), because FW-11 passed
+    31 minutes through a forwarder and FW-34 passed 30 s. A long broker loss with WiFi up isn't tested on the final image.
   - Restart once from the console with the valve open.
 
   As the last step, HA drops K4 with the valve open: `uv_fault` latches and the valve closes.
@@ -954,11 +961,14 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
   DP-02 wants them, restart, and check the result.
 - **The clock restarts** on any firmware change or unexplained event. Planned faults and
   settings changes don't restart it.
-- **The 7-day rule applies only here,** on the bench before installation. It's a step in this
+- **The 72-hour rule applies only here,** on the bench before installation. It's a step in this
   plan, not something firmware enforces. Once the panel is installed, DP-03's two weeks take over.
-- **Done when:** 7 days pass with no unexplained reset, no false latch or alert, every HA-09
+- **Done when:** 72 hours pass with no unexplained reset, no false latch or alert, every HA-09
   check passed, and free heap and its largest block level after the first day. **This
   is the gate for DP-02, and the soaked image is the one that gets installed.**
+- **Result (2026-12-30): pass** ([`bench/BN-05.md`](bench/BN-05.md)). 72 hours with 1,493 checks passed and none failed, no latch, no unplanned
+  restart or alert, and level free heap. The WiFi block, console restart, UV fault latch and panel clear passed too. The bench data
+  reset has run and the features are set for DP-02.
 
 ### Home Assistant
 
@@ -1030,10 +1040,12 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
   and fill any gap. HA-01's table already lists the Indigo alerts. This repo is public, so keep
   the photos in a private place, and list them in `DP-01.md` by name. `rollback.md` and the
   held-open current aren't recorded here yet.
+- **Progress (2026-12-28):** the as-is record exists outside this repo. Jeff will supply it for BN-05. The photos still stay out
+  of this public repo.
 
 #### [ ] DP-02 Phase 1A cutover
 
-- **Depends on:** BN-05, BN-06, BN-07, DP-01, HA-01, HA-08, FW-19
+- **Depends on:** BN-05, BN-06, BN-07, DP-01, HA-01, FW-19
 - **Covers:** PRD §12 Phase 1A, Q10, D34
 - **Work:** A written step list first, with the manual gate valves as the isolation for any
   window when the motorized valve is unpowered. **Every connection through Phase 2 is made
@@ -1044,7 +1056,7 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
   3. Bring the existing 12 V, 2 A valve supply (on the UPS) into the enclosure through a
      gland onto screw terminals, its 0 V to EXCON_COM, and retain its plug (D31). Rewire the
      valve's 12 V to the 1 A fused branch in the reversed order (FR-UV2). Land DI 1, DI 2
-     and DI 5. Fit the 1 A slow-blow fuse, not the bench's fast-blow, and confirm it holds
+     and DI 5. Check that the 1 A slow-blow fuse is the one fitted, and confirm it holds
      through several opens. Record the supply's unloaded voltage.
   4. Land the Hawkeye H800 on DI 4, fed from the valve branch. Its core is solid too, so if the
      pump conductor has to be rethreaded through it, do that with the CT in step 6.
@@ -1404,17 +1416,19 @@ are part of the full build and finish before BN-09.
   - **Bench:** a capture from start to download with no dropped frames, and one cut by a power loss. Each
     hook with simulated inputs. `memory show` and `storage status` during a capture.
 
-#### [ ] HA-08 Guided away shutdown and return
+#### [ ] HA-08 Guided away shutdown and return (optional)
 
-- **Depends on:** HA-01, FW-16 (away decay result), FW-27. **Finish before DP-02:** it needs the bench unit
+- **Depends on:** HA-01, FW-16 (away decay result), FW-27. **Gates nothing** (Jeff, 2026-12-28; it was due before DP-02)
+- **Why it can wait:** it only adds prompts. The panel and HA already turn the system off with the interlock test, and the
+  controller runs the decay test itself. Until it's built, close the ball valve and switch the pump breaker by hand, as today.
 - **Covers:** FR-HA3, FR-HA4
 - **Work:** HA scripts that walk through shutdown (prompt to close the ball valve, system off, show the
   interlock test result, prompt for the pump breaker) and return (breaker confirmed, system on, wait
   for the valve to open, prompt to open the ball valve), each step confirmed in HA, using only
   `cmd/system`. Return presents the away decay
   result. Works in both control modes.
-- **Done when:** a full away-and-return runs against the bench unit and shows the decay
-  result, and a rejected command stops the sequence with its reason.
+- **Done when:** a full away-and-return runs and shows the decay result, and a rejected command stops
+  the sequence with its reason. After cutover this turns the house water off, so pick a time for it.
 
 #### [x] HA-10 Dashboard and notifications
 
@@ -1799,7 +1813,7 @@ NUT; WellLink correlation in HA; leak sensors on DI 6–8.
 | 2 | HA-05 | Filter logging, D13 | — |
 | 2 | HA-06 | Drawdown and trending | — |
 | Build | HA-10 | Dashboard and notifications (before DP-02) | Bench |
-| Build | HA-08 | Guided away shutdown and return (before DP-02) | Bench |
+| — | HA-08 | Guided away shutdown and return (optional, gates nothing) | Site |
 | 2 | DP-05 | Phase 2 activation | Site |
 | 2 | DP-08 | Temperature probes in place | Site |
 | 2 | DP-06 | Commissioning sequence | Site |
