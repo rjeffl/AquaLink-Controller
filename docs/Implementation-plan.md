@@ -926,7 +926,7 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
 - **Result (2026-12-28): pass** ([`bench/HA-09.md`](bench/HA-09.md)). 24 hours with all 503 checks passed and no slot missed,
   through one planned HA restart. With K2 disabled, the driver stopped 20 s into a pump cycle.
 
-#### [ ] BN-05 Release soak
+#### [x] BN-05 Release soak
 
 - **Depends on:** BN-09, HA-09, and HA-02 and HA-03 where they change what the device must publish
 - **Covers:** Phase 1A acceptance, FR-A1, FR-A4, FR-DX7, D34
@@ -966,6 +966,9 @@ Record each result in `docs/bench/<task-id>.md`: setup, method, raw numbers, ver
 - **Done when:** 72 hours pass with no unexplained reset, no false latch or alert, every HA-09
   check passed, and free heap and its largest block level after the first day. **This
   is the gate for DP-02, and the soaked image is the one that gets installed.**
+- **Result (2026-12-30): pass** ([`bench/BN-05.md`](bench/BN-05.md)). 72 hours with 1,493 checks passed and none failed, no latch, no unplanned
+  restart or alert, and level free heap. The WiFi block, console restart, UV fault latch and panel clear passed too. The bench data
+  reset has run and the features are set for DP-02.
 
 ### Home Assistant
 

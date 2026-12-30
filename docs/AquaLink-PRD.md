@@ -1,8 +1,8 @@
 # AquaLink — Water System Controller PRD
 
-**Version:** 0.41
-**Date:** 2026-12-28
-**Supersedes:** v0.40 (2026-12-27). Earlier versions are in [`archive/`](./archive/) and git history
+**Version:** 0.42
+**Date:** 2026-12-30
+**Supersedes:** v0.41 (2026-12-28). Earlier versions are in [`archive/`](./archive/) and git history
 **Status:** Draft for review
 **Review record:** [`archive/AquaLink-PRD-v0.2-review.md`](./archive/AquaLink-PRD-v0.2-review.md)
 **Hardware selection:** [`Hardware-selection-v0.4.md`](./Hardware-selection-v0.4.md),
@@ -12,6 +12,8 @@ below are not used in this document)
 **Implementation plan:** [`Implementation-plan.md`](./Implementation-plan.md)
 **MQTT and interface contract:** [`mqtt-contract.md`](./mqtt-contract.md)
 
+> **Changes from v0.41.** The release soak passed on 2026-12-30 (BN-05), so RISK-17's bench checks are done. No requirement changes.
+>
 > **Changes from v0.40.** The release soak is at least 72 hours, down from 7 days (§12, RISK-17, Jeff, 2026-12-28). It counts from
 > HA-09's run, which used the same image and settings. The 1 A slow-blow branch fuse is fitted. The guided away
 > sequences are optional and no longer due before cutover (FR-HA3, FR-HA4).
@@ -2132,7 +2134,7 @@ Waveshare runs on 12 V); the dedicated 5 V transducer supply (D22).
 | RISK-14 | ~~The temporary single-pin RS485 connectors work loose~~ | **Retired 2026-12-18:** replaced with the proper 3.96 mm connector. FR-P1's freshness detection still flags a lost bus as all channels stale at once |
 | RISK-15 | The valve loses power within about a minute of opening, before its capacitor is charged, and doesn't close fully. A UV fault, power loss or controller reset can all cause it, and the hardware interlock doesn't prevent it | Planned closes wait (FR-V10); an early close raises a warning; the manual ball valve is the backup, and is closed first for a planned shutdown. Present in the existing system too |
 | RISK-16 | A held relay stays on with no working firmware behind it, after a hang, a crash loop or a bad saved record | The Viqua contact still closes the valve in hardware; checked record, 10 s validation limit and crash-loop guard (FR-A8), each shown on the bench except the 10 s limit (BN-08, 2026-12-19); either relay can be set back to off |
-| RISK-17 | A fault in a monitoring feature resets the controller that drives the valve and UV, since one image now holds everything from day 1 | Features default to `off` and don't feed the interlock (FR-C8); the interlock faults are rerun on the full build (BN-09); 72-hour soak with everything `on` (BN-05); the valve fails closed, and the crash-loop guard turns the relays off (FR-A8) |
+| RISK-17 | A fault in a monitoring feature resets the controller that drives the valve and UV, since one image now holds everything from day 1 | Features default to `off` and don't feed the interlock (FR-C8); the interlock faults are rerun on the full build (BN-09); 72-hour soak with everything `on` (BN-05), and both passed (2026-12-27 and 2026-12-30); the valve fails closed, and the crash-loop guard turns the relays off (FR-A8) |
 | RISK-18 | During the interlock test, a stuck Viqua contact leaves the valve open past an unlit lamp | 10 s maximum, and usually 5 s through FR-UV8; anything protective ends it; a failure latches; the ball valve is closed first when someone is there. A shutdown from HA has nobody to close it. The contact's real drop-out time is measured at cutover |
 
 ### 15.1 Droplet drift, 2026-11-03 to 11-14

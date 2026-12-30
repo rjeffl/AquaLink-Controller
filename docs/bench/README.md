@@ -8,18 +8,18 @@ One file per bench task: `<task-id>.md`, such as `BN-03.md`. Tasks are defined i
 Update this section whenever the bench wiring or the image on it changes, so the next
 session starts from what's actually on the bench.
 
-**As of 2026-12-28 22:52 UTC, after HA-09's 24-hour run ([`HA-09.md`](./HA-09.md)). The driver is still running. Turn it off or
-put it on hold before changing the wiring or settings:**
+**As of 2026-12-30 23:03 UTC, after BN-05 ([`BN-05.md`](./BN-05.md)). HA-09's driver is stopped, but its
+package is still installed, so K4 still follows UV:**
 
 - **Image:** `env:stamplc`, `3d5dcac` (FW-35, which includes FW-34), a clean build in both slots, running from `ota_1`.
-  All five features are at `on`. `pump_on_a` and `pump_off_a` are 2 and 1 A, for the bulb. `buzzer` is on, and stays on for the
+  Since BN-05, `pressure`, `pump`, `mains` and `droplet` are at `observe` and `temperature` is `off`, as DP-02 wants them. `pump_on_a` and `pump_off_a` are 2 and 1 A, for the bulb. `buzzer` is on, and stays on for the
   install (Jeff, 2026-12-22). Reset options are the defaults since BN-09: hold UV, and **reopen** the valve (it was close). Spares `relay2` and `relay4` are
-  enabled. P1 and P2 hold the spare MIPAN's calibration, against an unverified gauge. USB is unplugged; WiFi at 192.168.2.50
+  enabled. P1 and P2 are uncalibrated. USB is unplugged; WiFi at 192.168.2.50
   (DHCP), TCP console on port 2323 (password set in NVS, same as `secrets.h`). It's on the live HA broker as the real device, with
-  the HA-02 and HA-03 package and dashboard live. The bench data reset ran on 2026-12-27, so the pump baseline, lamp record and auto-zero
-  history are nearly new; the calibration was put back. One capture, ID 4, is in flash.
+  the HA-02 and HA-03 package and dashboard live. The bench data reset ran on 2026-12-30, so the pump baseline, lamp record and auto-zero
+  history are empty; only the temperature board's calibration was put back. One capture, ID 4, is in flash.
 - **Mode:** `auto`, **UV on and the valve open**, driven by HA. No latches, panel unlocked.
-  To shut down: turn off `input_boolean.aqualink_bench_run`, then the water system. K4 follows UV by itself while HA-09's package is
+  To shut down: turn off the water system. K4 follows UV by itself while HA-09's package is
   installed. Turn UV off before switching off the external 12 V supply. Losing that supply while the controller runs latches
   `valve_branch_fault`.
   Without the package, turn UV on before K4: ready with UV off latches `uv_sense_fault`. With UV on and ready, turning K4 off
@@ -55,8 +55,8 @@ put it on hold before changing the wiring or settings:**
 - **K4 follower without HA-09's package:** never run both. `firmware/scripts/viqua_follow.py <host> <log file>` turns K4 off about 1 s after UV power goes off, and
   logs `status`. `--run '<command>'` sends console commands. Turn K4 on from HA.
 - **HA:** the temporary bench package `mc_aqualink_bench_package.yaml` is live (HA-09); remove it after BN-05. `MC Away` off. Mute-everything is on until 2027-01-05 12:00. Its MQTT birth and will messages are retained.
-- **Next:** BN-05 is under way, counted from 2026-12-27 17:46 local ([`BN-05.md`](./BN-05.md)). It needs at least 72 hours, to
-  2026-12-30 17:46. Any firmware change restarts it.
+- **Next:** BN-05 passed on 2026-12-30 ([`BN-05.md`](./BN-05.md)), so this image is the one to install (DP-02). A firmware change would mean a
+  new soak. To run HA-09's driver again, set all five features to `on` first.
 - **Bench tool:** `firmware/scripts/mbpoll.py <seconds> <interval> <out.csv>` logs AI1–AI4
   over the TCP console.
 
